@@ -69,7 +69,7 @@ def test_agent_fenster_nutzt_zusammengefasstes_fenster():
     # 4000 Zeichen Rohtext enthalten viel Weissraum: das zusammengefasste Fenster ist kurz.
     roh = ("ab" + " " * 8) * 400 + "".join(f"x{i:04d} " for i in range(600))
     fenster = len(" ".join(roh[:post_struktur.PRUEF_TEXT_MAX].split()))
-    assert fenster < 1000
+    assert fenster < pv.TEIL_LAENGE < len(" ".join(roh.split()))
     teile = pv.teile(_mail(roh))
     assert teile[1][2] is False         # Teil 1 endet bei 2000 > Fenster
     assert pv.teile(_mail("ab " * 100))[1][2] is True
