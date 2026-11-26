@@ -29,6 +29,7 @@ from starlette.routing import Route
 
 import post_erledigt
 import post_struktur as ps
+import post_suche
 from post_struktur import absender_muster
 import server
 
@@ -303,12 +304,20 @@ def routen(ui) -> list:
         # Eine Zeile mehr holen als angezeigt: so weiß die Seite, ob es eine
         # nächste gibt, ohne zweite Zählabfrage.
         # Die Suche gilt für alle Reiter und beide Richtungen: kein Reiterfilter.
-        mails = ps.mails_suchen(b, suche=such, bereich=bereich, fach=fach,
-                                unterfach=unterfach, konto_id=konto,
-                                ziel="" if such else ansicht,
-                                grenze=SEITE_GROESSE + 1,
-                                versatz=(seite - 1) * SEITE_GROESSE,
-                                nach_dringlichkeit=not such)
+        nur_wortsuche = False
+        if such:
+            # Stufe 2: hybride Suche (Bedeutung + Woerter). Einen Unterfach-Filter kennt
+            # sie nicht; Bereich, Fach und Konto gelten.
+            erg = post_suche.suchen(b, such, bereich=bereich, fach=fach, konto_id=konto,
+                                    grenze=SEITE_GROESSE + 1,
+                                    versatz=(seite - 1) * SEITE_GROESSE)
+            mails, nur_wortsuche = erg["treffer"], erg["nur_wortsuche"]
+        else:
+            mails = ps.mails_suchen(b, suche="", bereich=bereich, fach=fach,
+                                    unterfach=unterfach, konto_id=konto, ziel=ansicht,
+                                    grenze=SEITE_GROESSE + 1,
+                                    versatz=(seite - 1) * SEITE_GROESSE,
+                                    nach_dringlichkeit=True)
         weiter = len(mails) > SEITE_GROESSE
         mails = mails[:SEITE_GROESSE]
         konten = konten_sichtbar(b)
@@ -345,7 +354,9 @@ def routen(ui) -> list:
         rumpf = (_STIL + reiterleiste(ansicht) + '<div class="post">'
                  + faecher_leiste(*faecher_zahlen(b, ansicht), bereich, fach, unterfach,
                                   ansicht)
-                 + f'<div>{formular}<p class="meta">Seite {seite}</p>{zeilen}'
+                 + f'<div>{formular}'
+                 + (f'<p class="meta">{e(post_suche.NUR_WORTSUCHE_HINWEIS)}</p>' if nur_wortsuche else "")
+                 + f'<p class="meta">Seite {seite}</p>{zeilen}'
                  + (f'<p class="aktionen">{" ".join(blaettern)}</p>' if blaettern else "")
                  + kontostand(b) + '</div></div>')
         return ui._seite("Mails", rumpf)

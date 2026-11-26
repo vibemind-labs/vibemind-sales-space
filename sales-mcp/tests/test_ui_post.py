@@ -1190,3 +1190,68 @@ def test_gesendete_zeile_und_ansicht_ohne_leeres_fach():
     rein = _mail(betreff="Kranichplan rein", text="Kranichplan")
     assert "<b>Einordnung:</b> Business · Kunden &amp; Anfragen" in _get(
         "t8_anna", f"/post/mail/{rein}").text
+
+
+# ---------------------------------------------------------------------------
+# Stufe 2: Suche nach Bedeutung (Task 5)
+# ---------------------------------------------------------------------------
+
+HINWEIS_PC_AUS = "Suche nach Bedeutung gerade nicht möglich (PC aus) – nur Wortsuche."
+
+
+def _pc_aus(monkeypatch):
+    """POST_EMBEDDING_URL zeigt auf einen geschlossenen lokalen Port (PC aus)."""
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setenv("POST_EMBEDDING_URL", f"http://127.0.0.1:{port}")
+
+
+def _vektor_dim0(mail_id):
+    import post_vektor
+    lit = "[" + ",".join(["1.0"] + ["0.0"] * (post_vektor.DIMENSIONEN - 1)) + "]"
+    server._q("insert into post_vektoren (mail_id, teil, vektor, modell, agent_fenster) "
+              "values (%s, 0, %s::public.vector, %s, true) returning mail_id",
+              (mail_id, lit, post_vektor.MODELL))
+
+
+def test_suchfeld_nutzt_hybride_suche(monkeypatch):
+    import post_vektor
+    bedeutung = _mail(betreff="Zahlungserinnerung", text="bitte ueberweisen")
+    _mail(betreff="Urlaubsgruesse", text="Strand")
+    _vektor_dim0(bedeutung)
+    # Die Frage teilt kein Wort mit der Mail: nur der Vektor kann sie finden.
+    monkeypatch.setattr(post_vektor, "einbetten",
+                        lambda texte, **kw: [[1.0] + [0.0] * (post_vektor.DIMENSIONEN - 1)
+                                             for _ in texte])
+    html = _get("t8_anna", "/post?q=Schuldeneintreibung").text
+    assert f'href="/post/mail/{bedeutung}"' in html
+    assert HINWEIS_PC_AUS not in html
+
+
+def test_hinweis_bei_pc_aus(monkeypatch):
+    _pc_aus(monkeypatch)
+    m = _mail(betreff="Rechnung Telekom")
+    html = _get("t8_anna", "/post?q=Rechnung").text
+    assert HINWEIS_PC_AUS in html
+    assert f'href="/post/mail/{m}"' in html          # Wortsuche findet sie trotzdem
+
+
+def test_liste_ohne_suche_unveraendert(monkeypatch):
+    _pc_aus(monkeypatch)
+    a = _mail(betreff="Aelter-T5", text="x")
+    b = _mail(betreff="Neuer-T5", text="x")
+    server._q("update post_mails set datum = now() - interval '2 days' where id = %s "
+              "returning id", (a,))
+    server._q("update post_mails set datum = now() where id = %s returning id", (b,))
+    html = _get("t8_anna", "/post").text
+    assert HINWEIS_PC_AUS not in html
+    assert html.index("Neuer-T5") < html.index("Aelter-T5")
+
+
+def test_globale_suche_hinweis_bei_pc_aus(monkeypatch, eingang):
+    _pc_aus(monkeypatch)
+    _offene_mail(betreff="Suchwort-Zebra-T5")
+    html = _get("t8_anna", "/posteingang?q=Zebra").text
+    assert "Suchwort-Zebra-T5" in html and HINWEIS_PC_AUS in html

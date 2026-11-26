@@ -233,6 +233,7 @@ import ui_plan
 import ui_podcast
 import post_erledigt
 import post_struktur
+import post_suche
 import post_tresor
 import ui_post
 import ui_reels
@@ -9008,10 +9009,13 @@ def _posteingang_suche(such: str, betrachter_name: str | None = None) -> str:
     b = _post_betrachter(betrachter_name)
     if b is not None:
         try:
-            treffer = post_struktur.mails_suchen(b, such, grenze=20)
+            erg = post_suche.suchen(b, such, grenze=20)
+            treffer, nur_wortsuche = erg["treffer"], erg["nur_wortsuche"]
         except psycopg.errors.UndefinedTable:
-            treffer = []        # Schema ohne post_mails: Chat-Treffer bleiben
+            treffer, nur_wortsuche = [], False   # Schema ohne post_mails: Chat-Treffer bleiben
         teile.append(f"<h3>Mails ({len(treffer)})</h3>")
+        if nur_wortsuche:
+            teile.append(f'<p class="meta">{_e(post_suche.NUR_WORTSUCHE_HINWEIS)}</p>')
         for m in treffer:
             teile.append(
                 f'<div class="karte">{_badge("email")} '

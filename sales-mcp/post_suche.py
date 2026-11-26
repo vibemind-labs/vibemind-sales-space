@@ -23,6 +23,8 @@ import post_vektor
 log = logging.getLogger("post_suche")
 
 FRAGE_MAX = 500
+# Fester Hinweis der Oberflaeche, wenn der PC aus ist (Plan, wortgleich).
+NUR_WORTSUCHE_HINWEIS = "Suche nach Bedeutung gerade nicht möglich (PC aus) – nur Wortsuche."
 RRF_K = 60
 KANDIDATEN = 100                # Mails je Teilabfrage
 FRAGE_ZEITGRENZE_S = 8.0        # Ruling P4: die UI wartet hoechstens so lange auf den PC

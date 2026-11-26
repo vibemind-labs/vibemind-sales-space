@@ -628,3 +628,16 @@ def test_sammelstelle_liest_nur_konten_des_container_besitzers(monkeypatch):
     monkeypatch.setenv("POST_BESITZER", "")
     r = _lesen(postfach="annas-konto")
     assert "fehler" in r and "annas-konto" not in r["fehler"].split("eingerichtet:")[-1]
+
+
+def test_agent_suche_meldet_nur_wortsuche(monkeypatch):
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setenv("POST_EMBEDDING_URL", f"http://127.0.0.1:{port}")   # PC aus
+    _mail(betreff="Rechnung Telekom")
+    r = _lesen(suche="Rechnung")
+    assert r["nur_wortsuche"] is True
+    assert r["anzahl"] == 1 and r["mails"][0]["betreff"] == "Rechnung Telekom"
+    assert "nur_wortsuche" not in _lesen()          # ohne Suche kein Feld
