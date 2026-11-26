@@ -1081,7 +1081,7 @@ def _vektoren_nachholen(bilanz: dict) -> None:
     try:
         bilanz["vektoren"] = post_vektor.nachholen(stopp=_STOPP.is_set)
     except Exception as e:  # noqa: BLE001
-        bilanz["vektoren"] = {"status": "fehler"}
+        bilanz["vektoren"] = {"eingebettet": 0, "status": "fehler"}
         LOG.warning("Vektoren nicht nachgeholt (%s)", type(e).__name__)
 
 

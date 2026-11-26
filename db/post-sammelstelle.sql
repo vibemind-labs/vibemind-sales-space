@@ -507,6 +507,7 @@ end $$;
 -- berechnet am PC (Ollama), nie auf der VM. vektor_am null = fehlt, nachholen.
 -- ---------------------------------------------------------------------------
 alter table :"schema".post_mails add column if not exists vektor_am timestamptz;
+alter table :"schema".post_mails add column if not exists vektor_versuche smallint not null default 0;
 
 create table if not exists :"schema".post_vektoren (
   mail_id uuid not null references :"schema".post_mails(id) on delete cascade,
@@ -517,6 +518,11 @@ create table if not exists :"schema".post_vektoren (
   agent_fenster boolean not null default false,
   primary key (mail_id, teil)
 );
+
+-- Kandidaten fuer nachholen: neueste zuerst, nur was noch fehlt (Kosten ~ Anzahl fehlender).
+create index if not exists post_mails_ohne_vektor_idx
+  on :"schema".post_mails (datum desc nulls last, gesehen_am desc nulls last, id desc)
+  where vektor_am is null and status <> 'geloescht';
 
 create index if not exists post_vektoren_hnsw_idx
   on :"schema".post_vektoren using hnsw (vektor public.vector_cosine_ops);
@@ -543,6 +549,7 @@ begin
          or (new.status is distinct from old.status
              and (new.status = 'geloescht' or old.status = 'geloescht')) then
         new.vektor_am := null;
+        new.vektor_versuche := 0;
         delete from %1$I.post_vektoren where mail_id = new.id;
       end if;
       return new;

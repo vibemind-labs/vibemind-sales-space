@@ -452,14 +452,19 @@ def test_zeitgrenze_beendet_runde(db, monkeypatch):
     s = _stub_mit(monkeypatch, eigen)
     try:
         t0 = time.monotonic()
-        r = pv.nachholen(zeitgrenze_s=3)
+        r = pv.nachholen(zeitgrenze_s=8)
         dauer = time.monotonic() - t0
     finally:
         s.stop()
-    assert len(s.anfragen) <= 2
-    assert dauer < 5
-    assert r["status"] in ("ok", "pc_aus")
-    assert 0 < r["eingebettet"] <= 32
+    assert len(s.anfragen) == 2             # nach ~4 s bleiben < 5 s: keine dritte Anfrage
+    assert dauer < 7
+    assert r == {"eingebettet": 32, "status": "ok"}         # Zeit ist kein "pc_aus"
+
+
+def test_weniger_als_fuenf_sekunden_keine_anfrage(db, stub):
+    _mails(2)
+    assert pv.nachholen(zeitgrenze_s=3) == {"eingebettet": 0, "status": "ok"}
+    assert stub.anfragen == []
 
 
 def test_inhalt_aendert_sich_waehrend_einbetten(db, monkeypatch):
@@ -518,7 +523,7 @@ def test_runde_laeuft_bei_fehler_weiter(db, monkeypatch, caplog):
     _runde_ruhig(monkeypatch)
     with caplog.at_level(logging.WARNING):
         bilanz = post_abholen.eine_runde()
-    assert bilanz["vektoren"] == {"status": "fehler"}
+    assert bilanz["vektoren"] == {"eingebettet": 0, "status": "fehler"}
     assert "RuntimeError" in caplog.text and "geheimer Text" not in caplog.text
 
 
@@ -535,3 +540,130 @@ def test_kein_modellaufruf_gezaehlt(db, stub):
     vorher = post_abholen.modellaufrufe_heute()
     assert pv.nachholen()["eingebettet"] == 3
     assert post_abholen.modellaufrufe_heute() == vorher
+
+
+# --- Fehlerantwort des PC (Fix-Runde 1) ----------------------------------------------------
+
+class _GiftStub:
+    """Ollama-Stub: antwortet 500, wenn einer der Eingabetexte GIFT enthaelt."""
+
+    def __init__(self):
+        self.anfragen = []
+        stub = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                stub.anfragen.append(body["input"])
+                if any("GIFT" in t for t in body["input"]):
+                    data, code = b'{"error":"boese"}', 500
+                else:
+                    data = json.dumps({"embeddings": [[0.5] * pv.DIMENSIONEN
+                                                      for _ in body["input"]]}).encode()
+                    code = 200
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.srv = HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@pytest.fixture
+def gift(monkeypatch):
+    g = _GiftStub()
+    monkeypatch.setenv("POST_EMBEDDING_URL", g.url)
+    yield g
+    g.stop()
+
+
+def test_http_fehler_ist_unbrauchbar_nicht_pc_aus(gift, caplog):
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(pv.Unbrauchbar):
+            pv.einbetten(["GIFT"])
+    assert pv.bereit() is True
+    assert "boese" not in caplog.text and "GIFT" not in caplog.text
+    assert "HTTP 500" in caplog.text
+
+
+def _versuche(mid):
+    z = server._q("select vektor_versuche as v, vektor_am from post_mails where id=%s", (mid,))[0]
+    return z["v"], z["vektor_am"] is not None
+
+
+def test_giftmail_blockiert_aeltere_nicht_und_gibt_nach_drei_runden_auf(db, gift, caplog):
+    ids = _mails(20, text="Text")                  # 2 Teile je Mail, 16 Mails je Stapel
+    server._q("update post_mails set betreff = 'GIFT' where id = %s", (ids[0],))  # die neueste
+    r = pv.nachholen()
+    assert r == {"eingebettet": 19, "status": "ok"}
+    stand = _stand()
+    assert all(stand[i] == (True, 2) for i in ids[1:])      # auch die aelteren Mails
+    assert stand[ids[0]] == (False, 0) and _versuche(ids[0]) == (1, False)
+    with caplog.at_level(logging.WARNING):
+        r2 = pv.nachholen()
+        assert r2 == {"eingebettet": 0, "status": "unbrauchbar"}
+        assert _versuche(ids[0]) == (2, False)
+        pv.nachholen()
+    assert _versuche(ids[0]) == (3, True)
+    assert _stand()[ids[0]] == (True, 0)                    # ohne Teile erledigt
+    assert str(ids[0]) in caplog.text and "GIFT" not in caplog.text
+    n = len(gift.anfragen)
+    assert pv.nachholen() == {"eingebettet": 0, "status": "ok"}
+    assert len(gift.anfragen) == n                          # nie wieder Kandidat
+
+
+def test_inhaltsaenderung_setzt_versuche_zurueck(db, gift):
+    (mid,) = _mails(1)
+    server._q("update post_mails set betreff = 'GIFT' where id = %s", (mid,))
+    pv.nachholen()
+    pv.nachholen()
+    assert _versuche(mid) == (2, False)
+    server._q("update post_mails set betreff = 'gut' where id = %s", (mid,))
+    assert _versuche(mid) == (0, False)
+    assert pv.nachholen() == {"eingebettet": 1, "status": "ok"}
+
+
+def test_sensibel_wechselt_waehrend_einbetten_nichts_gespeichert(db, monkeypatch):
+    ids = _mails(1, text="geheimer Inhalt")
+
+    def eigen(h, weiter):
+        server._q("update post_mails set sensibel = true where id = %s", (ids[0],))
+        weiter()
+
+    s = _stub_mit(monkeypatch, eigen)
+    try:
+        assert pv.nachholen() == {"eingebettet": 0, "status": "ok"}
+    finally:
+        s.stop()
+    assert _stand()[ids[0]] == (False, 0)
+
+
+def test_kundenpause_nachholen_laeuft_trotzdem(db, stub, monkeypatch):
+    ids = _mails(2)
+    monkeypatch.setattr(post_abholen, "_STOPP", post_abholen.threading.Event())
+    monkeypatch.setattr(post_abholen, "_aufraeumen", lambda bilanz: None)
+    with server.pool.connection() as conn:
+        conn.execute("insert into activities (type, payload, actor, created_at) values "
+                     "('kundenantwort', '{}'::jsonb, 'human', now())")
+    try:
+        bilanz = post_abholen.eine_runde()
+    finally:
+        server._q("delete from activities where type = 'kundenantwort'")
+    assert bilanz.get("pause") == "kundenantwort"
+    assert bilanz["vektoren"] == {"eingebettet": 2, "status": "ok"}
+    assert all(_stand()[i][0] for i in ids)

@@ -122,6 +122,7 @@ def _holen(req: urllib.request.Request, grenze: float, maximum: int) -> bytes | 
             with _OEFFNER.open(req, timeout=grenze) as r:
                 ergebnis["roh"] = r.read(maximum + 1)
         except urllib.error.HTTPError as e:
+            ergebnis["http"] = e.code
             ergebnis["fehler"] = f"{type(e).__name__} {e.code}"
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             ergebnis["fehler"] = type(e).__name__
@@ -132,6 +133,11 @@ def _holen(req: urllib.request.Request, grenze: float, maximum: int) -> bytes | 
     if t.is_alive():
         log.warning("einbetten: Frist von %.1f s abgelaufen", grenze)
         return None
+    if "http" in ergebnis:
+        # Der PC antwortet, aber mit einem Fehler: kein "PC aus", sondern ein Fehler dieser
+        # Anfrage (z. B. 500 bei einem Text, an dem das Modell scheitert).
+        log.warning("einbetten: Fehlerantwort (HTTP %s)", ergebnis["http"])
+        raise Unbrauchbar(f"HTTP {ergebnis['http']}")
     if "roh" not in ergebnis:
         log.warning("einbetten: PC nicht erreichbar (%s)", ergebnis.get("fehler", "?"))
         return None
@@ -141,8 +147,8 @@ def _holen(req: urllib.request.Request, grenze: float, maximum: int) -> bytes | 
 def einbetten(texte: list[str], frage: bool = False,
               zeitgrenze_s: float | None = None) -> list[list[float]] | None:
     """Bettet `texte` ein (ein Request). Gibt None zurueck, wenn die URL fehlt, der PC nicht
-    erreichbar ist oder die Zeit ablaeuft; wirft dann nicht. Wirft `Unbrauchbar`, wenn die
-    Antwort kein Vektor-Array passender Laenge mit je DIMENSIONEN endlichen Zahlen ist.
+    erreichbar ist oder die Zeit ablaeuft; wirft dann nicht. Wirft `Unbrauchbar`, wenn der PC
+    mit einem HTTP-Fehler (4xx/5xx) antwortet oder die Antwort kein Vektor-Array passender Laenge mit je DIMENSIONEN endlichen Zahlen ist.
     Mehr als 32 Texte sind ein Aufruferfehler (Stapelung ist Sache des Aufrufers): ValueError.
     Die Zeitgrenze ist eine harte Gesamtfrist (Worker-Thread); der Socket-Timeout gleicher Hoehe
     beendet den Thread von selbst.
@@ -187,11 +193,16 @@ def bereit() -> bool:
     basis = _basis()
     if not basis.startswith(("http://", "https://")):
         return False
-    return _holen(urllib.request.Request(basis + "/api/tags"), BEREIT_TIMEOUT_S, 1024) is not None
+    try:
+        return _holen(urllib.request.Request(basis + "/api/tags"), BEREIT_TIMEOUT_S, 1024) is not None
+    except Unbrauchbar:
+        return False
 
 
 RUNDE_ZEIT_S = 45.0
 KANDIDATEN_JE_RUNDE = 200
+MIN_REST_S = 5.0            # weniger Zeit: keine neue Anfrage mehr beginnen
+MAX_VERSUCHE = 3            # so oft darf eine Mail allein scheitern, dann gilt sie als erledigt
 _INHALT = ("betreff", "von", "an", "text", "sensibel")
 
 
@@ -222,15 +233,32 @@ def _speichern(mail: dict, teilevektoren: list[tuple[tuple[int, str, bool], list
     return True
 
 
+def _fehlversuch(mail: dict) -> None:
+    """Eine Mail ist allein gescheitert: Versuch zaehlen; beim dritten gilt sie ohne Teile als
+    erledigt (die Wortsuche findet sie weiter). Im Protokoll nur die Mail-Id."""
+    import server
+    zeile = server._q(
+        "update post_mails set vektor_versuche = vektor_versuche + 1 "
+        "where id = %s and vektor_am is null returning vektor_versuche", (mail["id"],))
+    if zeile and zeile[0]["vektor_versuche"] >= MAX_VERSUCHE:
+        server._q("update post_mails set vektor_am = now() where id = %s and vektor_am is null",
+                  (mail["id"],))
+        log.warning("nachholen: Mail %s nach %d Fehlversuchen ohne Vektoren abgeschlossen",
+                    mail["id"], MAX_VERSUCHE)
+
+
 def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
     """Bettet Mails ohne Vektoren am PC ein (neueste zuerst) und speichert sie.
 
     Gibt {"eingebettet": n, "status": "ok" | "pc_aus" | "aus" | "unbrauchbar"} zurueck.
     Eine Mail wird nur ganz gespeichert (alle Teile + vektor_am, eine Transaktion); waehrend
     der Wartezeit auf den PC ist keine Transaktion offen. Anfragen mit hoechstens 32 Teilen,
-    ganze Mails je Anfrage. Nach Ablauf der Zeitgrenze, nach `stopp()`, bei None (PC aus)
-    oder Unbrauchbar (Runde endet; die Mails bleiben offen) ist Schluss.
-    Logs: nur Anzahlen und Typnamen."""
+    ganze Mails je Anfrage. Schluss ist bei `stopp()`, bei None (PC aus: "pc_aus") und wenn
+    weniger als MIN_REST_S Sekunden bleiben (Status nach dem Erreichten). Antwortet der PC
+    mit einem Fehler, wird der Stapel mail-weise wiederholt; scheitert eine Mail allein,
+    zaehlt ihr Versuchszaehler, nach MAX_VERSUCHE gilt sie ohne Teile als erledigt. Status
+    "unbrauchbar" nur, wenn nichts gespeichert wurde und etwas scheiterte.
+    Logs: nur Anzahlen, Mail-Ids und Typnamen."""
     if not _basis():
         return {"eingebettet": 0, "status": "aus"}
     import server
@@ -240,22 +268,28 @@ def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
         "where vektor_am is null and status <> 'geloescht' "
         "order by datum desc nulls last, gesehen_am desc nulls last, id desc limit %s",
         (KANDIDATEN_JE_RUNDE,))
-    fertig, status = 0, "ok"
-    stapel: list[tuple[dict, list[tuple[int, str, bool]]]] = []
+    zaehler = {"fertig": 0, "fehler": 0}
 
-    def senden() -> str | None:
-        """Schickt den Stapel; None = weiter, sonst der Status, mit dem die Runde endet."""
-        nonlocal fertig
+    def senden(stapel: list[tuple[dict, list[tuple[int, str, bool]]]]) -> str | None:
+        """Schickt den Stapel; None = weiter, sonst "pc_aus" oder "zeit" (Runde endet)."""
         rest = zeitgrenze_s - (time.monotonic() - start)
-        if rest <= 0:
-            return "ok"
+        if rest < MIN_REST_S:
+            return "zeit"
         texte = [t for _, ts in stapel for _, t, _ in ts]
         try:
             vektoren = einbetten(texte, zeitgrenze_s=min(rest, _timeout()))
         except Unbrauchbar as e:
-            log.warning("nachholen: unbrauchbare Antwort (%s), %d Mails offen",
-                        type(e).__name__, len(stapel))
-            return "unbrauchbar"
+            log.warning("nachholen: Antwort unbrauchbar (%s), %d Mails", type(e).__name__,
+                        len(stapel))
+            if len(stapel) == 1:
+                zaehler["fehler"] += 1
+                _fehlversuch(stapel[0][0])
+                return None
+            for eine in stapel:             # den Stoerer finden: Mail fuer Mail
+                ende = senden([eine])
+                if ende is not None:
+                    return ende
+            return None
         if vektoren is None:
             return "pc_aus"
         pos = 0
@@ -263,12 +297,13 @@ def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
             paare = list(zip(ts, vektoren[pos:pos + len(ts)]))
             pos += len(ts)
             if _speichern(mail, paare):
-                fertig += 1
+                zaehler["fertig"] += 1
             else:
                 log.info("nachholen: Mail %s hat sich geaendert, spaeter", mail["id"])
-        stapel.clear()
         return None
 
+    ende: str | None = None
+    stapel: list[tuple[dict, list[tuple[int, str, bool]]]] = []
     for mail in zeilen:
         if stopp is not None and stopp():
             break
@@ -277,12 +312,18 @@ def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
             _speichern(mail, [])        # nichts einzubetten, aber nie wieder Kandidat
             continue
         if sum(len(t) for _, t in stapel) + len(ts) > MAX_PRO_ANFRAGE:
-            ende = senden()
+            ende = senden(stapel)
+            stapel = []
             if ende is not None:
-                return {"eingebettet": fertig, "status": ende}
+                break
         stapel.append((mail, ts))
-    if stapel and not (stopp is not None and stopp()):
-        ende = senden()
-        if ende is not None:
-            status = ende
-    return {"eingebettet": fertig, "status": status}
+    else:
+        if stapel and not (stopp is not None and stopp()):
+            ende = senden(stapel)
+    if ende == "pc_aus":
+        status = "pc_aus"
+    elif zaehler["fehler"] and not zaehler["fertig"]:
+        status = "unbrauchbar"
+    else:
+        status = "ok"
+    return {"eingebettet": zaehler["fertig"], "status": status}
