@@ -202,6 +202,7 @@ def bereit() -> bool:
 RUNDE_ZEIT_S = 45.0
 KANDIDATEN_JE_RUNDE = 200
 MIN_REST_S = 5.0            # weniger Zeit: keine neue Anfrage mehr beginnen
+PROBE_TEXT = "Probe"        # Gegenprobe: scheitert auch sie, liegt es nicht an der Mail
 MAX_VERSUCHE = 3            # so oft darf eine Mail allein scheitern, dann gilt sie als erledigt
 _INHALT = ("betreff", "von", "an", "text", "sensibel")
 
@@ -234,15 +235,20 @@ def _speichern(mail: dict, teilevektoren: list[tuple[tuple[int, str, bool], list
 
 
 def _fehlversuch(mail: dict) -> None:
-    """Eine Mail ist allein gescheitert: Versuch zaehlen; beim dritten gilt sie ohne Teile als
-    erledigt (die Wortsuche findet sie weiter). Im Protokoll nur die Mail-Id."""
+    """Eine Mail ist (nachweislich mailbezogen) allein gescheitert: Versuch zaehlen; beim
+    dritten gilt sie ohne Teile als erledigt (die Wortsuche findet sie weiter). EIN Statement
+    mit demselben Inhaltsabgleich wie beim Speichern: eine inzwischen geaenderte (oder
+    geloeschte/markierte) Mail wird weder gezaehlt noch aufgegeben. Im Protokoll nur die Id."""
     import server
     zeile = server._q(
-        "update post_mails set vektor_versuche = vektor_versuche + 1 "
-        "where id = %s and vektor_am is null returning vektor_versuche", (mail["id"],))
-    if zeile and zeile[0]["vektor_versuche"] >= MAX_VERSUCHE:
-        server._q("update post_mails set vektor_am = now() where id = %s and vektor_am is null",
-                  (mail["id"],))
+        "update post_mails set vektor_versuche = vektor_versuche + 1, "
+        "vektor_am = case when vektor_versuche + 1 >= %s then now() end "
+        "where id = %s and vektor_am is null and status <> 'geloescht' "
+        "and betreff is not distinct from %s and von is not distinct from %s "
+        "and an is not distinct from %s and text is not distinct from %s "
+        "and sensibel is not distinct from %s returning vektor_am",
+        (MAX_VERSUCHE, mail["id"], *(mail[k] for k in _INHALT)))
+    if zeile and zeile[0]["vektor_am"] is not None:
         log.warning("nachholen: Mail %s nach %d Fehlversuchen ohne Vektoren abgeschlossen",
                     mail["id"], MAX_VERSUCHE)
 
@@ -269,6 +275,8 @@ def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
         "order by datum desc nulls last, gesehen_am desc nulls last, id desc limit %s",
         (KANDIDATEN_JE_RUNDE,))
     zaehler = {"fertig": 0, "fehler": 0}
+    erfolg = [False]    # lief in DIESER Runde schon eine Anfrage durch? Sonst ist ein Fehler
+                        # nicht der Mail zuzurechnen (PC/Modell systemisch kaputt): nichts zaehlen.
 
     def senden(stapel: list[tuple[dict, list[tuple[int, str, bool]]]]) -> str | None:
         """Schickt den Stapel; None = weiter, sonst "pc_aus" oder "zeit" (Runde endet)."""
@@ -281,6 +289,21 @@ def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
         except Unbrauchbar as e:
             log.warning("nachholen: Antwort unbrauchbar (%s), %d Mails", type(e).__name__,
                         len(stapel))
+            if not erfolg[0]:
+                # Gegenprobe mit einem harmlosen Text: nur wenn sie klappt, ist die Mail schuld.
+                rest = zeitgrenze_s - (time.monotonic() - start)
+                if rest < MIN_REST_S:
+                    return "zeit"
+                try:
+                    probe = einbetten([PROBE_TEXT], zeitgrenze_s=min(rest, _timeout()))
+                except Unbrauchbar:
+                    zaehler["fehler"] += 1
+                    log.warning("nachholen: auch die Gegenprobe scheitert, Runde endet, "
+                                "kein Fehlversuch gezaehlt")
+                    return "systemisch"
+                if probe is None:
+                    return "pc_aus"
+                erfolg[0] = True
             if len(stapel) == 1:
                 zaehler["fehler"] += 1
                 _fehlversuch(stapel[0][0])
@@ -292,6 +315,7 @@ def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
             return None
         if vektoren is None:
             return "pc_aus"
+        erfolg[0] = True
         pos = 0
         for mail, ts in stapel:
             paare = list(zip(ts, vektoren[pos:pos + len(ts)]))

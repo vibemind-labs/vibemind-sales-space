@@ -549,6 +549,7 @@ class _GiftStub:
 
     def __init__(self):
         self.anfragen = []
+        self.immer = False      # True: jede Anfrage scheitert (PC/Modell systemisch kaputt)
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -564,7 +565,7 @@ class _GiftStub:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 stub.anfragen.append(body["input"])
-                if any("GIFT" in t for t in body["input"]):
+                if stub.immer or any("GIFT" in t for t in body["input"]):
                     data, code = b'{"error":"boese"}', 500
                 else:
                     data = json.dumps({"embeddings": [[0.5] * pv.DIMENSIONEN
@@ -667,3 +668,32 @@ def test_kundenpause_nachholen_laeuft_trotzdem(db, stub, monkeypatch):
     assert bilanz.get("pause") == "kundenantwort"
     assert bilanz["vektoren"] == {"eingebettet": 2, "status": "ok"}
     assert all(_stand()[i][0] for i in ids)
+
+
+def test_systemischer_fehler_zaehlt_keiner_mail_etwas(db, gift):
+    ids = _mails(5, text="Text")
+    gift.immer = True
+    for _ in range(5):
+        assert pv.nachholen() == {"eingebettet": 0, "status": "unbrauchbar"}
+    for i in ids:
+        assert _versuche(i) == (0, False)
+    assert all(_stand()[i] == (False, 0) for i in ids)
+
+
+def test_fehlversuch_einzelstatement_mit_inhaltsabgleich(db):
+    (mid,) = _mails(1)
+    zeile = server._q("select id, betreff, von, an, text, sensibel from post_mails "
+                      "where id = %s", (mid,))[0]
+    pv._fehlversuch(zeile)
+    pv._fehlversuch(zeile)
+    assert _versuche(mid) == (2, False)
+    server._q("update post_mails set text = 'anders' where id = %s", (mid,))
+    pv._fehlversuch(zeile)              # veralteter Stand: weder gezaehlt noch aufgegeben
+    assert _versuche(mid) == (0, False)
+    server._q("update post_mails set vektor_versuche = 2 where id = %s", (mid,))
+    pv._fehlversuch(zeile)
+    assert _versuche(mid) == (2, False)
+    frisch = server._q("select id, betreff, von, an, text, sensibel from post_mails "
+                       "where id = %s", (mid,))[0]
+    pv._fehlversuch(frisch)
+    assert _versuche(mid) == (3, True)
