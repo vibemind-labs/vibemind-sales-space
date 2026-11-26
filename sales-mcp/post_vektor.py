@@ -207,7 +207,8 @@ MAX_VERSUCHE = 3            # so oft darf eine Mail allein scheitern, dann gilt 
 _INHALT = ("betreff", "von", "an", "text", "sensibel")
 
 
-def _literal(v: list[float]) -> str:
+def vektor_literal(v: list[float]) -> str:
+    """Text-Literal `[x,y,..]` fuer `%s::public.vector` (pgvector, ohne Adapter)."""
     return "[" + ",".join(repr(x) for x in v) + "]"
 
 
@@ -229,7 +230,7 @@ def _speichern(mail: dict, teilevektoren: list[tuple[tuple[int, str, bool], list
             conn.execute(
                 "insert into post_vektoren (mail_id, teil, vektor, modell, agent_fenster) "
                 "values (%s, %s, %s::public.vector, %s, %s)",
-                (mail["id"], teil, _literal(vektor), MODELL, fenster))
+                (mail["id"], teil, vektor_literal(vektor), MODELL, fenster))
         conn.execute("update post_mails set vektor_am = now() where id = %s", (mail["id"],))
     return True
 

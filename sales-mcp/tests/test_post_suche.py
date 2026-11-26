@@ -297,7 +297,40 @@ def test_fragen_leer_und_ueberlang(db, stub):
     erg = post_suche.suchen(ANNA, lang)
     assert erg["nur_wortsuche"] is False
     assert len(erg["treffer"]) == 1
-    assert stub.anfragen[-1]["input"] == [pv.FRAGE_PRAEFIX + lang[:500]]
+    assert stub.anfragen[-1]["input"] == [pv.FRAGE_PRAEFIX + "Lieferschein"]
+
+
+def test_frage_an_wortgrenze_gekuerzt():
+    k = post_suche._kuerzen
+    # Zeichen 500 mitten im Wort: das angeschnittene letzte Wort faellt weg.
+    assert k("Lieferschein " * 39) == " ".join(["Lieferschein"] * 38)
+    # Schnitt genau hinter einem ganzen Wort (Zeichen 499 ist Leerraum): Wort bleibt.
+    assert k("abc " * 125 + "zzz") == ("abc " * 125).rstrip()
+    assert k("x" * 499 + " " + "y" * 10) == "x" * 499
+    # Kein Leerraum in den ersten 500 Zeichen: harter Schnitt.
+    assert k("x" * 600) == "x" * 500
+    assert k("x" * 600 + " y") == "x" * 500
+    # Hoechstens 500 Zeichen, kurze Fragen unveraendert (bis auf Rand-Leerraum).
+    assert k("  kurz  ") == "kurz"
+    assert len(k("ab " * 3000)) <= 500
+
+
+def test_frage_angeschnittenes_wort_verhindert_treffer_nicht(db, stub):
+    mid = _mail(betreff="Lieferschein")
+    lang = "Lieferschein " * 39                     # Zeichen 500 liegt in "Liefer|schein"
+    assert len(lang) > 500 and not lang[500].isspace()
+    assert _ids(post_suche.suchen(ANNA, lang)) == [mid]
+    assert stub.anfragen[-1]["input"] == [pv.FRAGE_PRAEFIX + " ".join(["Lieferschein"] * 38)]
+
+
+def test_frage_mit_nul_zeichen(db, stub):
+    mid = _mail(betreff="Lieferschein")
+    assert post_suche._kuerzen("Liefer\x00schein\x00") == "Lieferschein"
+    assert post_suche.suchen(ANNA, "\x00 \x00") == {"treffer": [], "nur_wortsuche": False}
+    assert stub.anfragen == []
+    for b in (ANNA, AGENT):
+        assert _ids(post_suche.suchen(b, "Liefer\x00schein")) == [mid]
+    assert "\x00" not in stub.anfragen[-1]["input"][0]
 
 
 def test_treffer_felder_wie_mails_suchen_plus_unterhaltung(db, stub):
@@ -371,3 +404,90 @@ def test_logs_ohne_frage(db, stub, monkeypatch, caplog):
     monkeypatch.setenv("POST_EMBEDDING_URL", f"http://127.0.0.1:{_freier_port()}")
     post_suche.suchen(AGENT, "Geheimfrage Lieferschein")
     assert "Geheimfrage" not in caplog.text
+
+
+def test_agent_gesendete_und_ungeklaerte_nur_ueber_kopf(db, stub):
+    # Gesendete Mail: sonst "lesbar" (geprueft, ohne Anweisung), aber richtung='gesendet'.
+    # Ungeklaert: geprueft, enthaelt_anweisung NULL. Beide: Wort nur im Text, exakter
+    # Fragevektor auf Teil 1 (im Fenster) -> der Agent findet sie nicht, Felix schon.
+    gesendet = _mail(betreff="Re: Termin", von="a@b.de", text="Zauberwort im Entwurf.",
+                     richtung="gesendet", status="gesendet")
+    _vektor(gesendet, 1, Q)
+    ungeklaert = _mail(betreff="Frage", text="Zauberwort ungeklaert.", anweisung=None,
+                       alter_min=1)
+    _vektor(ungeklaert, 1, Q)
+    lesbar = _mail(betreff="Info", text="Zauberwort lesbar.", alter_min=5)
+    _vektor(lesbar, 1, _e((0, 1), (1, 0.3)))
+    agent = _ids(post_suche.suchen(AGENT, "Zauberwort"))
+    assert lesbar in agent                              # Gegenprobe
+    assert gesendet not in agent and ungeklaert not in agent
+    felix = _ids(post_suche.suchen(ANNA, "Zauberwort"))
+    assert {gesendet, ungeklaert, lesbar} <= set(felix)
+    # Ueber den Betreff: nur als Kopf.
+    server._q("update post_mails set betreff = 'Zauberwort ' || betreff "
+              "where id = any(%s)", ([gesendet, ungeklaert],))
+    treffer = {t["id"]: t for t in post_suche.suchen(AGENT, "Zauberwort")["treffer"]}
+    for mid in (gesendet, ungeklaert):
+        assert treffer[mid]["text"] is None and treffer[mid]["auszug"] is None
+        assert treffer[mid]["agent_hinweis"] is not None
+
+
+def test_hnsw_pfad_mit_sichtbarkeit(db, stub, monkeypatch):
+    """Erzwingt den HNSW-Index (iterativer Scan) in derselben Verbindung, die suchen
+    benutzt, und prueft per EXPLAIN, dass er genommen wird. Bens Mail liegt exakt auf dem
+    Fragevektor und darf trotzdem nie kommen."""
+    fremd = _mail(besitzer="s4_ben", betreff="x")
+    _vektor(fremd, 0, Q)
+    kid = _konto("s4_anna")
+    anna = []
+    with server.pool.connection() as conn:
+        for i in range(300):
+            _nr[0] += 1
+            mid = conn.execute(
+                "insert into post_mails (konto_id, imap_uid, message_id, besitzer, von, "
+                "betreff, text, bereich, fach, geprueft_am, enthaelt_anweisung, status) "
+                "values (%s, %s, %s, 's4_anna', 'x@y.de', 'x', '', 'business', "
+                "'Kunden & Anfragen', now(), false, 'eingeordnet') returning id",
+                (kid, _nr[0], f"s4-{_nr[0]}")).fetchone()["id"]
+            lit = pv.vektor_literal(_e((0, 1), (1 + i % 50, 0.01 * (i + 1))))
+            conn.execute("insert into post_vektoren (mail_id, teil, vektor, modell, "
+                         "agent_fenster) values (%s, 0, %s::public.vector, %s, true)",
+                         (mid, lit, pv.MODELL))
+            anna.append(mid)
+        conn.execute("analyze post_vektoren")
+        conn.execute("analyze post_mails")
+
+    plaene = []
+    echt = server.pool.connection
+
+    class _Verbindung:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        def execute(self, sql, params=None):
+            if "from post_vektoren v" in sql:
+                plaene.append("\n".join(
+                    r["QUERY PLAN"] for r in self._conn.execute("explain " + sql, params)))
+            return self._conn.execute(sql, params)
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def verbindung(*a, **kw):
+        with echt(*a, **kw) as conn:
+            conn.execute("set local enable_seqscan = off")
+            conn.execute("set local enable_sort = off")
+            yield _Verbindung(conn)
+
+    monkeypatch.setattr(server.pool, "connection", verbindung)
+    for b in (ANNA, AGENT):
+        plaene.clear()
+        erg = post_suche.suchen(b, "nichts passt per Wort", grenze=200)
+        assert len(plaene) == 1 and "post_vektoren_hnsw_idx" in plaene[0], plaene
+        ids = _ids(erg)
+        assert fremd not in ids, b.name
+        assert len(ids) == 100 == len(set(ids)) and set(ids) <= set(anna), b.name
+        assert ids[0] == anna[0], b.name

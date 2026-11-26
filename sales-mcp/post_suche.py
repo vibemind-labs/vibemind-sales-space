@@ -85,7 +85,7 @@ def _vektor_liste(b: ps.Betrachter, vektor: list[float], filt: tuple[str, list])
     import server
     where, params = filt
     teile = _AGENT_TEILE if b.ist_agent else "true"
-    lit = post_vektor._literal(vektor)
+    lit = post_vektor.vektor_literal(vektor)
     sql = (
         "select t.mail_id, min(t.abstand) as abstand from ("
         "select v.mail_id, v.vektor operator(public.<=>) %s::public.vector as abstand "
@@ -117,6 +117,22 @@ def _wort_liste(b: ps.Betrachter, frage: str, filt: tuple[str, list]) -> list:
     return [z["id"] for z in zeilen]
 
 
+def _kuerzen(frage: str | None) -> str:
+    """NUL-Zeichen raus (Postgres nimmt sie in Text nicht an), Rand-Leerraum weg, dann
+    auf FRAGE_MAX Zeichen kuerzen - an einer Wortgrenze: ein angeschnittenes letztes
+    Wort faellt weg (websearch verknuepft alle Woerter mit UND, ein Bruchstueck wuerde
+    jeden Worttreffer verhindern). Ohne Leerraum in den ersten FRAGE_MAX Zeichen bleibt
+    der harte Schnitt."""
+    roh = (frage or "").replace("\x00", "").strip()
+    kurz = roh[:FRAGE_MAX]
+    if (len(roh) > FRAGE_MAX and not roh[FRAGE_MAX].isspace()
+            and not kurz[-1].isspace()):
+        kopf = kurz.rsplit(None, 1)
+        if len(kopf) == 2:
+            kurz = kopf[0]
+    return kurz.rstrip()
+
+
 def suchen(b: ps.Betrachter, frage: str, bereich: str = "", fach: str = "",
            konto_id: str = "", grenze: int = 50, versatz: int = 0) -> dict:
     """Hybride Suche ueber die Mails, die `b` sehen darf (beide Richtungen, nie geloeschte).
@@ -125,10 +141,13 @@ def suchen(b: ps.Betrachter, frage: str, bereich: str = "", fach: str = "",
     `mails_suchen` (`_spalten(agent=b.ist_agent)`) plus `unterhaltung`. Leere Frage:
     keine Suche. Ist der PC aus oder seine Antwort unbrauchbar, wird nur nach Woertern
     gesucht (`nur_wortsuche: true`). Reihenfolge: RRF-Summe absteigend, bei Gleichstand
-    neueste zuerst, dann Id."""
+    neueste zuerst, dann Id.
+
+    Datenbankfehler werden hier NICHT abgefangen: der Aufrufer (Werkzeug/UI) faengt sie
+    und meldet einen festen Text (Fehlermeldungen enthalten die Frage nicht)."""
     import server
     leer = {"treffer": [], "nur_wortsuche": False}
-    frage = (frage or "").strip()[:FRAGE_MAX]
+    frage = _kuerzen(frage)
     if not frage:
         return leer
     filt = _filter(b, bereich, fach, konto_id)
