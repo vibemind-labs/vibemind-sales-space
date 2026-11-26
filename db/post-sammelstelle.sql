@@ -501,3 +501,82 @@ begin
   end if;
   execute format('grant %s on %I.post_ordner_stand to %I', rechte, s, rolle);
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- Post-Assistent Stufe 2: Suche nach Bedeutung. Vektoren je Mailteil (0..6),
+-- berechnet am PC (Ollama), nie auf der VM. vektor_am null = fehlt, nachholen.
+-- ---------------------------------------------------------------------------
+alter table :"schema".post_mails add column if not exists vektor_am timestamptz;
+
+create table if not exists :"schema".post_vektoren (
+  mail_id uuid not null references :"schema".post_mails(id) on delete cascade,
+  teil smallint not null check (teil between 0 and 6),
+  vektor public.vector(1024) not null,
+  modell text not null,
+  erstellt_am timestamptz default now(),
+  agent_fenster boolean not null default false,
+  primary key (mail_id, teil)
+);
+-- Fuer Altstaende ohne die Spalte (Task 4 filtert darauf).
+alter table :"schema".post_vektoren
+  add column if not exists agent_fenster boolean not null default false;
+
+create index if not exists post_vektoren_hnsw_idx
+  on :"schema".post_vektoren using hnsw (vektor public.vector_cosine_ops);
+
+-- Auslöser-Funktion je Schema. SECURITY DEFINER, weil die App-Rollen in den
+-- Laeden kein delete auf post_vektoren brauchen sollen, der Auslöser aber
+-- loeschen muss; search_path leer, alle Namen schema-qualifiziert.
+do $$
+declare
+  s text := current_setting('post.schema');
+begin
+  execute format($f$
+    create or replace function %1$I.post_vektor_veraltet() returns trigger
+    language plpgsql security definer set search_path = '' as $b$
+    begin
+      -- Inhalt/Schutz geaendert, oder Status von/nach 'geloescht': Vektoren
+      -- sind veraltet. Andere Statuswechsel (neu -> eingeordnet) und
+      -- vektor_am selbst lassen sie stehen.
+      if new.betreff is distinct from old.betreff
+         or new.von is distinct from old.von
+         or new.an is distinct from old.an
+         or new.text is distinct from old.text
+         or new.sensibel is distinct from old.sensibel
+         or (new.status is distinct from old.status
+             and (new.status = 'geloescht' or old.status = 'geloescht')) then
+        new.vektor_am := null;
+        delete from %1$I.post_vektoren where mail_id = new.id;
+      end if;
+      return new;
+    end
+    $b$
+  $f$, s);
+  execute format('drop trigger if exists post_mails_vektor_veraltet on %I.post_mails', s);
+  execute format('create trigger post_mails_vektor_veraltet before update on '
+                 '%I.post_mails for each row execute function '
+                 '%I.post_vektor_veraltet()', s, s);
+end $$;
+
+-- Rechte: wie bei den anderen post_*-Tabellen, plus delete (Teile ersetzen).
+do $$
+declare
+  s text := current_setting('post.schema');
+  rolle text;
+  rechte text := 'select, insert, update, delete';
+begin
+  if s = 'sales' then
+    rolle := 'sales_app';
+  elsif s = 'sales_test' then
+    rolle := 'sales_app';
+    rechte := 'select, insert, update, delete, truncate';
+  elsif exists (
+      select 1 from pg_roles where rolname = 'sales_app_' || substr(s, 7)) then
+    rolle := 'sales_app_' || substr(s, 7);
+  end if;
+  if rolle is null then
+    raise notice 'WARNUNG: keine Rechte vergeben fuer Schema %: Rolle % existiert nicht', s, 'sales_app_' || substr(s, 7);
+    return;
+  end if;
+  execute format('grant %s on %I.post_vektoren to %I', rechte, s, rolle);
+end $$;
