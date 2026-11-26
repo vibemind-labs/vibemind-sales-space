@@ -72,6 +72,12 @@ jobs:
             psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
               -v schema=sales_test -f db/video-uebergabe.sql
           done
+          # Rueckmeldung an Marketings Versandauftraege (S9). Ohne Marketing-Funktion ein Leerlauf;
+          # zweimal, damit die Wiederholbarkeit mitgeprueft wird.
+          for lauf in 1 2; do
+            psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+              -v schema=sales_test -f db/versandauftrag-rueckmeldung.sql
+          done
       - name: Image bauen
         run: docker build -t sales-mcp-ci ./sales-mcp
       - name: Suite
