@@ -517,23 +517,20 @@ create table if not exists :"schema".post_vektoren (
   agent_fenster boolean not null default false,
   primary key (mail_id, teil)
 );
--- Fuer Altstaende ohne die Spalte (Task 4 filtert darauf).
-alter table :"schema".post_vektoren
-  add column if not exists agent_fenster boolean not null default false;
 
 create index if not exists post_vektoren_hnsw_idx
   on :"schema".post_vektoren using hnsw (vektor public.vector_cosine_ops);
 
--- Auslöser-Funktion je Schema. SECURITY DEFINER, weil die App-Rollen in den
--- Laeden kein delete auf post_vektoren brauchen sollen, der Auslöser aber
--- loeschen muss; search_path leer, alle Namen schema-qualifiziert.
+-- Ausloeser-Funktion je Schema, SECURITY INVOKER: die App-Rollen haben delete
+-- auf post_vektoren (siehe Rechte unten). Kein SECURITY DEFINER, die Funktion
+-- gehoert dem Superuser. search_path leer, alle Namen schema-qualifiziert.
 do $$
 declare
   s text := current_setting('post.schema');
 begin
   execute format($f$
     create or replace function %1$I.post_vektor_veraltet() returns trigger
-    language plpgsql security definer set search_path = '' as $b$
+    language plpgsql set search_path = '' as $b$
     begin
       -- Inhalt/Schutz geaendert, oder Status von/nach 'geloescht': Vektoren
       -- sind veraltet. Andere Statuswechsel (neu -> eingeordnet) und
@@ -552,13 +549,16 @@ begin
     end
     $b$
   $f$, s);
+  execute format('revoke all on function %I.post_vektor_veraltet() from public', s);
   execute format('drop trigger if exists post_mails_vektor_veraltet on %I.post_mails', s);
-  execute format('create trigger post_mails_vektor_veraltet before update on '
+  execute format('create trigger post_mails_vektor_veraltet before update of '
+                 'betreff, von, an, text, sensibel, status on '
                  '%I.post_mails for each row execute function '
                  '%I.post_vektor_veraltet()', s, s);
 end $$;
 
--- Rechte: wie bei den anderen post_*-Tabellen, plus delete (Teile ersetzen).
+-- Rechte: wie bei den anderen post_*-Tabellen, plus delete: die Vektoren sind
+-- abgeleitete, jederzeit neu berechenbare Daten (Teile ersetzen, Ausloeser).
 do $$
 declare
   s text := current_setting('post.schema');

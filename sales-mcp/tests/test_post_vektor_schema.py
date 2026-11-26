@@ -74,6 +74,8 @@ def test_tabelle_und_index_da():
     "text = 'anderer Text'",
     "betreff = 'Anders'",
     "status = 'geloescht'",
+    "von = 'neu@y.de'",
+    "an = 'c@d.de'",
 ])
 def test_ausloeser_loescht_vektoren_bei_schutz_oder_inhalt(mail, satz):
     n, va = _stand(mail)
@@ -82,9 +84,23 @@ def test_ausloeser_loescht_vektoren_bei_schutz_oder_inhalt(mail, satz):
     assert _stand(mail) == (0, None)
 
 
-def test_status_geloescht_ohne_textaenderung(mail):
+def test_status_von_geloescht_zurueck_loescht_vektoren(mail):
     server._q("update post_mails set status='geloescht' where id=%s", (mail,))
+    server._q("insert into post_vektoren (mail_id, teil, vektor, modell) "
+              "values (%s, 0, %s::public.vector, 'm')", (mail, VEKTOR))
+    server._q("update post_mails set vektor_am = now() where id=%s", (mail,))
+    server._q("update post_mails set status='neu' where id=%s", (mail,))
     assert _stand(mail) == (0, None)
+
+
+def test_ausloeser_ist_invoker_ohne_public_execute():
+    r = server._q("select p.prosecdef, has_function_privilege("
+                  "'public', p.oid, 'EXECUTE') as pub from pg_proc p join "
+                  "pg_namespace n on n.oid=p.pronamespace where "
+                  "n.nspname='sales_test' and p.proname='post_vektor_veraltet'")
+    assert len(r) == 1
+    assert r[0]["prosecdef"] is False
+    assert r[0]["pub"] is False
 
 
 def test_ausloeser_ignoriert_andere_spalten(mail):
