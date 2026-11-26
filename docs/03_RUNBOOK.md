@@ -4777,3 +4777,87 @@ auf dem Server und wird danach abgeholt.
       Mails bleiben auf dem Server. Die Leser (`sales-ui`, `sales-mcp`) bleiben neu, weil nur sie gesendete Zeilen
       ausblenden.
     - Nichts wird geloescht. Die Sicherung aus Schritt 3 ist nur der zweite Boden.
+
+## Post-Assistent Stufe 2 ausrollen (Suche nach Bedeutung)
+
+Zweig `cc/post-assistent-stufe2`. Was neu ist:
+
+- Jede Mail der Sammelstelle, eingehend wie gesendet, bekommt Vektoren (`sales.post_vektoren`). Berechnet werden sie
+  **am PC** mit Ollama (`qwen3-embedding:0.6b`, 1024 Dimensionen), nie auf der VM.
+- `sales-post` holt fehlende Vektoren in jeder Runde nach, hoechstens 45 s je Runde. Ist der PC aus, wird
+  uebersprungen; die Runde laeuft weiter.
+- Ein Datenbank-Ausloeser loescht die Vektoren einer Mail, sobald sich Betreff, Absender, Empfaenger, Text oder Schutz
+  aendern oder sie geloescht wird. Danach wird neu eingebettet.
+- Das Suchfeld im Posteingang, die globale Suche und das Agenten-Werkzeug `postfach_lesen` mischen Bedeutung und
+  Woerter. Ist der PC aus, wird nur nach Woertern gesucht; die Seite zeigt dann „Suche nach Bedeutung gerade nicht
+  möglich (PC aus) – nur Wortsuche.“, und der Agent sagt es dazu.
+- Der Agent findet Mails nur ueber das, was er lesen darf: bei ungeprueften, markierten und gesendeten Mails nur
+  ueber Betreff und Absender, sonst hoechstens ueber die ersten 4000 Zeichen Text.
+
+Betroffen sind drei Dienste: `sales-ui`, `sales-mcp`, `sales-post`. Das Ausrollen geschieht **nur mit Felix' OK,
+jeder Schritt einzeln**; kein Merge und kein Deploy ohne seine Freigabe. Alle VM-Befehle laufen auf `offload-vm` im
+Verzeichnis `~/sales-claw`, mit `C="docker compose -f docker-compose.yml -f docker-compose.fenster.yml"`. Immer
+Dienste beim Namen nennen, nie ein nacktes `docker compose up -d`.
+
+Die Migration ist mit dem alten Code vertraeglich: Alte Dienste schreiben weiter wie bisher, der Ausloeser raeumt
+nur die (noch leere) Vektor-Tabelle. Deshalb muss diesmal kein Dienst vor der Migration gestoppt werden.
+
+1. **Voraussetzung:** „Post-Assistent Stufe 1 ausrollen“ ist vollstaendig durch.
+2. **Am PC pruefen** (nur lesend):
+   - `powershell -File "$env:LOCALAPPDATA\VibeMind\ollama\ollama-pc-aufgabe.ps1" -Pruefen` meldet die Aufgabe
+     „VibeMind Ollama“ als registriert.
+   - `ollama list` enthaelt `qwen3-embedding:0.6b`.
+   - Freien Commit-Speicher messen. Es muessen mindestens 8 GB Abstand zur CommitLimit bleiben (Lehre 21.11./23.11.).
+3. **Von der VM aus pruefen** (nur lesend): `curl -s -m 5 <Adresse>/api/tags` antwortet. Die Adresse ist dieselbe,
+   die `~/learning/deployment/embedding-llm_config.yml` nutzt, nur ohne `/v1`. Die Adresse nicht in Chats oder Logs
+   kopieren. `OLLAMA_URL` ist es **nicht**: Es zeigt bei sales-claw auf das KI-Tor (`sales-ki`).
+4. **Sicherung** (Felix' OK) vor der Aenderung am Schema `sales`:
+
+   ```bash
+   ssh offload-vm 'docker exec debian-supabase-db-1 pg_dump -U supabase_admin -d postgres -s -t sales.post_mails' > post-assistent-stufe2-schema-vorher.sql
+   ```
+
+   Nur das Schema (`-s`), ohne Inhalte. Die Datei ausserhalb des Repos ablegen.
+5. **Migration zweimal auf `sales` einspielen** (Felix' OK):
+
+   ```bash
+   ssh offload-vm 'docker exec -i debian-supabase-db-1 psql -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=sales' < db/post-sammelstelle.sql
+   ```
+
+   Dann ein zweites Mal ausfuehren: Es darf kein Fehler kommen, nur Hinweise „already exists, skipping“. NIE
+   `schema=sales_test` mit `sales` verwechseln. Gegenprobe (muss `f` melden; die Ausloeser-Funktion laeuft mit den
+   Rechten des Aufrufers):
+
+   ```bash
+   ssh offload-vm "docker exec -i debian-supabase-db-1 psql -U supabase_admin -d postgres -tAc \"select prosecdef from pg_proc where proname = 'post_vektor_veraltet' and pronamespace = 'sales'::regnamespace\""
+   ```
+
+6. **Adresse eintragen** (Felix' OK): In `~/sales-claw/.env` die Zeile `POST_EMBEDDING_URL=<Adresse>` setzen
+   (Adresse aus Schritt 3). Den Wert nie ausgeben; zur Kontrolle nur `grep -c '^POST_EMBEDDING_URL=.' .env` (meldet 1).
+   `POST_EMBEDDING_TIMEOUT_S` bleibt leer (Standard 20 s).
+7. **Bauen und Rueckweg sichern** (Felix' OK): `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-stufe2`,
+   dann `$C build sales-mcp`.
+8. **Dienste neu erstellen** (Felix' OK, jeder einzeln), je `$C up -d --no-deps --no-build <svc>`: erst `sales-ui`,
+   dann `sales-mcp`, dann `sales-post`. Alle drei brauchen die Adresse: `sales-post` zum Einbetten der Mails,
+   `sales-ui` und `sales-mcp` zum Einbetten der Suchfrage.
+9. **Probe** (Felix' OK):
+   - Im Rundenlog von `sales-post` steht `vektoren` mit `status` `ok` (bei PC aus `pc_aus`, das ist kein Fehler).
+   - `select count(*) from sales.post_vektoren` steigt von Runde zu Runde.
+   - Eine Suche im Posteingang ohne gemeinsames Wort findet eine passende Mail (Felix sucht etwas, das er kennt).
+   - PC-Gegenprobe nur mit Felix: Ist der PC aus, zeigt die Suche den Hinweis und findet trotzdem Wort-Treffer.
+10. **Messen und Felix nennen:**
+    - Nach einer Stunde: `select count(*) from sales.post_mails where vektor_am is null and status <> 'geloescht'`.
+      Daraus ergibt sich, wie lange der Bestand noch braucht.
+    - Mails, die dreimal allein scheiterten und nur per Wortsuche auffindbar sind:
+      `select count(*) from sales.post_mails where vektor_am is not null and vektor_versuche >= 3`. Sollte 0 oder
+      sehr klein sein.
+    - Dauer einer Agenten-Suche (die Wortseite des Agenten rechnet ohne Index). Liegt sie ueber 2 s, Index nachziehen
+      (offener Punkt aus dem Review).
+    - Es gibt bisher **keine Mindest-Aehnlichkeit**: Bei erreichbarem PC haengt die Suche schwache Treffer hinten an.
+      Mit echten Mails pruefen, ob eine Abstandsgrenze noetig ist; Felix entscheidet.
+11. **Rueckweg** (Felix' OK):
+    - Bedeutungssuche abschalten: `POST_EMBEDDING_URL` in `.env` leeren und `sales-ui`, `sales-mcp`, `sales-post`
+      neu erstellen (wie Schritt 8). Die Suche faellt dann auf Woerter zurueck. Die Vektoren bleiben stehen; es wird
+      nichts geloescht.
+    - Altes Image: `docker tag sales-claw-sales-mcp:vorher-stufe2 sales-claw-sales-mcp:local` und die drei Dienste neu
+      erstellen. Der alte Code laeuft auf dem migrierten Schema weiter; Tabelle, Spalten und Ausloeser bleiben.
