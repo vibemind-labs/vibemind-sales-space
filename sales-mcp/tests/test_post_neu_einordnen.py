@@ -30,7 +30,7 @@ def _aufraeumen():
     with server.pool.connection() as conn:
         conn.execute("truncate sales_test.post_konten cascade")
         conn.execute("delete from sales_test.activities where type = 'kundenantwort'")
-        conn.execute("truncate sales_test.post_mails")
+        conn.execute("truncate sales_test.post_mails cascade")
 
 
 @pytest.fixture(autouse=True)
