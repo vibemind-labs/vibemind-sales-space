@@ -546,3 +546,13 @@ def test_firma_mit_feff_am_rand_gilt_als_dieselbe_firma(client, buch):
 def test_firma_mit_u0085_am_rand_ist_eine_andere_firma(client, buch):
     r = client.post(URL, json=rumpf(konzept(firma="\x85fin2gether")), headers=KOPF)
     assert r.status_code == 400 and "anderen Firma" in r.json()["fehler"]
+
+
+def test_link_zeigt_auf_den_marketing_reiter_wenn_eingestellt(client, buch, monkeypatch):
+    """K13: UEBERGABE_LINK lenkt Rowboats Link auf die Seite im Marketing-Reiter; nur http(s), sonst wie bisher."""
+    monkeypatch.setenv("UEBERGABE_LINK", "https://reiter.example/oberflaeche/uebergaben")
+    assert client.post(URL, json=rumpf(), headers=KOPF).json()["link"] == "https://reiter.example/oberflaeche/uebergaben"
+    buch.anlegen.clear()
+    monkeypatch.setenv("UEBERGABE_LINK", "javascript:alert(1)")
+    assert client.post(URL, json=rumpf(), headers=KOPF).json()["link"] == (
+        "http://laden.example:8792/marketing/werkbank#uebergaben")

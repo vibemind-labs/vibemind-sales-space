@@ -130,8 +130,11 @@ def routen(ui) -> list[Route]:
             return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
         if satz:
             return _fehler(409 if satz == video_uebergabe.SATZ_DOPPELT else 429, satz)
-        basis = ui.UI_BASIS_URL.rstrip("/")
-        return JSONResponse({"status": "vorbereitet", "vorgang": vorgang,
-                             "link": f"{basis}{ui_werkbank.BASIS}#uebergaben"})
+        # K13: steht UEBERGABE_LINK (die Seite "Uebergaben" im Marketing-Reiter), zeigt der Link dorthin;
+        # sonst wie bisher auf den Abschnitt der Werkbank in Sales (der Handy-Weg bleibt so oder so).
+        link = os.environ.get("UEBERGABE_LINK", "").strip()
+        if not link.startswith(("https://", "http://")):
+            link = f"{ui.UI_BASIS_URL.rstrip('/')}{ui_werkbank.BASIS}#uebergaben"
+        return JSONResponse({"status": "vorbereitet", "vorgang": vorgang, "link": link})
 
     return [Route(PFAD, video, methods=["POST"])]

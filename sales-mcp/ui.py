@@ -216,6 +216,7 @@ import laden_marke
 import marketing_pult
 import ui_editor
 import ui_auftraege_api
+import ui_uebergaben_api
 import ui_freigabe_api
 import ui_freigabe_bewerbung
 import ui_freigabe_eingang
@@ -700,6 +701,11 @@ class AnmeldeWache:
         if scope["path"] == ui_auftraege_api.PFAD:
             # Auftragsannahme fuer Rowboat: eigener Bearer-Schluessel
             # (Herkunft rowboat, ui_auftraege_api), keine Sitzung, kein CSRF.
+            await self.app(scope, receive, send)
+            return
+        if scope["path"] in ui_uebergaben_api.PFADE:
+            # Uebergaben aus Rowboat fuer den Marketing-Reiter (K13): eigener
+            # Bearer-Schluessel (Herkunft marketing-uebergabe), keine Sitzung.
             await self.app(scope, receive, send)
             return
         if scope["path"].startswith("/api/freigaben/"):
@@ -10447,6 +10453,7 @@ app = Starlette(routes=[
     *ui_portal_fenster.routen(sys.modules[__name__]),
     *ui_freigabe_bewerbung.routen(sys.modules[__name__]),
     *ui_auftraege_api.routen(sys.modules[__name__]),
+    *ui_uebergaben_api.routen(sys.modules[__name__]),
     *ui_freigabe_api.routen(sys.modules[__name__]),
     *ui_freigabe_eingang.routen(sys.modules[__name__]),
     Route("/medien", medien),
