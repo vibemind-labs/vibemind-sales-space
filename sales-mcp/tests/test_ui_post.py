@@ -1255,3 +1255,15 @@ def test_globale_suche_hinweis_bei_pc_aus(monkeypatch, eingang):
     _offene_mail(betreff="Suchwort-Zebra-T5")
     html = _get("t8_anna", "/posteingang?q=Zebra").text
     assert "Suchwort-Zebra-T5" in html and HINWEIS_PC_AUS in html
+
+
+def test_suche_mit_unterfach_zeigt_nur_dieses_unterfach(monkeypatch):
+    _pc_aus(monkeypatch)
+    fach = "Tools & Dienste"
+    git = _mail(betreff="Rechnung-GitHub-T5", fach=fach)
+    sonst = _mail(betreff="Rechnung-Sonstige-T5", fach=fach)
+    server._q("update post_mails set unterfach = 'GitHub' where id = %s returning id", (git,))
+    server._q("update post_mails set unterfach = 'Sonstige' where id = %s returning id", (sonst,))
+    html = _get("t8_anna", "/post?q=Rechnung&fach=Tools+%26+Dienste&unterfach=GitHub").text
+    assert f'href="/post/mail/{git}"' in html
+    assert f'href="/post/mail/{sonst}"' not in html

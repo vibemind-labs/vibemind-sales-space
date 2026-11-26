@@ -491,3 +491,29 @@ def test_hnsw_pfad_mit_sichtbarkeit(db, stub, monkeypatch):
         assert fremd not in ids, b.name
         assert len(ids) == 100 == len(set(ids)) and set(ids) <= set(anna), b.name
         assert ids[0] == anna[0], b.name
+
+
+def test_unterfach_filter_in_beiden_teilabfragen_und_pruefung(db, stub, monkeypatch):
+    fach = "Tools & Dienste"
+    git = _mail(betreff="Lieferschein GitHub", fach=fach)
+    sonst = _mail(betreff="Lieferschein Sonstige", fach=fach)
+    server._q("update post_mails set unterfach = 'GitHub' where id = %s returning id", (git,))
+    server._q("update post_mails set unterfach = 'Sonstige' where id = %s returning id", (sonst,))
+    _vektor(git, 0, Q)
+    _vektor(sonst, 0, Q)
+    # Wort + Vektor (PC an): nur das Unterfach.
+    erg = post_suche.suchen(ANNA, "Lieferschein", fach=fach, unterfach="GitHub")
+    assert erg["nur_wortsuche"] is False and _ids(erg) == [git]
+    # Rein per Bedeutung (kein gemeinsames Wort): die Vektor-Teilabfrage filtert selbst.
+    assert _ids(post_suche.suchen(ANNA, "Zahlung begleichen", fach=fach,
+                                  unterfach="Sonstige")) == [sonst]
+    # Nur Wortsuche (PC aus): die Wort-Teilabfrage filtert selbst.
+    monkeypatch.setenv("POST_EMBEDDING_URL", f"http://127.0.0.1:{_freier_port()}")
+    erg = post_suche.suchen(ANNA, "Lieferschein", fach=fach, unterfach="GitHub")
+    assert erg["nur_wortsuche"] is True and _ids(erg) == [git]
+    # Pruefung wie mails_suchen: Unterfach nur unter einem Fach, das es kennt.
+    leer = {"treffer": [], "nur_wortsuche": False}
+    assert post_suche.suchen(ANNA, "Lieferschein", unterfach="GitHub") == leer
+    assert post_suche.suchen(ANNA, "Lieferschein", fach="Rechnungen",
+                             unterfach="GitHub") == leer
+    assert post_suche.suchen(ANNA, "Lieferschein", fach=fach, unterfach="Gibt es nicht") == leer

@@ -47,7 +47,7 @@ _SENSIBEL_NUR_KOPF = "(v.teil = 0 or m.sensibel is false)"
 
 
 def _filter(b: ps.Betrachter, bereich: str, fach: str,
-            konto_id: str) -> tuple[str, list] | None:
+            konto_id: str, unterfach: str = "") -> tuple[str, list] | None:
     """WHERE-Fragment fuer `post_mails m` (Sichtbarkeit, nicht geloescht, Filter).
     None bei ungueltigem Filter (wie mails_suchen: leeres Ergebnis, kein Fehler)."""
     if bereich and bereich not in ps.BEREICHE:
@@ -57,6 +57,9 @@ def _filter(b: ps.Betrachter, bereich: str, fach: str,
                    else any(ps.fach_gueltig(x, fach) for x in ps.BEREICHE))
         if not gueltig:
             return None
+    # Ein Unterfach gibt es nur unter einem Fach, das es kennt (wie mails_suchen).
+    if unterfach and unterfach not in ps.UNTERFAECHER.get(fach, ()):
+        return None
     if konto_id:
         try:
             konto_id = str(uuid.UUID(str(konto_id)))
@@ -70,6 +73,9 @@ def _filter(b: ps.Betrachter, bereich: str, fach: str,
     if fach:
         teile.append("m.fach = %s")
         params.append(fach)
+    if unterfach:
+        teile.append("m.unterfach = %s")
+        params.append(unterfach)
     if konto_id:
         teile.append("m.konto_id = %s")
         params.append(konto_id)
@@ -136,7 +142,8 @@ def _kuerzen(frage: str | None) -> str:
 
 
 def suchen(b: ps.Betrachter, frage: str, bereich: str = "", fach: str = "",
-           konto_id: str = "", grenze: int = 50, versatz: int = 0) -> dict:
+           konto_id: str = "", grenze: int = 50, versatz: int = 0,
+           unterfach: str = "") -> dict:
     """Hybride Suche ueber die Mails, die `b` sehen darf (beide Richtungen, nie geloeschte).
 
     Gibt {"treffer": [...], "nur_wortsuche": bool}. Felder je Treffer wie bei
@@ -152,7 +159,7 @@ def suchen(b: ps.Betrachter, frage: str, bereich: str = "", fach: str = "",
     frage = _kuerzen(frage)
     if not frage:
         return leer
-    filt = _filter(b, bereich, fach, konto_id)
+    filt = _filter(b, bereich, fach, konto_id, unterfach)
     if filt is None:
         return leer
 
@@ -177,6 +184,8 @@ def suchen(b: ps.Betrachter, frage: str, bereich: str = "", fach: str = "",
 
     # Tiefenverteidigung: die Zeilen selbst noch einmal mit Sichtbarkeit und Status.
     where, params = ps.sichtbar_sql(b)
+    if unterfach:
+        where, params = where + " and m.unterfach = %s", params + [unterfach]
     zeilen = server._q(
         f"select {ps._spalten(agent=b.ist_agent)}, m.unterhaltung from post_mails m "
         f"where m.id = any(%s) and {where} and m.status <> 'geloescht'",

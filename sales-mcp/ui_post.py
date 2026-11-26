@@ -306,9 +306,9 @@ def routen(ui) -> list:
         # Die Suche gilt für alle Reiter und beide Richtungen: kein Reiterfilter.
         nur_wortsuche = False
         if such:
-            # Stufe 2: hybride Suche (Bedeutung + Woerter). Einen Unterfach-Filter kennt
-            # sie nicht; Bereich, Fach und Konto gelten.
+            # Stufe 2: hybride Suche (Bedeutung + Woerter); alle Filter gelten.
             erg = post_suche.suchen(b, such, bereich=bereich, fach=fach, konto_id=konto,
+                                    unterfach=unterfach,
                                     grenze=SEITE_GROESSE + 1,
                                     versatz=(seite - 1) * SEITE_GROESSE)
             mails, nur_wortsuche = erg["treffer"], erg["nur_wortsuche"]
