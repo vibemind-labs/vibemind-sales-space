@@ -43,7 +43,7 @@ def _aufraeumen():
         # Einordnungen von heute in sales_test zurueck; beides steuert die Pause und
         # die Tagesgrenze. Nur das Testschema, darum hier ausdruecklich geleert.
         conn.execute("delete from sales_test.activities where type = 'kundenantwort'")
-        conn.execute("truncate sales_test.post_mails")
+        conn.execute("truncate sales_test.post_mails cascade")
 
 
 @pytest.fixture(autouse=True)

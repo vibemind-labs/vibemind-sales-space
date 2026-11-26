@@ -61,6 +61,7 @@ import post_konten
 import post_ordnen
 import post_struktur
 import post_unterhaltung
+import post_vektor
 import post_werbung
 import post_ziel
 import postfach
@@ -1056,6 +1057,7 @@ def eine_runde() -> dict:
         # Erst nach dem Einordnen: eine Eingangsmail wird dort sensibel, ihre Antwort
         # zieht in derselben Runde nach. Auch in der Kundenpause und wenn das Einordnen wirft.
         _unterhaltungen_nachziehen(bilanz)
+        _vektoren_nachholen(bilanz)
     _anweisungen_nachziehen(bilanz)
     if not _STOPP.is_set():
         _aufraeumen(bilanz)
@@ -1070,6 +1072,17 @@ def _unterhaltungen_nachziehen(bilanz: dict) -> None:
         bilanz["unterhaltung"] = post_unterhaltung.nachziehen(stopp=_STOPP.is_set)
     except Exception as e:  # noqa: BLE001
         LOG.warning("Unterhaltungen nicht nachgezogen (%s)", type(e).__name__)
+
+
+def _vektoren_nachholen(bilanz: dict) -> None:
+    """Stufe 2: fehlende Vektoren am PC holen. Ruft kein Modell der Tagesgrenze, laeuft
+    also auch in der Kundenpause; PC aus kostet nichts, ein Fehler kostet die Runde nicht,
+    im Protokoll nur der Typ."""
+    try:
+        bilanz["vektoren"] = post_vektor.nachholen(stopp=_STOPP.is_set)
+    except Exception as e:  # noqa: BLE001
+        bilanz["vektoren"] = {"status": "fehler"}
+        LOG.warning("Vektoren nicht nachgeholt (%s)", type(e).__name__)
 
 
 def _anweisungen_nachziehen(bilanz: dict) -> None:

@@ -296,3 +296,242 @@ def test_logs_ohne_text(monkeypatch, caplog):
     assert caplog.records
     for tabu in (geheim, frage, url, st.url, str(port)):
         assert tabu not in caplog.text
+
+
+# --- nachholen (Task 3): DB-Tests gegen sales_test, Ollama bleibt ein lokaler Stub -----------
+import os  # noqa: E402
+
+os.environ["SALES_DB_SCHEMA"] = "sales_test"
+import post_abholen  # noqa: E402
+import server  # noqa: E402
+
+KONTO = "k-s2-t3-nachholen"
+
+
+@pytest.fixture
+def db():
+    assert server.SCHEMA == "sales_test"
+
+    def leeren():
+        with server.pool.connection() as conn:
+            conn.execute("truncate sales_test.post_konten cascade")
+            conn.execute("truncate sales_test.post_mails cascade")
+    leeren()
+    yield
+    leeren()
+
+
+def _konto():
+    return server._q(
+        "insert into post_konten (besitzer, kennung, anbieter, adresse, quelle) "
+        "values ('s2_anna', %s, 'gmx', 'a@b.de', 'ui') returning id", (KONTO,))[0]["id"]
+
+
+def _mails(n, text="Inhalt der Mail", sensibel=False):
+    kid = _konto()
+    ids = []
+    for i in range(n):
+        ids.append(server._q(
+            "insert into post_mails (konto_id, imap_uid, message_id, besitzer, von, an, "
+            "betreff, text, auszug, sensibel, datum) values "
+            "(%s, %s, %s, 's2_anna', 'x@y.de', 'a@b.de', %s, %s, 'a', %s, "
+            "now() - make_interval(mins => %s)) returning id",
+            (kid, i + 1, f"s2-t3-{i}", f"Betreff {i}", text, sensibel, i))[0]["id"])
+    return ids
+
+
+def _gesendet():
+    kid = server._q("select id from post_konten where kennung = %s", (KONTO,))[0]["id"]
+    return server._q(
+        "insert into post_mails (konto_id, imap_uid, message_id, besitzer, von, an, betreff, "
+        "text, auszug, sensibel, richtung, status) values (%s, 99, 's2-t3-g', 's2_anna', "
+        "'a@b.de', 'x@y.de', 'Gesendet', 'Antwort', 'a', false, 'gesendet', 'gesendet') "
+        "returning id", (kid,))[0]["id"]
+
+
+def _stand():
+    return {r["id"]: (r["vektor_am"] is not None, r["n"]) for r in server._q(
+        "select m.id, m.vektor_am, (select count(*) from post_vektoren v "
+        "where v.mail_id = m.id) as n from post_mails m")}
+
+
+def _stub_mit(monkeypatch, eigen):
+    """Stub, dessen do_POST durch `eigen(self, super_post)` ersetzt wird."""
+    s = _Stub()
+    orig = s.srv.RequestHandlerClass
+
+    class H(orig):
+        def do_POST(self):
+            eigen(self, lambda: orig.do_POST(self))
+
+    s.srv.RequestHandlerClass = H
+    monkeypatch.setenv("POST_EMBEDDING_URL", s.url)
+    return s
+
+
+def test_nachholen_speichert_alle_teile_und_markiert(db, stub):
+    ids = _mails(3, text="wort " * 600)             # Kopf + 2 Textteile je Mail
+    ids.append(_gesendet())                          # beide Richtungen
+    assert pv.nachholen() == {"eingebettet": 4, "status": "ok"}
+    stand = _stand()
+    erwartet = len(pv.teile(_mail("wort " * 600)))
+    assert all(stand[i][0] for i in ids)
+    assert [stand[i][1] for i in ids[:3]] == [erwartet] * 3
+    rows = server._q("select teil, modell, agent_fenster, public.vector_dims(vektor) as d "
+                     "from post_vektoren where mail_id = %s order by teil", (ids[0],))
+    assert [x["teil"] for x in rows] == list(range(len(rows)))
+    assert {x["modell"] for x in rows} == {pv.MODELL} and {x["d"] for x in rows} == {1024}
+    assert rows[0]["agent_fenster"] is True
+    assert pv.nachholen() == {"eingebettet": 0, "status": "ok"}     # nichts mehr offen
+    assert all(len(b["input"]) <= pv.MAX_PRO_ANFRAGE for _, b in stub.anfragen)
+
+
+def test_geloeschte_und_leere_mails(db, stub):
+    ids = _mails(2)
+    server._q("update post_mails set status = 'geloescht' where id = %s", (ids[0],))
+    server._q("update post_mails set betreff = '', von = '', an = '', text = '' "
+              "where id = %s", (ids[1],))
+    assert pv.nachholen() == {"eingebettet": 0, "status": "ok"}
+    stand = _stand()
+    assert stand[ids[0]] == (False, 0)
+    assert stand[ids[1]] == (True, 0)       # nichts einzubetten, trotzdem nie mehr Kandidat
+    assert stub.anfragen == []
+
+
+def test_pc_faellt_mitten_aus_keine_halben_mails(db, monkeypatch):
+    ids = _mails(20, text="Text")           # 2 Teile je Mail: 16 Mails je Anfrage
+    zahl = []
+
+    def eigen(h, weiter):
+        zahl.append(1)
+        if len(zahl) == 1:
+            weiter()                        # ab der zweiten Anfrage: Verbindung ohne Antwort zu
+
+    s = _stub_mit(monkeypatch, eigen)
+    try:
+        r = pv.nachholen()
+    finally:
+        s.stop()
+    assert r == {"eingebettet": 16, "status": "pc_aus"}
+    stand = _stand()
+    fertig = [i for i in ids if stand[i][0]]
+    assert fertig == ids[:16]               # neueste zuerst
+    assert all(stand[i][1] == 2 for i in fertig)
+    assert all(stand[i] == (False, 0) for i in ids[16:])
+
+
+def test_unbrauchbar_beendet_runde_mails_bleiben_offen(db, monkeypatch, caplog):
+    ids = _mails(3)
+    s = _Stub(dim=7)
+    monkeypatch.setenv("POST_EMBEDDING_URL", s.url)
+    try:
+        with caplog.at_level(logging.DEBUG):
+            r = pv.nachholen()
+    finally:
+        s.stop()
+    assert r == {"eingebettet": 0, "status": "unbrauchbar"}
+    assert all(_stand()[i] == (False, 0) for i in ids)
+    assert "Betreff" not in caplog.text and "Inhalt" not in caplog.text
+
+
+def test_ohne_url_status_aus_ohne_anfrage(db, monkeypatch):
+    _mails(2)
+    monkeypatch.setenv("POST_EMBEDDING_URL", "")
+    monkeypatch.setattr(pv, "einbetten", lambda *a, **k: pytest.fail("keine Anfrage"))
+    assert pv.nachholen() == {"eingebettet": 0, "status": "aus"}
+    assert all(not v[0] for v in _stand().values())
+
+
+def test_zeitgrenze_beendet_runde(db, monkeypatch):
+    _mails(60, text="Text")                 # 4 Anfragen waeren noetig
+
+    def eigen(h, weiter):
+        time.sleep(2)
+        weiter()
+
+    s = _stub_mit(monkeypatch, eigen)
+    try:
+        t0 = time.monotonic()
+        r = pv.nachholen(zeitgrenze_s=3)
+        dauer = time.monotonic() - t0
+    finally:
+        s.stop()
+    assert len(s.anfragen) <= 2
+    assert dauer < 5
+    assert r["status"] in ("ok", "pc_aus")
+    assert 0 < r["eingebettet"] <= 32
+
+
+def test_inhalt_aendert_sich_waehrend_einbetten(db, monkeypatch):
+    ids = _mails(2)
+
+    def eigen(h, weiter):
+        server._q("update post_mails set text = 'ganz neuer Text' where id = %s", (ids[0],))
+        weiter()
+
+    s = _stub_mit(monkeypatch, eigen)
+    try:
+        r = pv.nachholen()
+    finally:
+        s.stop()
+    assert r == {"eingebettet": 1, "status": "ok"}
+    stand = _stand()
+    assert stand[ids[0]] == (False, 0)      # veraltet: nichts gespeichert
+    assert stand[ids[1]][0] is True
+    s2 = _Stub()                            # naechste Runde holt die Mail mit neuem Text
+    monkeypatch.setenv("POST_EMBEDDING_URL", s2.url)
+    try:
+        assert pv.nachholen() == {"eingebettet": 1, "status": "ok"}
+    finally:
+        s2.stop()
+    assert any("ganz neuer Text" in t for t in s2.anfragen[0][1]["input"])
+
+
+def test_keine_zeilensperre_waehrend_pc_antwortet(db, monkeypatch):
+    ids = _mails(1)
+    gesehen = []
+
+    def eigen(h, weiter):
+        gesehen.append(server._q("select id from post_mails where id = %s for update nowait",
+                                 (ids[0],)))
+        weiter()
+
+    s = _stub_mit(monkeypatch, eigen)
+    try:
+        assert pv.nachholen()["eingebettet"] == 1
+    finally:
+        s.stop()
+    assert gesehen
+
+
+def _runde_ruhig(monkeypatch):
+    """eine_runde ohne Modell, Postfach und Aufraeumen: nur die Schritte, die hier zaehlen."""
+    monkeypatch.setattr(post_abholen, "_STOPP", post_abholen.threading.Event())
+    monkeypatch.setattr(post_abholen, "_einordnen", lambda bilanz: None)
+    monkeypatch.setattr(post_abholen, "_aufraeumen", lambda bilanz: None)
+
+
+def test_runde_laeuft_bei_fehler_weiter(db, monkeypatch, caplog):
+    def kaputt(**k):
+        raise RuntimeError("geheimer Text")
+    monkeypatch.setattr(pv, "nachholen", kaputt)
+    _runde_ruhig(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        bilanz = post_abholen.eine_runde()
+    assert bilanz["vektoren"] == {"status": "fehler"}
+    assert "RuntimeError" in caplog.text and "geheimer Text" not in caplog.text
+
+
+def test_runde_traegt_vektoren_in_bilanz_ein(db, stub, monkeypatch):
+    ids = _mails(2)
+    _runde_ruhig(monkeypatch)
+    bilanz = post_abholen.eine_runde()
+    assert bilanz["vektoren"] == {"eingebettet": 2, "status": "ok"}
+    assert all(_stand()[i][0] for i in ids)
+
+
+def test_kein_modellaufruf_gezaehlt(db, stub):
+    _mails(3)
+    vorher = post_abholen.modellaufrufe_heute()
+    assert pv.nachholen()["eingebettet"] == 3
+    assert post_abholen.modellaufrufe_heute() == vorher

@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -187,3 +188,101 @@ def bereit() -> bool:
     if not basis.startswith(("http://", "https://")):
         return False
     return _holen(urllib.request.Request(basis + "/api/tags"), BEREIT_TIMEOUT_S, 1024) is not None
+
+
+RUNDE_ZEIT_S = 45.0
+KANDIDATEN_JE_RUNDE = 200
+_INHALT = ("betreff", "von", "an", "text", "sensibel")
+
+
+def _literal(v: list[float]) -> str:
+    return "[" + ",".join(repr(x) for x in v) + "]"
+
+
+def _speichern(mail: dict, teilevektoren: list[tuple[tuple[int, str, bool], list[float]]]) -> bool:
+    """Eine Mail ganz speichern (alle Teile + vektor_am) in EINER kurzen Transaktion.
+    Die Mailzeile wird gesperrt und mit dem gelesenen Stand verglichen: hat sich der Inhalt
+    geaendert (oder ist die Mail inzwischen geloescht/schon markiert), wird nichts
+    geschrieben und die Mail kommt in einer spaeteren Runde wieder. True = gespeichert."""
+    import server           # spaet: server ist Sache der Laden-Verbindung (search_path)
+    with server.pool.connection() as conn:
+        jetzt = conn.execute(
+            "select betreff, von, an, text, sensibel, vektor_am, status from post_mails "
+            "where id = %s for update", (mail["id"],)).fetchone()
+        if (jetzt is None or jetzt["vektor_am"] is not None or jetzt["status"] == "geloescht"
+                or any(jetzt[k] != mail[k] for k in _INHALT)):
+            return False
+        conn.execute("delete from post_vektoren where mail_id = %s", (mail["id"],))
+        for (teil, _text, fenster), vektor in teilevektoren:
+            conn.execute(
+                "insert into post_vektoren (mail_id, teil, vektor, modell, agent_fenster) "
+                "values (%s, %s, %s::public.vector, %s, %s)",
+                (mail["id"], teil, _literal(vektor), MODELL, fenster))
+        conn.execute("update post_mails set vektor_am = now() where id = %s", (mail["id"],))
+    return True
+
+
+def nachholen(zeitgrenze_s: float = RUNDE_ZEIT_S, stopp=None) -> dict:
+    """Bettet Mails ohne Vektoren am PC ein (neueste zuerst) und speichert sie.
+
+    Gibt {"eingebettet": n, "status": "ok" | "pc_aus" | "aus" | "unbrauchbar"} zurueck.
+    Eine Mail wird nur ganz gespeichert (alle Teile + vektor_am, eine Transaktion); waehrend
+    der Wartezeit auf den PC ist keine Transaktion offen. Anfragen mit hoechstens 32 Teilen,
+    ganze Mails je Anfrage. Nach Ablauf der Zeitgrenze, nach `stopp()`, bei None (PC aus)
+    oder Unbrauchbar (Runde endet; die Mails bleiben offen) ist Schluss.
+    Logs: nur Anzahlen und Typnamen."""
+    if not _basis():
+        return {"eingebettet": 0, "status": "aus"}
+    import server
+    start = time.monotonic()
+    zeilen = server._q(
+        "select id, betreff, von, an, text, sensibel from post_mails "
+        "where vektor_am is null and status <> 'geloescht' "
+        "order by datum desc nulls last, gesehen_am desc nulls last, id desc limit %s",
+        (KANDIDATEN_JE_RUNDE,))
+    fertig, status = 0, "ok"
+    stapel: list[tuple[dict, list[tuple[int, str, bool]]]] = []
+
+    def senden() -> str | None:
+        """Schickt den Stapel; None = weiter, sonst der Status, mit dem die Runde endet."""
+        nonlocal fertig
+        rest = zeitgrenze_s - (time.monotonic() - start)
+        if rest <= 0:
+            return "ok"
+        texte = [t for _, ts in stapel for _, t, _ in ts]
+        try:
+            vektoren = einbetten(texte, zeitgrenze_s=min(rest, _timeout()))
+        except Unbrauchbar as e:
+            log.warning("nachholen: unbrauchbare Antwort (%s), %d Mails offen",
+                        type(e).__name__, len(stapel))
+            return "unbrauchbar"
+        if vektoren is None:
+            return "pc_aus"
+        pos = 0
+        for mail, ts in stapel:
+            paare = list(zip(ts, vektoren[pos:pos + len(ts)]))
+            pos += len(ts)
+            if _speichern(mail, paare):
+                fertig += 1
+            else:
+                log.info("nachholen: Mail %s hat sich geaendert, spaeter", mail["id"])
+        stapel.clear()
+        return None
+
+    for mail in zeilen:
+        if stopp is not None and stopp():
+            break
+        ts = teile(mail)
+        if not ts:
+            _speichern(mail, [])        # nichts einzubetten, aber nie wieder Kandidat
+            continue
+        if sum(len(t) for _, t in stapel) + len(ts) > MAX_PRO_ANFRAGE:
+            ende = senden()
+            if ende is not None:
+                return {"eingebettet": fertig, "status": ende}
+        stapel.append((mail, ts))
+    if stapel and not (stopp is not None and stopp()):
+        ende = senden()
+        if ende is not None:
+            status = ende
+    return {"eingebettet": fertig, "status": status}

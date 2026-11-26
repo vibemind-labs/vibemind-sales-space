@@ -943,6 +943,9 @@ services:
       POST_SCHLUESSEL_PRIVAT: ${POST_SCHLUESSEL_PRIVAT:-}
       # Benutzername, dem die Postfaecher aus der Umgebung gehoeren.
       POST_BESITZER: ${POST_BESITZER:-}
+      # Stufe 2 (Suche nach Bedeutung): Ollama am PC. Leer = keine Vektoren, nur Wortsuche.
+      POST_EMBEDDING_URL: ${POST_EMBEDDING_URL:-}
+      POST_EMBEDDING_TIMEOUT_S: ${POST_EMBEDDING_TIMEOUT_S:-}
       # Betreiber-Kontext fuer die Einordnung (v2, Runbook): kurzer Text, wer der
       # Laden ist und was wohin gehoert. Leer = nur die allgemeinen Regeln.
       POST_KONTEXT: ${POST_KONTEXT:-}
