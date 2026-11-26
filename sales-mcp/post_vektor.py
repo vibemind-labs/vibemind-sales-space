@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import os
+import threading
 import urllib.error
 import urllib.request
 
@@ -56,6 +57,9 @@ def _glatt(s: object) -> str:
 def teile(mail: dict) -> list[tuple[int, str, bool]]:
     """Zerlegt eine Mail in (teil, text, agent_fenster).
 
+    Der Flag wird beim Schreiben eingefroren: wird PRUEF_TEXT_MAX gesenkt, muessen alle
+    Vektoren neu eingebettet werden (Erhoehen ist nur zu streng, also sicher).
+
     Teil 0: `Betreff: ..\\nVon: ..` (immer agent_fenster=True). Teil 1..6: Text in
     Stuecken zu 2000 Zeichen, Schritt 1800, auf weissraum-zusammengefasstem Text; Teil 1
     traegt zusaetzlich `An: <an[:PRUEF_KOPF_MAX]>`. Sensible Mails (sensibel is not False,
@@ -93,7 +97,44 @@ def teile(mail: dict) -> list[tuple[int, str, bool]]:
 
 
 def _zahl(x: object) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    if not isinstance(x, (int, float)) or isinstance(x, bool):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:       # riesiger JSON-Integer
+        return False
+
+
+# Ohne Proxy: PC-Verkehr (und die 127.0.0.1-Stubs der Tests) darf nie ueber http_proxy laufen.
+_OEFFNER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _holen(req: urllib.request.Request, grenze: float, maximum: int) -> bytes | None:
+    """Fuehrt `req` in einem Daemon-Thread aus und wartet hoechstens `grenze` Sekunden
+    (harte Gesamtfrist, auch gegen tropfende Server und haengende DNS-Antworten). None bei
+    Ablauf oder Verbindungsfehler; der Thread endet spaetestens am Socket-Timeout.
+    Logs: nur Typname und HTTP-Statuscode."""
+    ergebnis: dict[str, object] = {}
+
+    def arbeit() -> None:
+        try:
+            with _OEFFNER.open(req, timeout=grenze) as r:
+                ergebnis["roh"] = r.read(maximum + 1)
+        except urllib.error.HTTPError as e:
+            ergebnis["fehler"] = f"{type(e).__name__} {e.code}"
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+            ergebnis["fehler"] = type(e).__name__
+
+    t = threading.Thread(target=arbeit, daemon=True, name="post-vektor-http")
+    t.start()
+    t.join(grenze)
+    if t.is_alive():
+        log.warning("einbetten: Frist von %.1f s abgelaufen", grenze)
+        return None
+    if "roh" not in ergebnis:
+        log.warning("einbetten: PC nicht erreichbar (%s)", ergebnis.get("fehler", "?"))
+        return None
+    return ergebnis["roh"]  # type: ignore[return-value]
 
 
 def einbetten(texte: list[str], frage: bool = False,
@@ -102,7 +143,8 @@ def einbetten(texte: list[str], frage: bool = False,
     erreichbar ist oder die Zeit ablaeuft; wirft dann nicht. Wirft `Unbrauchbar`, wenn die
     Antwort kein Vektor-Array passender Laenge mit je DIMENSIONEN endlichen Zahlen ist.
     Mehr als 32 Texte sind ein Aufruferfehler (Stapelung ist Sache des Aufrufers): ValueError.
-    Die Zeitgrenze gilt je Socket-Operation (urllib), nicht als harte Gesamtfrist.
+    Die Zeitgrenze ist eine harte Gesamtfrist (Worker-Thread); der Socket-Timeout gleicher Hoehe
+    beendet den Thread von selbst.
     """
     if len(texte) > MAX_PRO_ANFRAGE:
         raise ValueError(f"hoechstens {MAX_PRO_ANFRAGE} Texte je Anfrage")
@@ -118,11 +160,8 @@ def einbetten(texte: list[str], frage: bool = False,
                                  headers={"Content-Type": "application/json"})
     grenze = _timeout() if zeitgrenze_s is None or not (0 < zeitgrenze_s < float("inf")) \
         else float(zeitgrenze_s)
-    try:
-        with urllib.request.urlopen(req, timeout=grenze) as r:  # noqa: S310 (Betreiber-URL)
-            roh = r.read(ANTWORT_MAX_BYTES + 1)
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
-        log.warning("einbetten: PC nicht erreichbar (%s, %d Texte)", type(e).__name__, len(texte))
+    roh = _holen(req, grenze, ANTWORT_MAX_BYTES)
+    if roh is None:
         return None
     if len(roh) > ANTWORT_MAX_BYTES:
         raise Unbrauchbar("Antwort zu gross")
@@ -147,8 +186,4 @@ def bereit() -> bool:
     basis = _basis()
     if not basis.startswith(("http://", "https://")):
         return False
-    try:
-        with urllib.request.urlopen(basis + "/api/tags", timeout=BEREIT_TIMEOUT_S) as r:  # noqa: S310
-            return 200 <= r.status < 300
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
-        return False
+    return _holen(urllib.request.Request(basis + "/api/tags"), BEREIT_TIMEOUT_S, 1024) is not None

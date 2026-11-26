@@ -1,6 +1,7 @@
 """Tests von post_vektor: Zerlegen und Einbetten. Ollama ist ein lokaler HTTP-Stub."""
 import json
 import logging
+import random
 import socket
 import threading
 import time
@@ -73,6 +74,42 @@ def test_agent_fenster_nutzt_zusammengefasstes_fenster():
     teile = pv.teile(_mail(roh))
     assert teile[1][2] is False         # Teil 1 endet bei 2000 > Fenster
     assert pv.teile(_mail("ab " * 100))[1][2] is True
+
+
+def _text_flags(roh):
+    return {k: flag for k, _, flag in pv.teile(_mail(roh)) if k > 0}
+
+
+def test_agent_fenster_grenze_genau():
+    # Fenster = 3800: Raw[:4000] = 3800 a + 200 Leerzeichen -> zusammengefasst 3800 Zeichen.
+    # Teil 2 endet bei 3800 (== Fenster) -> True; Teil 3 (ab 3600) endet dahinter -> False.
+    f = _text_flags("a" * 3800 + " " * 300 + "b" * 2000)
+    assert f[2] is True and f[3] is False
+    # Fenster = 3799: Teil 2 endet ein Zeichen hinter dem Fenster -> False.
+    f = _text_flags("a" * 3799 + " " * 300 + "b" * 2000)
+    assert f[1] is True and f[2] is False
+
+
+def test_agent_fenster_eigenschaft_zufallstexte():
+    rnd = random.Random(20261124)
+    for _ in range(60):
+        woerter = []
+        for _ in range(rnd.randint(300, 2500)):
+            woerter.append("".join(rnd.choice("abcdefgh") for _ in range(rnd.randint(1, 12))))
+            woerter.append(rnd.choice([" ", "  ", "\n", " \t\n ", " " * rnd.randint(5, 400)]))
+        roh = "".join(woerter)[: rnd.randint(1000, 12000)]
+        fenster = " ".join(roh[: post_struktur.PRUEF_TEXT_MAX].split())
+        voll = " ".join(roh.split())
+        for k, inhalt, flag in pv.teile(_mail(roh)):
+            if k == 0:
+                continue
+            chunk = inhalt.split("\n", 1)[1] if k == 1 and inhalt.startswith("An: ") else inhalt
+            start = (k - 1) * pv.TEIL_SCHRITT
+            assert voll[start:start + pv.TEIL_LAENGE] == chunk
+            if flag:
+                assert fenster[start:start + len(chunk)] == chunk and chunk in fenster
+            else:
+                assert start + len(chunk) > len(fenster)
 
 
 class _Stub:
@@ -162,6 +199,47 @@ def test_zeit_laeuft_ab_gibt_none(monkeypatch):
         assert time.monotonic() - t0 < 5
     finally:
         srv.close()
+
+
+def test_tropfender_server_hat_harte_gesamtfrist(monkeypatch):
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    stop = threading.Event()
+
+    def tropfen():
+        c, _ = srv.accept()
+        try:
+            c.recv(65536)
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+            while not stop.is_set():
+                c.sendall(b"x")
+                time.sleep(0.5)
+        except OSError:
+            pass
+        finally:
+            c.close()
+
+    threading.Thread(target=tropfen, daemon=True).start()
+    monkeypatch.setenv("POST_EMBEDDING_URL", f"http://127.0.0.1:{srv.getsockname()[1]}")
+    try:
+        t0 = time.monotonic()
+        assert pv.einbetten(["x"], zeitgrenze_s=1) is None
+        assert time.monotonic() - t0 < 2
+    finally:
+        stop.set()
+        srv.close()
+
+
+def test_riesiger_integer_ist_unbrauchbar(monkeypatch):
+    s = _Stub(antwort=None)
+    s.antwort = {"embeddings": [[10 ** 400] + [0.1] * 1023]}
+    monkeypatch.setenv("POST_EMBEDDING_URL", s.url)
+    try:
+        with pytest.raises(pv.Unbrauchbar):
+            pv.einbetten(["x"])
+    finally:
+        s.stop()
 
 
 def test_falsche_dimension_wird_verworfen(monkeypatch):
