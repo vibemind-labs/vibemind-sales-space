@@ -33,7 +33,12 @@ fi
 
 mkdir -p "$SPOOL"
 stempel="$(date +%Y%m%d-%H%M%S)"
-rote="$(printf '%s\n' "$AUSGABE" | grep "ROT" | head -8 | sed 's/"/\\"/g' | paste -sd '; ' -)"
+# Netzsperren zuerst (smoke.sh Abschnitt 26): bei vielen roten Pruefungen
+# soll ausgerechnet dieser Befund nicht hinter der Grenze von acht Zeilen
+# verschwinden.
+rote="$( { printf '%s\n' "$AUSGABE" | grep '^netzsperren .*ROT'
+           printf '%s\n' "$AUSGABE" | grep "ROT" | grep -v '^netzsperren '; } \
+         | head -8 | sed 's/"/\\"/g' | paste -sd '; ' -)"
 printf '{"zeitpunkt":"%s","typ":"wache","ergebnis":"rot","rot_anzahl":%d,"rote_pruefungen":"%s"}\n' \
   "$(date -Is)" "$STATUS" "${rote:-unbekannt}" \
   > "$SPOOL/ergebnis-wache-$stempel.json"

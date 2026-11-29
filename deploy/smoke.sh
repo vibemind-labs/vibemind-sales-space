@@ -909,6 +909,40 @@ else
   fi
 fi
 
+# 26) Netzsperren der VM (29.11.2026). Der Pruefbefehl sperren-pruefen liegt
+# ausserhalb dieses Repos (eingerichtet mit eigenem sudo-Recht) und schaut nur
+# nach, ob die Netzsperren der Nachbardienste gesetzt sind; er aendert nichts.
+# Anlass: die Sperren fehlten mehrere Tage, ohne dass es jemand merkte.
+# Exit 0 = alle da (ok), Exit 1 = mindestens eine fehlt (stdout eine Zeile
+# "sperren-pruefen: ROT - FEHLT: <namen>"), Exit 2 = Pruefung nicht moeglich.
+# Beides ist ROT; die Wache meldet es dann ueber den Bot. Die Zeile nennt nur
+# Namen der Sperren, keine Adressen — sie wird trotzdem auf druckbare Zeichen
+# gekuerzt, bevor sie in den Befund geht. sudo -n fragt nie nach einem
+# Passwort: fehlt das Recht oder der Befehl, endet es mit Exit 1 ohne die
+# Zeile, und das heisst hier "Pruefung nicht moeglich", nicht "Sperre fehlt".
+# NUR in der vollen Pruefung (deploy/wache.sh): eine fehlende Sperre ist kein
+# Fehler von Sales, und ein Rueckbau von Sales behebt sie nicht.
+SPERREN_PRUEFEN="${SPERREN_PRUEFEN:-/usr/local/sbin/sperren-pruefen}"
+if [ "$MODUS" = "basis" ]; then
+  melde "netzsperren" "uebersprungen (--nur-basis; volle Pruefung ueber deploy/wache.sh alle 15 Minuten)"
+else
+  sp_aus="$(timeout 60 sudo -n "$SPERREN_PRUEFEN" 2>/dev/null)"
+  sp_rc=$?
+  sp_zeile="$(printf '%s\n' "$sp_aus" | grep -m1 '^sperren-pruefen:' | tr -cd '[:print:]' | tr -d '"\\' | cut -c1-200)"
+  case "$sp_rc" in
+    0) gut "netzsperren" ;;
+    1)
+      if [ -n "$sp_zeile" ]; then
+        fehl "netzsperren" "$sp_zeile"
+      else
+        fehl "netzsperren" "Pruefung nicht moeglich (sudo -n verweigert oder sperren-pruefen fehlt)"
+      fi
+      ;;
+    124) fehl "netzsperren" "Pruefung nicht moeglich (sperren-pruefen haengt, nach 60 s abgebrochen)" ;;
+    *) fehl "netzsperren" "Pruefung nicht moeglich (Exit $sp_rc)${sp_zeile:+: $sp_zeile}" ;;
+  esac
+fi
+
 echo "---"
 if [ "$ROT" -eq 0 ]; then echo "ALLE PRUEFUNGEN GRUEN"; else echo "$ROT PRUEFUNG(EN) ROT"; fi
 exit "$ROT"
