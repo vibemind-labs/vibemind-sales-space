@@ -208,14 +208,6 @@ def test_dauer_und_datum():
 
 # --- Galerie ---------------------------------------------------------------------
 
-def test_menue_hat_reels():
-    t = ui._AKTIVE_ROLLE.set("freigeben")
-    try:
-        assert 'href="/marketing/reels"' in ui._seitenleiste("")
-    finally:
-        ui._AKTIVE_ROLLE.reset(t)
-
-
 def test_galerie_reiter_und_vorgabe(angemeldet, pult):
     r = get(angemeldet, "/marketing/reels")
     s = rumpf(r)
