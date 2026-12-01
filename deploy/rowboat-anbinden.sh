@@ -45,16 +45,27 @@ if [ "$(docker inspect -f '{{.State.Status}}' sales-claw 2>/dev/null || echo feh
   exit 1
 fi
 
+# Adresse aus der .env (ROWBOAT_URL, aus Sicht der Container), nie aus Git:
+# die Saat traegt nur den Platzhalter rowboat.invalid.
+ROWBOAT_BASIS="$(grep -E '^ROWBOAT_URL=' .env | cut -d= -f2- | tr -d '[:space:]"' || true)"
+ROWBOAT_BASIS="${ROWBOAT_BASIS%/}"
+case "$ROWBOAT_BASIS" in
+  http://*|https://*) ;;
+  *) echo "FEHLT: ROWBOAT_URL in .env (z. B. http://<adresse>:3100)" >&2; exit 1 ;;
+esac
+MCP_URL="$ROWBOAT_BASIS/api/mcp"
+
 sieb() { sed "s#${SCHLUESSEL}#<schluessel>#g"; }
 
 # 1) Saat-Eintrag lesen, Schluessel ergaenzen, im Gateway setzen, neu laden.
 #    Alles im Container (node ist dort, python auf dem Wirt nicht garantiert).
 echo "1) Eintrag mcp.servers.rowboat aus der Saat + Schluessel -> Laufzeit-Volume"
-docker compose exec -T -e ROWBOAT_API_KEY="$SCHLUESSEL" sales-claw node -e '
+docker compose exec -T -e ROWBOAT_API_KEY="$SCHLUESSEL" -e ROWBOAT_MCP_URL="$MCP_URL" sales-claw node -e '
   const { execFileSync } = require("node:child_process");
   const saat = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   const eintrag = saat?.mcp?.servers?.rowboat;
   if (!eintrag) { console.error("Saat ohne mcp.servers.rowboat"); process.exit(1); }
+  eintrag.url = process.env.ROWBOAT_MCP_URL;
   eintrag.headers = { Authorization: "Bearer " + process.env.ROWBOAT_API_KEY };
   const lauf = (args) => execFileSync("openclaw", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   process.stdout.write(lauf(["mcp", "set", "rowboat", JSON.stringify(eintrag)]));
@@ -74,7 +85,7 @@ fi
 if [ "$ROT" -ne 0 ]; then
   echo "--- Probe-Ausgabe (gesiebt):"; printf '%s\n' "$PROBE" | head -40
   echo "ROT: $ROT — Rowboat antwortet nicht wie erwartet. Erreichbarkeit pruefen:" >&2
-  echo "     docker exec sales-claw node -e 'fetch(\"http://192.168.178.65:3100/api/mcp\",{method:\"POST\",body:\"{}\"}).then(r=>r.text()).then(console.log)'" >&2
+  echo "     docker exec sales-claw node -e 'fetch(\"$MCP_URL\",{method:\"POST\",body:\"{}\"}).then(r=>r.text()).then(console.log)'" >&2
   exit "$ROT"
 fi
 echo "Rowboat ist angebunden. Naechster Schritt: deploy/smoke.sh (Pruefung 4 erwartet jetzt sales UND rowboat)."
