@@ -1437,9 +1437,16 @@ networks:
     external: true
     name: pm-claw_default
   # Post-Assistent 3c: nur sales-post-mcp und sales-besitzer-claw. Eigenes
-  # Brueckennetz, Docker trennt es von sales-claw_default.
+  # Brueckennetz, Docker trennt es von sales-claw_default. Festes kleines
+  # Subnetz (01.12.2026): die Standard-Adressbereiche des Docker-Daemons
+  # auf der VM sind voll, ein Netz ohne Angabe scheitert mit "all predefined
+  # address pools have been fully subnetted". Ein zweiter Laden mit Profil
+  # besitzer setzt BESITZER_SUBNETZ auf ein eigenes freies Netz.
   besitzer:
     name: ${LADEN_PRAEFIX:-sales}-besitzer
+    ipam:
+      config:
+        - subnet: ${BESITZER_SUBNETZ:-10.231.61.0/28}
 
 volumes:
   # Explizite name:-Angabe, sonst prefixt Compose mit dem Projektnamen
