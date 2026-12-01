@@ -313,8 +313,24 @@ def test_anbinde_skript_gibt_nichts_preis_und_startet_nichts():
     # Schreiben ins nicht laufende Volumen ueber einen Helfer ohne Netz.
     assert "docker run --rm -i --network none" in code
     # Saat nie ueber ein vorhandenes openclaw.json und nur bei allowlist.
-    assert code.index("if hat_config") < code.index("python3 - \"$UIDGID\"")
+    assert code.index("if hat_config") < code.index("python3 - \"$SAAT\"")
     assert "allowlist" in code and "groupPolicy" in code
+
+
+def test_saat_uebernimmt_nichts_vom_alten_gateway():
+    """Vertrauensgrenze (Security-Review 01.12.2026): Agenten im alten Gateway haben
+    exec/write in ihrem Container. Konfiguration, Modell-Anmeldung und
+    WhatsApp-Anmeldedaten von dort duerfen nicht in den Gateway, der private Post
+    sieht. Vom alten Gateway liest das Skript nur Zustand, Env-NAMEN und ob er den
+    privaten Zugang aufloest."""
+    code = _code("deploy/post-besitzer-anbinden.sh")
+    for verboten in ('docker exec "$ALT" cat', "credentials/whatsapp", "auth-profiles",
+                     "--whatsapp", 'docker exec "$ALT" tar'):
+        assert verboten not in code, verboten
+    assert 'SAAT="$WURZEL/config/openclaw.json"' in code
+    assert "POST_BESITZER_WHATSAPP" in code
+    # Nur der Kanal WhatsApp, keine hooks/bindings aus der Vorlage.
+    assert '"hooks", "bindings"' in code and 'neu["channels"] = {"whatsapp": wa}' in code
 
 
 def test_cron_saat_kennt_agent_und_ordner():
@@ -335,6 +351,7 @@ def test_workspace_zusatz():
     text = (WURZEL / "deploy" / "post-besitzer-workspace" / "AGENTS-besitzer.md").read_text(
         encoding="utf-8")
     for satz in ("Privat im Besitzer-Chat", "Nie an Dritte weitergeben",
-                 "ENTWUERFE NUR AUF DES BESITZERS WORT", "Heute wichtig (<anzahl>)",
+                 "Entwuerfe nur auf des Besitzers ausdrueckliches Wort",
+                 "Heute wichtig (<anzahl>)",
                  "post-besitzer__post_uebersicht"):
         assert satz in text, satz
