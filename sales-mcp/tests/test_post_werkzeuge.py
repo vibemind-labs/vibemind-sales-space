@@ -314,8 +314,8 @@ def test_mail_lesen_gleiche_antwort_fuer_unbekannt_und_fremd(welt):
 
 
 def _pruefsumme() -> str:
-    zeilen = server._q("select m::text as z from post_mails m where besitzer like 't3b%' "
-                       "order by id")
+    zeilen = server._q("select m::text as z from post_mails m where besitzer like %s "
+                       "order by id", ("t3b%",))
     return hashlib.sha256("\n".join(z["z"] for z in zeilen).encode()).hexdigest()
 
 

@@ -4892,3 +4892,31 @@ Jeder Schritt nur mit dem OK des Betreibers:
 4. Einschalten: `sudo cp deploy/systemd/sales-post-hinweise.{service,timer} /etc/systemd/system/`,
    `sudo systemctl daemon-reload`, `sudo systemctl enable --now sales-post-hinweise.timer`.
 5. Rueckweg: `sudo systemctl disable --now sales-post-hinweise.timer`. Die Tabelle bleibt stehen.
+
+## Post-Assistent 3b ausrollen (Werkzeuge post_suchen, post_mail_lesen, post_uebersicht)
+
+Zweig `cc/post-3b-werkzeuge` (auf `feat/stufe-1-fundament` 800f16c). Neu sind drei Werkzeuge in `sales-mcp`
+(`post_werkzeuge.py`, Huellen in `server.py`) und ein Abschnitt in `config/workspace/AGENTS.md`. Sie lesen nur
+(keine Schreibzugriffe auf `post_mails`, kein IMAP), sehen nur, was `BETREIBER_AGENT` sieht (Business, nicht
+sensibel), und liefern Text nur fuer gepruefte, unbedenkliche Mails. Keine Migration, kein neuer Dienst.
+`postfach_lesen` bleibt fuer bestehende Ablaeufe.
+
+Jeder Schritt nur mit dem OK des Betreibers, Claim im WORKBOARD und im Vault:
+
+1. Voraussetzung: 3a, Stufe 1 und Stufe 2 sind ausgerollt (seit 01.12.2026 auf der VM).
+2. Rueckweg vorbereiten: `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-3b`.
+3. Stand holen (`git -C ~/sales-claw fetch` und den gemergten Stand auschecken), dann einmal
+   `bash deploy/bau-gedeckelt.sh` (nie `$C build`).
+4. Nur `sales-mcp` neu erstellen: `$C up -d --no-deps --no-build sales-mcp`. `sales-ui`, `sales-post` und
+   `sales-dispatch` brauchen fuer 3b keinen Neustart.
+5. Arbeitsbereich: `docker cp config/workspace/. sales-claw:/home/node/.openclaw/workspace/` (wie `update.sh`),
+   damit der Agent den neuen Abschnitt kennt.
+6. `sudo -n /usr/local/sbin/sperren-pruefen` muss GRUEN melden.
+7. Probe der Liste: `docker exec sales-claw openclaw mcp probe sales --json` nennt `sales__post_suchen`,
+   `sales__post_mail_lesen` und `sales__post_uebersicht`.
+8. Probe am Agenten (eine feste Sitzung, ein Modellaufruf):
+   `docker exec sales-claw openclaw agent --agent main --session-key agent:main:post-3b-probe -m 'Rufe post_uebersicht auf und nenne nur die Zahlen je Abschnitt.' --json`.
+   Erwartet: Zahlen je Abschnitt, kein Text aus Mails mit Hinweis. Danach die Sitzung loeschen
+   (`deploy/post-sitzungen-aufraeumen.sh` oder von Hand).
+9. Rueckweg: `docker tag sales-claw-sales-mcp:vorher-3b sales-claw-sales-mcp:local`, dann Schritt 4 und den
+   alten Arbeitsbereich wieder einspielen. Es werden keine Daten veraendert.
