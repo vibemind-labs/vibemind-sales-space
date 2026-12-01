@@ -7,6 +7,7 @@
 #   bash deploy/post-besitzer-anbinden.sh [laden] --pruefen     # nur lesen (Vorgabe)
 #   bash deploy/post-besitzer-anbinden.sh [laden] --saat        # Konfiguration saeen
 #   bash deploy/post-besitzer-anbinden.sh [laden] --workspace   # Arbeitsbereich erneuern
+#   bash deploy/post-besitzer-anbinden.sh [laden] --plugins     # Plugins fest installieren
 #
 # Reihenfolge und Betreiber-OK je Schritt: Runbook "Post-Assistent 3c/3d
 # ausrollen". Dieses Skript startet und stoppt KEINEN Container.
@@ -37,6 +38,18 @@
 #      bootstrapMaxChars laege (OpenClaw kuerzte still, der Zusatz fiele weg)
 #   Alles als tar-Strom ins Volumen (kurzer Helfer aus demselben Abbild, ohne
 #   Netz). Hat der neue Gateway schon ein openclaw.json, wird NICHTS geschrieben.
+#   5. --plugins (siehe unten)
+#
+# --plugins (neuer Gateway gesaet, aber NICHT laufend; auch nach einem
+# missglueckten Start): installiert die externen Plugins der Vorlage FEST in
+# der Version der Laufzeit (`openclaw --version` des Abbilds) ins Volumen.
+# Grund (gemessen 02.12.2026): fehlt ein konfiguriertes Plugin, installiert
+# OpenClaw es beim Start ohne Version aus dem Katalog - also die neueste, und
+# @openclaw/whatsapp verlangte da schon Plugin-API >=2026.11.12; 2026.7.1
+# verweigerte dann "ready". Liegen die Plugins in passender Version im Volumen,
+# startet der Gateway auch ganz ohne Netz. Bereits passende Plugins werden
+# uebersprungen, abweichende Versionen brechen ab (nichts ueberschrieben).
+# Dieser eine Helfer braucht Netz (npm-Registry), alle anderen laufen ohne.
 #
 # Nie in einer Ausgabe: Schluessel, Token, Nummern, Mailinhalte.
 set +x
@@ -48,13 +61,16 @@ cd "$WURZEL"
 PRAEFIX="sales"; MODUS="--pruefen"
 for a in "$@"; do
   case "$a" in
-    --pruefen|--saat|--workspace) MODUS="$a" ;;
+    --pruefen|--saat|--workspace|--plugins) MODUS="$a" ;;
     *) PRAEFIX="$a" ;;
   esac
 done
 if ! [[ $PRAEFIX =~ ^[a-z][a-z0-9_]{0,30}$ ]]; then
-  echo "Aufruf: $0 [laden-praefix] [--pruefen|--saat|--workspace]" >&2; exit 2
+  echo "Aufruf: $0 [laden-praefix] [--pruefen|--saat|--workspace|--plugins]" >&2; exit 2
 fi
+# Externe Plugins, die die Vorlage einschaltet und die OpenClaw sonst beim
+# Start unversioniert nachlaedt (gemessen am Start ohne Netz, 02.12.2026).
+PLUGINS_FEST="@openclaw/whatsapp @openclaw/parallel-plugin @openclaw/perplexity-plugin"
 ALT="${PRAEFIX}-claw"
 NEU="${PRAEFIX}-besitzer-claw"
 PMCP="${PRAEFIX}-post-mcp"
@@ -80,6 +96,26 @@ nummern_gueltig() {  # Komma-Liste, jede E.164, kein Platzhalter
   [ -n "$liste" ] || return 1
   IFS=',' read -r -a _n <<< "$liste"
   for n in "${_n[@]}"; do [[ $n =~ ^\+[1-9][0-9]{6,14}$ ]] || return 1; done
+}
+
+# Liest die Versionen der Plugins im Zustandsordner; Ausgabe je Zeile
+# "<paket>\t<version>" oder "<paket>\tfehlt". argv: Ordner, Pakete...
+PLUGIN_JS='
+const fs = require("node:fs"), path = require("node:path");
+const [oc, ...pakete] = process.argv.slice(1);
+const wurzel = path.join(oc, "npm", "projects");
+let projekte = [];
+try { projekte = fs.readdirSync(wurzel); } catch (e) {}
+for (const p of pakete) {
+  let v = "fehlt";
+  for (const d of projekte) {
+    const f = path.join(wurzel, d, "node_modules", ...p.split("/"), "package.json");
+    try { v = JSON.parse(fs.readFileSync(f, "utf8")).version || v; } catch (e) {}
+  }
+  console.log(p + "\t" + v);
+}'
+laufzeit_version() {  # "2026.7.1" aus `openclaw --version` (argv: exec-Praefix oder Abbild)
+  "$@" openclaw --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | tail -n 1 || true
 }
 
 BESITZER="$(env_wert POST_BESITZER)"
@@ -150,6 +186,20 @@ pruefen() {
   ' 2>/dev/null || true)"
   if [ -z "$bericht" ]; then zeile "Konfiguration lesbar" fehlt; fi
   while IFS=$'\t' read -r n w; do [ -n "$n" ] && zeile "$n" "$w"; done <<< "$bericht"
+  # Plugins fest in der Version der Laufzeit (sonst laedt der naechste Start nach).
+  local lv pv p v
+  lv="$(laufzeit_version docker exec "$NEU")"
+  pv="$(docker exec "$NEU" node -e "$PLUGIN_JS" "$OC" $PLUGINS_FEST 2>/dev/null || true)"
+  for p in $PLUGINS_FEST; do
+    v="$(awk -F'\t' -v p="$p" '$1 == p {print $2}' <<< "$pv")"
+    if [ -n "$lv" ] && [ "$v" = "$lv" ]; then zeile "Plugin ${p#@openclaw/} = Laufzeit $lv" ok
+    else zeile "Plugin ${p#@openclaw/} = Laufzeit ${lv:-?}" "${v:-fehlt}"; fi
+  done
+  if grep -qw 'pm' <<< "$(docker exec "$NEU" node -e 'const c=JSON.parse(require("node:fs").readFileSync("'"$OC"'/openclaw.json","utf8"));console.log(Object.keys((c.mcp||{}).servers||{}).join(" "))' 2>/dev/null || true)"; then
+    echo "  MCP pm: eingetragen"
+  else
+    echo "  MCP pm: nicht eingetragen (PM_TOKEN_SALES fehlte bei der Saat; Runbook)"
+  fi
   # Werkzeuge des privaten Zugangs: nur die Namen.
   local werkzeuge
   werkzeuge="$(docker exec "$NEU" openclaw mcp probe post-besitzer --json 2>/dev/null \
@@ -163,6 +213,18 @@ pruefen() {
   echo "  WhatsApp-Kanal: alt $wa_alt, neu $wa_neu"
   if [ "$wa_alt" = an ] && [ "$wa_neu" = an ]; then
     echo "  ROT: Kanal in BEIDEN Gateways an (zwei Baileys-Sitzungen)" >&2; rot=1
+  fi
+  # `config set channels.whatsapp.enabled false` greift erst nach einem Neustart
+  # des alten Gateways (VM, 02.12.2026): steht "aus" in der Datei, die aber
+  # juenger ist als der Start, laeuft die alte Sitzung noch.
+  if [ "$wa_alt" = aus ]; then
+    local cfg_zeit start_zeit
+    cfg_zeit="$(docker exec "$ALT" stat -c %Y "$OC/openclaw.json" 2>/dev/null || echo 0)"
+    start_zeit="$(date -d "$(docker inspect -f '{{.State.StartedAt}}' "$ALT")" +%s 2>/dev/null || echo 0)"
+    if [ "$cfg_zeit" -gt "$start_zeit" ]; then
+      echo "  ROT: alter Gateway seit dem Abschalten nicht neu gestartet - Kanal laeuft dort noch" >&2
+      echo "       (Runbook Schritt 7: docker compose restart $ALT)" >&2; rot=1
+    fi
   fi
   # Cron: nur Namen und Agent.
   echo "  Cron im neuen Gateway:"
@@ -249,6 +311,42 @@ PYEOF
 if [ "$MODUS" = "--workspace" ]; then
   workspace_tar | schreiben
   echo "Arbeitsbereich in $NEU erneuert (config/workspace + AGENTS-besitzer.md)."
+  exit 0
+fi
+
+plugins_fest() {
+  local vol lv pv p v
+  vol="$(volumen)"
+  [ -n "$vol" ] || { echo "ABBRUCH: Volumen von $NEU nicht gefunden." >&2; return 1; }
+  lv="$(laufzeit_version docker run --rm --network none --entrypoint "" "$BILD")"
+  [ -n "$lv" ] || { echo "ABBRUCH: Version der Laufzeit in $BILD nicht lesbar." >&2; return 1; }
+  pv="$(docker run --rm --network none -v "$vol:$OC" --entrypoint node "$BILD" -e "$PLUGIN_JS" "$OC" $PLUGINS_FEST)"
+  for p in $PLUGINS_FEST; do
+    v="$(awk -F'\t' -v p="$p" '$1 == p {print $2}' <<< "$pv")"
+    if [ "$v" = "$lv" ]; then echo "   $p@$lv liegt schon"; continue; fi
+    if [ -n "$v" ] && [ "$v" != fehlt ]; then
+      echo "ABBRUCH: $p liegt in $v vor, die Laufzeit ist $lv - nichts ueberschrieben." >&2; return 1
+    fi
+    # Ausgabe gefiltert: die Konfigurationswarnungen von OpenClaw nennen nur
+    # Namen, aber hier soll nur stehen, was installiert wurde.
+    docker run --rm -m 1200m -v "$vol:$OC" -e OPENCLAW_STATE_DIR="$OC" --entrypoint openclaw \
+      "$BILD" plugins install "$p@$lv" --pin 2>&1 \
+      | grep -E '^(Installing|Pinned|Installed plugin)|rror|requires' >&2 || true
+    v="$(docker run --rm --network none -v "$vol:$OC" --entrypoint node "$BILD" -e "$PLUGIN_JS" "$OC" "$p" \
+         | awk -F'\t' '{print $2}')"
+    [ "$v" = "$lv" ] || { echo "ABBRUCH: $p@$lv nicht installiert (Netz zur npm-Registry?). Erneut: --plugins" >&2; return 1; }
+    echo "   $p@$lv installiert"
+  done
+}
+
+if [ "$MODUS" = "--plugins" ]; then
+  case "$(zustand "$NEU")" in
+    created|exited) : ;;
+    *) echo "ABBRUCH: $NEU laeuft oder startet neu (Zustand $(zustand "$NEU")) - erst stoppen." >&2; exit 1 ;;
+  esac
+  hat_config || { echo "ABBRUCH: $NEU ist noch nicht gesaet (erst --saat)." >&2; exit 1; }
+  plugins_fest
+  echo "Plugins fest in $NEU. Weiter laut Runbook: starten, --pruefen."
   exit 0
 fi
 
@@ -352,6 +450,10 @@ if "rowboat" in server_saat and re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:[0-9]{1
 pm = os.environ.get("PM_TOKEN_SALES", "")
 if "pm" in server_saat and pm:
     server["pm"] = dict(server_saat["pm"], headers={"Authorization": "Bearer " + pm})
+for name, da in (("rowboat", "rowboat" in server), ("pm", "pm" in server)):
+    if name in server_saat and not da:
+        sys.stderr.write("   MCP %s ausgelassen: %s fehlt oder ist ungueltig in der .env\n"
+                         % (name, "ROWBOAT_URL/ROWBOAT_API_KEY" if name == "rowboat" else "PM_TOKEN_SALES"))
 server["post-besitzer"] = {
     "url": "http://%s-post-mcp:8766/mcp" % praefix,
     "transport": "streamable-http",
@@ -375,4 +477,6 @@ fi
 echo "3) openclaw.json gesaet (eigenes Token, loopback, HTTP aus, Agent besitzer, nur WhatsApp)"
 workspace_tar | im_volumen
 echo "4) Arbeitsbereich gesaet (config/workspace + AGENTS-besitzer.md)"
+plugins_fest
+echo "5) Plugins fest in der Version der Laufzeit"
 echo "Fertig. Weiter laut Runbook: starten, Modell-Anmeldung, WhatsApp koppeln (QR), --pruefen."

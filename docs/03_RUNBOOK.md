@@ -4989,17 +4989,33 @@ brauchen den Betreiber mit Handy (QR) und seinem Claude-Abo (Token).
    `sales-claw` den Zugang).
 6. **Neuer Gateway erzeugen, nicht starten:**
    `$C --profile besitzer up --no-start --no-deps --no-build sales-besitzer-claw`, dann
-   `bash deploy/post-besitzer-anbinden.sh --saat`. Erwartet: Schritte 1-4 ok, `MCP: pm,
-   post-besitzer, rowboat, sales`. Bricht es wegen `bootstrapMaxChars` ab: AGENTS.md ist zu lang
+   `bash deploy/post-besitzer-anbinden.sh --saat`, danach sperren-pruefen. Erwartet: Schritte 1-5
+   ok, `MCP: pm, post-besitzer, rowboat, sales`. Steht `MCP pm ausgelassen`: `PM_TOKEN_SALES`
+   fehlt in der .env - vor dem Start nachtragen und neu saeen (siehe "Neu saeen" unten), sonst hat
+   `besitzer` keine Auftraege an pm. Bricht es wegen `bootstrapMaxChars` ab: AGENTS.md ist zu lang
    geworden (Zusatz am Ende fiele weg) - erst kuerzen oder die Grenze in der Vorlage anheben.
+   Schritt 5 installiert `@openclaw/whatsapp`, `@openclaw/parallel-plugin` und
+   `@openclaw/perplexity-plugin` **fest in der Version der Laufzeit** (`openclaw --version` des
+   Abbilds, heute 2026.7.1) ins Volumen; nur dieser kurze Helfer braucht Netz zur npm-Registry.
+   Grund (VM, 02.12.2026): fehlt ein konfiguriertes Plugin, laedt OpenClaw es beim Start ohne
+   Version aus dem Katalog, also die neueste Fassung. `@openclaw/whatsapp` verlangte da schon
+   Plugin-API >=2026.11.12; 2026.7.1 meldete "startup migrations did not complete cleanly" und
+   startete in Schleife neu. Mit den festen Plugins startet der Gateway sogar ohne Netz (gemessen).
+   Scheitert Schritt 5 am Netz: `bash deploy/post-besitzer-anbinden.sh --plugins` wiederholen.
 7. **WhatsApp im alten Gateway ausschalten** (ab hier antwortet niemand per WhatsApp, bis Schritt 9
-   fertig ist): `docker exec sales-claw openclaw config set channels.whatsapp.enabled false`.
-   Danach `openclaw --container sales-claw channels status --json`: whatsapp nicht verbunden.
+   fertig ist): `docker exec sales-claw openclaw config set channels.whatsapp.enabled false`,
+   dann **`$C restart sales-claw`** und sperren-pruefen. `config set` allein greift erst nach einem
+   Neustart (VM, 02.12.2026: Kanal blieb verbunden); bis dahin liefen zwei WhatsApp-Sitzungen.
+   Der Neustart unterbricht auch Rowboat/Gehirn und laufende Cron-Laeufe kurz - in einer ruhigen
+   Minute, nicht um 07:30. Danach `openclaw --container sales-claw channels status --json`:
+   whatsapp nicht verbunden. `--pruefen` meldet ROT, solange die Datei juenger ist als der Start.
    **Kein `channels logout`** (Abschnitt "Was in diesem Zusammenhang niemals getan wird") - die
    alte Kopplung bleibt fuer den Rueckweg bestehen, nur ihr Kanal ist aus.
-8. **Neuen Gateway starten:** `docker start sales-besitzer-claw`, sperren-pruefen. Beim ersten
-   Start holt er das WhatsApp-Plugin aus dem Netz (wie der alte; offline startet er nicht). Warten
-   bis `docker inspect -f '{{.State.Health.Status}}' sales-besitzer-claw` = healthy.
+8. **Neuen Gateway starten:** `docker start sales-besitzer-claw`, sperren-pruefen. Er laedt nichts
+   nach (Plugins liegen fest seit Schritt 6). Warten bis `docker logs sales-besitzer-claw` die
+   Zeile `[gateway] ready` zeigt (`http server listening (3 plugins: memory-core, parallel,
+   whatsapp ...)`). Steht dort `Failed to install missing configured plugin`: stoppen
+   (`docker stop sales-besitzer-claw`), `--plugins` laufen lassen, neu starten.
 9. **Modell-Anmeldung** (Betreiber): auf dem Host `claude setup-token`, dann
    `docker exec -it sales-besitzer-claw openclaw models auth paste-token --provider anthropic`
    und das Token dort einfuegen (nie in Chats, Logs oder argv).
@@ -5035,7 +5051,8 @@ brauchen den Betreiber mit Handy (QR) und seinem Claude-Abo (Token).
 **Rueckweg** (umgekehrt, jeder Schritt mit Ja des Betreibers):
 1. Im neuen Gateway WhatsApp aus: `docker exec sales-besitzer-claw openclaw config set
    channels.whatsapp.enabled false`, dann `docker stop sales-besitzer-claw`.
-2. Im alten Gateway WhatsApp an (`... config set channels.whatsapp.enabled true`) und die in
+2. Im alten Gateway WhatsApp an (`... config set channels.whatsapp.enabled true`, dann
+   `$C restart sales-claw` - erst der Neustart verbindet den Kanal wieder) und die in
    Schritt 11 abgeschalteten Jobs wieder einschalten (`openclaw cron enable <id>`).
    Falls die alte Kopplung inzwischen abgelaufen ist: `channels login` am alten Gateway (QR).
 3. `$C --profile besitzer stop sales-post-mcp`; Container und Volumes bleiben fuer eine Analyse
@@ -5043,9 +5060,31 @@ brauchen den Betreiber mit Handy (QR) und seinem Claude-Abo (Token).
 4. `sales-claw-sales-mcp:vorher-3c` nur, wenn 3b mit zurueck soll (Abschnitt 3b).
 Daten in `post_mails` werden von 3c nicht veraendert.
 
+**Neu saeen oder nachruesten** (neuer Gateway gestoppt; jeder Schritt mit Ja des Betreibers):
+- *Nur die Plugins fehlen* (Gateway startete in Schleife, Saat sonst richtig): `docker stop
+  sales-besitzer-claw`, `bash deploy/post-besitzer-anbinden.sh --plugins`, sperren-pruefen, weiter
+  mit Schritt 8. Das Volumen bleibt, nur die drei Plugins kommen dazu.
+- *Saat selbst ist falsch* (z. B. `pm` fehlte): `--saat` faengt nie ueber ein vorhandenes
+  `openclaw.json` an (Absicht). Darum Container und **nur seine** Volumes neu, nichts vom alten
+  Gateway beruehren:
+  ```bash
+  docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' sales-besitzer-claw   # Namen merken
+  $C --profile besitzer rm -sf sales-besitzer-claw
+  docker volume rm <...>_sales-besitzer-claw-state <...>_sales-besitzer-claw-keys   # Namen von oben
+  $C --profile besitzer up --no-start --no-deps --no-build sales-besitzer-claw
+  bash deploy/post-besitzer-anbinden.sh --saat
+  ```
+  Nur vor der WhatsApp-Kopplung (Schritt 10) ohne Verlust: danach loeschte das auch die neue
+  Kopplung und die Modell-Anmeldung (Schritte 9 und 10 dann wiederholen).
+  Den Saat-Riegel nicht umgehen (keine Datei von Hand loeschen): so bleibt ausgeschlossen, dass
+  Reste einer alten Saat mit einer neuen vermischt werden.
+
 **Restrisiken:**
 - Der Agent `besitzer` hat weiter die schreibenden `sales__*`-Werkzeuge (Entwuerfe, Kontakte,
   Notizen). Kopierte er auf Wunsch des Besitzers Privates dorthin, laege es in der gemeinsamen DB.
   Der Arbeitsbereich verbietet das ausdruecklich; ein technischer Riegel waere eine Folgestufe.
+- Ein Update des Abbilds (neue OpenClaw-Version) braucht passende Plugins: nach dem Wechsel
+  des Abbilds `--plugins` erst NACH dem Leeren der alten Plugin-Ordner - heute bricht `--plugins`
+  bei abweichender Version ab statt zu ueberschreiben. Eigene Stufe, wenn es soweit ist.
 - `AGENTS.md` plus Zusatz liegt knapp unter `bootstrapMaxChars` (Stand 01.12.2026: rund 99 300
   von 100 000 Zeichen). Die Saat bricht laut ab, statt still zu kuerzen.

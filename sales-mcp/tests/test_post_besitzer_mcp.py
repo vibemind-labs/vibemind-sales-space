@@ -337,6 +337,26 @@ def test_saat_uebernimmt_nichts_vom_alten_gateway():
     assert "kein Modell-Rueckfall" in code
 
 
+def test_saat_installiert_plugins_fest_auf_laufzeit():
+    """VM 02.12.2026: fehlt ein konfiguriertes Plugin, laedt OpenClaw es beim Start
+    unversioniert (neueste Fassung) - @openclaw/whatsapp verlangte da Plugin-API
+    >=2026.11.12, die Laufzeit 2026.7.1 verweigerte "ready". Darum installiert die
+    Saat die Plugins fest in der Version der Laufzeit, nie ohne Version."""
+    code = _code("deploy/post-besitzer-anbinden.sh")
+    for paket in ("@openclaw/whatsapp", "@openclaw/parallel-plugin", "@openclaw/perplexity-plugin"):
+        assert paket in code, paket
+    assert 'plugins install "$p@$lv" --pin' in code
+    assert "openclaw --version" in code
+    # Saat ruft es auf, und es gibt den Modus fuer ein schon gesaetes Volumen.
+    assert code.index("plugins_fest\necho \"5)") > code.index("4) Arbeitsbereich gesaet")
+    assert '"$MODUS" = "--plugins"' in code
+    # Abweichende Version wird nie ueberschrieben, laufender Gateway nie angefasst.
+    assert "--force" not in code
+    assert "created|exited) : ;;" in code
+    # --pruefen meldet die Versionen und den ausstehenden Neustart des alten Gateways.
+    assert "= Laufzeit" in code and "nicht neu gestartet" in code
+
+
 def test_cron_saat_kennt_agent_und_ordner():
     code = _code("deploy/cron-saat.sh")
     assert 'CRONDIR="${CRON_ORDNER:-$CRONDIR}"' in code
