@@ -365,6 +365,22 @@ def gesendet_ordner(kasten) -> str | None:
     return None
 
 
+def ordner_groesse(kasten, ordner: str) -> int | None:
+    """Zahl der Mails im Ordner per STATUS (MESSAGES) - nur lesend, ohne den Ordner zu
+    waehlen. None, wenn der Server den Wert nicht nennt oder den Befehl ablehnt."""
+    status, daten = kasten.status(postfach._imap_name(ordner), "(MESSAGES)")
+    if status != "OK":
+        return None
+    for teil in daten or ():
+        roh = teil.decode("utf-8", errors="replace") if isinstance(teil, bytes) else str(teil or "")
+        # Nur die Klammerliste am Ende: der Ordnername steht davor und darf nicht zaehlen.
+        klammer = re.search(r"\(([^()]*)\)\s*$", roh)
+        treffer = re.search(r"\bMESSAGES\s+(\d+)", klammer.group(1)) if klammer else None
+        if treffer:
+            return int(treffer.group(1))
+    return None
+
+
 def uidvalidity_lesen(kasten, ordner: str) -> int | None:
     """UIDVALIDITY des Ordners, nur lesend geoeffnet (None, wenn der Server keine nennt)."""
     lesend_waehlen(kasten, ordner)
@@ -395,3 +411,50 @@ def antwort_gesendet(kasten, ordner: str, message_id: str) -> bool:
         return False
     lesend_waehlen(kasten, ordner)
     return antwort_suchen(kasten, message_id)
+
+
+_KOPF_FELDER = "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)])"
+_UID_IN_ANTWORT = re.compile(rb"\bUID (\d+)\b")
+
+
+def antwortkoepfe_lesen(kasten, ordner: str, uids: list[int]
+                        ) -> dict[int, tuple[str | None, str | None, str | None]]:
+    """Message-ID, In-Reply-To und References (Rohtext, None = Kopf fehlt) je UID im Ordner.
+
+    Ein einziges UID FETCH mit BODY.PEEK (kein Gelesen-Merker, kein Rumpf) im lesend gewaehlten
+    Ordner. Die Message-ID kommt ohne <> wie bei `message_id`. UIDs, die der Server nicht
+    nennt, fehlen im Ergebnis. Fehlt der Ordner, gilt `Fehlt`."""
+    nummern = sorted({int(u) for u in uids if int(u) > 0})
+    if not nummern:
+        return {}
+    lesend_waehlen(kasten, ordner)
+    daten = _ok(kasten.uid("FETCH", ",".join(map(str, nummern)), _KOPF_FELDER), "UID FETCH")
+    gefragt = set(nummern)
+    ergebnis: dict[int, tuple[str | None, str | None, str | None]] = {}
+    teile = list(daten or ())
+    mit_daten = parsbar = 0
+    for i, teil in enumerate(teile):
+        if not (isinstance(teil, tuple) and len(teil) >= 2 and teil[1] is not None):
+            continue
+        mit_daten += 1
+        # Die UID steht je nach Server vor dem Literal (Tupelkopf) oder dahinter (Rest).
+        nachlauf = teile[i + 1] if i + 1 < len(teile) and isinstance(teile[i + 1], bytes) else b""
+        treffer = (_UID_IN_ANTWORT.search(teil[0] or b"") or _UID_IN_ANTWORT.search(nachlauf))
+        if treffer is None:
+            continue
+        parsbar += 1
+        if int(treffer.group(1)) not in gefragt:
+            continue        # ungefragte FETCH-Antwort einer anderen Mail
+        kopf = email.message_from_bytes(teil[1])
+
+        def roh(name: str) -> str | None:
+            wert = postfach._kopf(kopf, name).replace("\x00", "").strip()
+            return wert or None
+
+        mid = roh("Message-ID")
+        ergebnis[int(treffer.group(1))] = (
+            mid.strip("<>")[:_KOPF_MAX] if mid else "", roh("In-Reply-To"), roh("References"))
+    if mit_daten and not parsbar:
+        # Der Server antwortete, aber keine UID ist zu erkennen: nicht als "fehlt" werten.
+        raise ImapFehler("UID FETCH nicht lesbar")
+    return ergebnis

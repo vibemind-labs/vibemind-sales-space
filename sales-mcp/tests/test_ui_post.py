@@ -444,9 +444,15 @@ def test_regel_gilt_nicht_fuer_fremde_konten(monkeypatch):
     # Nutzerregel zuerst (ohne Modell, `nach_regel`), sonst die Modell-Attrappe.
     monkeypatch.setattr(pe, "einordnen", lambda mail, konto: pe.nach_regel(mail, konto)
                         or pe.Einordnung("business", ps.UNKLAR, False, "modell", "attrappe"))
+    # Die korrigierte Mail ist eingeordnet und noch ungeprueft: sie kommt in die
+    # Nachpruefung (Post-Assistent 3a). Nie das echte Modell - eine Attrappe.
+    geprueft = []
+    monkeypatch.setattr(pe, "nachpruefen", lambda mail, konto: geprueft.append(mail["id"])
+                        or pe.Pruefung(False, None))
     annas = _mail("t8_anna", None, None, status="neu", von="X <x@absender.de>")
     bens = _mail("t8_ben", None, None, status="neu", von="X <x@absender.de>")
-    assert post_abholen.einordnen_offene(10) == 2
+    assert post_abholen.einordnen_offene(10) == 3      # zwei neue + eine Nachpruefung
+    assert geprueft == [m]
     a, b = _zeile(annas), _zeile(bens)
     assert (a["bereich"], a["fach"], a["einordnung_quelle"]) == (
         "privat", "Abos & Newsletter", "regel")
@@ -1089,3 +1095,175 @@ def test_agent_werkzeuge_lesen_keinen_mailtext_aus_activities(kontakt_mit_mail):
     assert MAILTEXT not in alle and "ALTMAIL-777" not in alle and WATEXT in alle
     texte = " ".join(n["text"] for n in server._letzte_nachrichten(kontakt_mit_mail, 10))
     assert MAILTEXT not in texte and "ALTMAIL-777" not in texte and WATEXT in texte
+
+
+# ---------------------------------------------------------------------------
+# Post-Assistent Stufe 1, Task 7: Unterhaltung, Gesendet-Etikett, Suche
+# ---------------------------------------------------------------------------
+
+def _gesendet(besitzer="t8_anna", betreff="Antwort", text="Danke",
+              an="kunde@firma.de"):
+    mid = _mail(besitzer=besitzer, betreff=betreff, text=text, an=an)
+    server._q("update post_mails set richtung = 'gesendet', status = 'gesendet', "
+              "datum = now() where id = %s", (mid,))
+    return mid
+
+
+def _verbinden(*ids):
+    import uuid
+    u = str(uuid.uuid4())
+    server._q("update post_mails set unterhaltung = %s where id = any(%s::uuid[])",
+              (u, list(ids)))
+
+
+def test_mailansicht_zeigt_unterhaltung_und_etikett():
+    eingang = _mail(betreff="Anfrage Zeta")
+    antwort = _gesendet(betreff="Re: Anfrage Zeta Antwortbetreff")
+    _verbinden(eingang, antwort)
+    r = _get("t8_anna", f"/post/mail/{eingang}")
+    assert r.status_code == 200
+    assert "Antwortbetreff" in r.text and "Gesendet" in r.text
+    assert f"/post/mail/{antwort}" in r.text
+
+
+def test_gesendete_ansicht_ohne_knoepfe():
+    eingang = _mail(betreff="Anfrage")
+    antwort = _gesendet()
+    _verbinden(eingang, antwort)
+    r = _get("t8_anna", f"/post/mail/{antwort}")
+    assert r.status_code == 200 and "Gesendet" in r.text
+    for aktion in ("/korrigieren", "/ziel", "/erledigt", "/kontakt",
+                   "/vorschlag", "/wieder-offen"):
+        assert f"/post/mail/{antwort}{aktion}" not in r.text
+    # Gegenprobe: die eingehende Mail hat ihre Knöpfe weiter.
+    assert f"/post/mail/{eingang}/korrigieren" in _get("t8_anna", f"/post/mail/{eingang}").text
+
+
+def test_suche_findet_gesendete_in_jedem_reiter_und_keine_geloeschten():
+    _gesendet(betreff="Quokkaplan gesendet", text="Quokkaplan")
+    _mail(betreff="Quokkaplan geloescht", text="Quokkaplan", status="geloescht")
+    for pfad in ("/post?q=Quokkaplan", "/post?ansicht=to_review&q=Quokkaplan"):
+        r = _get("t8_anna", pfad)
+        assert r.status_code == 200
+        assert "Quokkaplan gesendet" in r.text and "Gesendet" in r.text
+        assert "Quokkaplan geloescht" not in r.text
+    # Ohne Suchwort keine gesendeten Mails in der Liste.
+    assert "Quokkaplan gesendet" not in _get("t8_anna", "/post").text
+
+
+# --- Fix-Welle nach dem Gesamt-Review: Gesendet-Etikett ueberall (M6, M7, M8) ----------
+
+GESENDET_ETIKETT = '<span class="badge">Gesendet</span>'
+
+
+def _ohne_fach(mail_id):
+    server._q("update post_mails set fach = null where id = %s returning id", (mail_id,))
+
+
+def test_gesendet_etikett_ein_baustein():
+    import ui_post
+    assert ui_post.gesendet_marke({"richtung": "gesendet"}) == " " + GESENDET_ETIKETT
+    assert ui_post.gesendet_marke({"richtung": "eingang"}) == ""
+    assert ui_post.gesendet_marke({}) == ""
+
+
+def test_globale_suche_zeigt_gesendet_etikett(eingang):
+    raus = _gesendet(betreff="Wombatplan raus", text="Wombatplan")
+    rein = _mail(betreff="Wombatplan rein", text="Wombatplan")
+    html = ui._posteingang_suche("Wombatplan", "t8_anna")
+    assert "Wombatplan raus" in html and "Wombatplan rein" in html
+    karten = {m: k for k in html.split('<div class="karte">') for m in (raus, rein)
+              if f"/post/mail/{m}" in k}
+    assert GESENDET_ETIKETT in karten[raus]
+    assert GESENDET_ETIKETT not in karten[rein]
+
+
+def test_gesendete_zeile_und_ansicht_ohne_leeres_fach():
+    raus = _gesendet(betreff="Re: Kranichplan", text="Kranichplan")
+    _ohne_fach(raus)
+    liste = _get("t8_anna", "/post?q=Kranichplan").text
+    zeile = next(z for z in liste.split('<a class="mailzeile"') if f"/post/mail/{raus}" in z)
+    assert "Business · Gesendet" in zeile and "Business · <" not in zeile
+    ansicht = _get("t8_anna", f"/post/mail/{raus}").text
+    assert "<b>Einordnung:</b> Business · Gesendet" in ansicht
+    # Gegenprobe: eine eingehende Mail zeigt weiter ihr Fach.
+    rein = _mail(betreff="Kranichplan rein", text="Kranichplan")
+    assert "<b>Einordnung:</b> Business · Kunden &amp; Anfragen" in _get(
+        "t8_anna", f"/post/mail/{rein}").text
+
+
+# ---------------------------------------------------------------------------
+# Stufe 2: Suche nach Bedeutung (Task 5)
+# ---------------------------------------------------------------------------
+
+HINWEIS_PC_AUS = "Suche nach Bedeutung gerade nicht möglich (PC aus) – nur Wortsuche."
+
+
+def _pc_aus(monkeypatch):
+    """POST_EMBEDDING_URL zeigt auf einen geschlossenen lokalen Port (PC aus)."""
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setenv("POST_EMBEDDING_URL", f"http://127.0.0.1:{port}")
+
+
+def _vektor_dim0(mail_id):
+    import post_vektor
+    lit = "[" + ",".join(["1.0"] + ["0.0"] * (post_vektor.DIMENSIONEN - 1)) + "]"
+    server._q("insert into post_vektoren (mail_id, teil, vektor, modell, agent_fenster) "
+              "values (%s, 0, %s::public.vector, %s, true) returning mail_id",
+              (mail_id, lit, post_vektor.MODELL))
+
+
+def test_suchfeld_nutzt_hybride_suche(monkeypatch):
+    import post_vektor
+    bedeutung = _mail(betreff="Zahlungserinnerung", text="bitte ueberweisen")
+    _mail(betreff="Urlaubsgruesse", text="Strand")
+    _vektor_dim0(bedeutung)
+    # Die Frage teilt kein Wort mit der Mail: nur der Vektor kann sie finden.
+    monkeypatch.setattr(post_vektor, "einbetten",
+                        lambda texte, **kw: [[1.0] + [0.0] * (post_vektor.DIMENSIONEN - 1)
+                                             for _ in texte])
+    html = _get("t8_anna", "/post?q=Schuldeneintreibung").text
+    assert f'href="/post/mail/{bedeutung}"' in html
+    assert HINWEIS_PC_AUS not in html
+
+
+def test_hinweis_bei_pc_aus(monkeypatch):
+    _pc_aus(monkeypatch)
+    m = _mail(betreff="Rechnung Telekom")
+    html = _get("t8_anna", "/post?q=Rechnung").text
+    assert HINWEIS_PC_AUS in html
+    assert f'href="/post/mail/{m}"' in html          # Wortsuche findet sie trotzdem
+
+
+def test_liste_ohne_suche_unveraendert(monkeypatch):
+    _pc_aus(monkeypatch)
+    a = _mail(betreff="Aelter-T5", text="x")
+    b = _mail(betreff="Neuer-T5", text="x")
+    server._q("update post_mails set datum = now() - interval '2 days' where id = %s "
+              "returning id", (a,))
+    server._q("update post_mails set datum = now() where id = %s returning id", (b,))
+    html = _get("t8_anna", "/post").text
+    assert HINWEIS_PC_AUS not in html
+    assert html.index("Neuer-T5") < html.index("Aelter-T5")
+
+
+def test_globale_suche_hinweis_bei_pc_aus(monkeypatch, eingang):
+    _pc_aus(monkeypatch)
+    _offene_mail(betreff="Suchwort-Zebra-T5")
+    html = _get("t8_anna", "/posteingang?q=Zebra").text
+    assert "Suchwort-Zebra-T5" in html and HINWEIS_PC_AUS in html
+
+
+def test_suche_mit_unterfach_zeigt_nur_dieses_unterfach(monkeypatch):
+    _pc_aus(monkeypatch)
+    fach = "Tools & Dienste"
+    git = _mail(betreff="Rechnung-GitHub-T5", fach=fach)
+    sonst = _mail(betreff="Rechnung-Sonstige-T5", fach=fach)
+    server._q("update post_mails set unterfach = 'GitHub' where id = %s returning id", (git,))
+    server._q("update post_mails set unterfach = 'Sonstige' where id = %s returning id", (sonst,))
+    html = _get("t8_anna", "/post?q=Rechnung&fach=Tools+%26+Dienste&unterfach=GitHub").text
+    assert f'href="/post/mail/{git}"' in html
+    assert f'href="/post/mail/{sonst}"' not in html

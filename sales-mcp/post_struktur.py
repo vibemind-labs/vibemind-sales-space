@@ -9,6 +9,20 @@ import re
 
 BEREICHE = ("privat", "business")
 
+# Richtung einer Mail (Stufe 1): eingegangen oder vom Besitzer gesendet. Faecher,
+# Listen, Warteschlangen und Aufraeumen meinen nur `eingang`; Suche und
+# Unterhaltung beide. Der Status allein ist nicht der Vertrag.
+RICHTUNGEN = ("eingang", "gesendet")
+
+# Dringlichkeit einer Mail, von dringend nach unwichtig (Spec 3a).
+DRINGLICHKEITEN = ("sofort", "heute", "kann_warten", "nichts")
+
+
+def dringender(a: str | None, b: str | None) -> str | None:
+    """Die dringendere von zwei Stufen; None zaehlt nicht."""
+    stufen = [x for x in (a, b) if x in DRINGLICHKEITEN]
+    return min(stufen, key=DRINGLICHKEITEN.index) if stufen else None
+
 # „Zum Nachsehen“ ist das Fach fuer alles, was nicht sicher zuzuordnen ist
 # (Sortierer und Pruefer uneins); solche Mails liegen immer privat, damit nur
 # der Besitzer sie sieht, bis ein Mensch sie einordnet. Der Konstantenname
@@ -215,8 +229,9 @@ def betrachter_laden(name: str) -> "Betrachter | None":
                       abteilungen=tuple(a["abteilung"] for a in abt))
 
 
-def sichtbar_sql(b: Betrachter) -> tuple[str, list]:
-    """(WHERE-Fragment mit %s-Platzhaltern, Parameter) fuer `from post_mails m`.
+def sichtbar_sql(b: Betrachter, alias: str = "m") -> tuple[str, list]:
+    """(WHERE-Fragment mit %s-Platzhaltern, Parameter) fuer `from post_mails <alias>`
+    (Standard `m`; `alias` fuer Unterabfragen).
 
     Ein Container = ein Nutzer (DSGVO): Mails sieht nur ihr Besitzer, egal in
     welchem Bereich - Leitung und Abteilungen nicht. Der Bot sieht nur die
@@ -227,25 +242,85 @@ def sichtbar_sql(b: Betrachter) -> tuple[str, list]:
         besitzer = container_besitzer()
         if not besitzer:
             return ("false", [])
-        return ("(m.bereich = 'business' and m.sensibel is false "
-                "and m.besitzer = %s)", [besitzer])
-    return ("(m.besitzer = %s)", [b.name])
+        return (f"({alias}.bereich = 'business' and {alias}.sensibel is false "
+                f"and {alias}.besitzer = %s)", [besitzer])
+    return (f"({alias}.besitzer = %s)", [b.name])
 
 
-def _spalten(mit_vorschlaegen: bool = False) -> str:
+# 3a: Den Inhalt einer Mail liest der Agent nur, wenn sie geprueft ist und
+# keine Anweisung an eine KI enthaelt - oder der Besitzer sie freigegeben hat.
+# Hat der Besitzer sie gesperrt, bleibt sie gesperrt, auch wenn eine spaetere
+# Pruefung sie als unbedenklich einstuft (R9).
+# Gesendete Mails liest der Agent nie (Ruling S1): ausdruecklich hier, nicht nur,
+# weil sie kein geprueft_am bekommen.
+AGENT_LESBAR_SQL = (
+    "(m.richtung = 'eingang' "
+    "and m.geprueft_am is not null "
+    "and m.anweisung_entscheid is distinct from 'gesperrt' "
+    "and (m.enthaelt_anweisung is false "
+    "or m.anweisung_entscheid = 'freigegeben'))")
+
+# Pruefenster (Final-Fix F1, R6): so viel einer Mail sehen Sortierer und
+# Nachpruefung (post_einordnung nimmt die Werte von hier) - und mehr bekommt
+# der Agent auch von einer lesbaren Mail nicht. Text, Empfaenger und
+# Anhangnamen, die die Pruefung nie sah, gelten nicht als geprueft.
+PRUEF_TEXT_MAX = 4000        # Zeichen Text
+PRUEF_KOPF_MAX = 300         # Zeichen je Kopfwert (Absender, Betreff, Empfaenger, Anhangname)
+PRUEF_ANHAENGE_MAX = 50      # Anhangnamen
+
+
+def _spalten(mit_vorschlaegen: bool = False, agent: bool = False) -> str:
     # Text, Auszug, Anhaenge und Empfaenger sensibler Mails werden schon in
     # SQL geleert: sie verlassen die Datenbank gar nicht erst (Spec §5: nur
     # Konto, Absender, Datum, Betreff, Fach, Markierung), auch nicht fuer den
     # Besitzer. `is not false` behandelt NULL wie sensibel (fail closed).
     s = "m.sensibel is not false"
+    an, anhaenge, auszug, text = "m.an", "m.anhaenge", "m.auszug", "m.text"
+    if agent:
+        import postfach
+        # Fuer den Agenten zusaetzlich alles, was nicht lesbar ist (3a): nur
+        # Kopf. `is not true` statt `not`, damit ein SQL-NULL in der Pruefung
+        # (geprueft, aber ohne Ergebnis) den Text nicht durchlaesst.
+        lesbar = f"({AGENT_LESBAR_SQL}) is true"
+        s = f"({s} or ({AGENT_LESBAR_SQL}) is not true)"
+        hinweis = (f", case when {lesbar} then null "
+                   "when m.enthaelt_anweisung is true "
+                   "or m.anweisung_entscheid = 'gesperrt' then 'anweisung' "
+                   "else 'nicht_geprueft' end as agent_hinweis")
+        # Die Dringlichkeit stammt aus demselben Modellaufruf, der den
+        # (womoeglich praeparierten) Text las - bei Nur-Kopf-Mails nicht an
+        # den Agenten (Spec 3a.5: nur Absender, Betreff, Hinweis).
+        dringlichkeit = f"case when {s} then null else m.dringlichkeit end"
+        # Auch eine lesbare Mail nur so weit, wie die Pruefung sie sah (F1).
+        # Die Zahlen sind Konstanten dieses Moduls, keine Eingaben.
+        n, kopf = int(PRUEF_TEXT_MAX), int(PRUEF_KOPF_MAX)
+        text = f"left(m.text, {n})"
+        an = f"left(m.an, {kopf})"
+        anhaenge = (f"array(select left(a.name, {kopf}) from unnest("
+                    f"m.anhaenge[1:{int(PRUEF_ANHAENGE_MAX)}]) with ordinality "
+                    "as a(name, nr) order by a.nr)")
+        # Der gespeicherte Auszug zieht Leerraum zusammen und kann so ueber
+        # das Fenster hinausreichen: bei langem Text neu aus dem Fenster.
+        # NULL-Text faellt in den else-Zweig und bleibt NULL (fail closed).
+        auszug = (f"case when length(m.text) <= {n} then m.auszug else "
+                  f"left(btrim(regexp_replace(left(m.text, {n}), '\\s+', ' ', 'g')), "
+                  f"{int(postfach.AUSZUG_MAX)}) end")
+        hinweis += (f", case when {s} then false "
+                    f"else coalesce(length(m.text) > {n}, false) end as text_gekuerzt")
+    else:
+        hinweis = ""
+        dringlichkeit = "m.dringlichkeit"
     return ("m.id, m.konto_id, m.besitzer, m.von, m.betreff, m.datum, "
+            "m.richtung, "
             "m.bereich, m.fach, m.unterfach, m.sensibel, m.status, m.gesehen_am, "
-            "m.ziel, m.ordner, m.ordner_am, "
+            f"m.ziel, m.ordner, m.ordner_am, {dringlichkeit} as dringlichkeit, "
+            "m.enthaelt_anweisung, m.anweisung_entscheid, "
             f"case when {s} then false else m.kalenderteil end as kalenderteil, "
-            f"case when {s} then null else m.an end as an, "
-            f"case when {s} then '{{}}'::text[] else m.anhaenge end as anhaenge, "
-            f"case when {s} then null else m.auszug end as auszug, "
-            f"case when {s} then null else m.text end as text"
+            f"case when {s} then null else {an} end as an, "
+            f"case when {s} then '{{}}'::text[] else {anhaenge} end as anhaenge, "
+            f"case when {s} then null else {auszug} end as auszug, "
+            f"case when {s} then null else {text} end as text"
+            + hinweis
             + (", " + _vorschlaege_spalte(s) if mit_vorschlaegen else ""))
 
 
@@ -267,20 +342,36 @@ def ziel_sql(ziel: str) -> str:
     """WHERE-Fragment (ohne Parameter) fuer eine Reiter-Ansicht; leer ohne Filter.
 
     Geloeschte Mails stehen in keinem Mail-Reiter. `aufmerksamkeit` nimmt zusaetzlich
-    Mails ohne Ziel mit: was noch nicht entschieden ist, muss sichtbar bleiben."""
+    Mails ohne Ziel mit: was noch nicht entschieden ist, muss sichtbar bleiben.
+    Reiter zeigen nur eingehende Mails (gesendete stehen in Unterhaltung und Suche)."""
     if ziel == "aufmerksamkeit":
-        return "(m.status <> 'geloescht' and (m.ziel = 'posteingang' or m.ziel is null))"
+        return ("(m.richtung = 'eingang' and m.status <> 'geloescht' "
+                "and (m.ziel = 'posteingang' or m.ziel is null))")
     if ziel in ("zur_info", "to_review"):
-        return f"(m.status <> 'geloescht' and m.ziel = '{ziel}')"
+        return (f"(m.richtung = 'eingang' and m.status <> 'geloescht' "
+                f"and m.ziel = '{ziel}')")
     return ""
 
 
 def mails_suchen(b: Betrachter, suche: str = "", bereich: str = "",
                  fach: str = "", konto_id: str = "", grenze: int = 50,
-                 versatz: int = 0, unterfach: str = "", ziel: str = "") -> list[dict]:
+                 versatz: int = 0, unterfach: str = "", ziel: str = "",
+                 nach_dringlichkeit: bool = False, richtung: str = "") -> list[dict]:
+    """Mails, die `b` sehen darf, neueste zuerst. `nach_dringlichkeit`
+    sortiert erst nach Dringlichkeit: sofort, heute, dann kann_warten und
+    ungepruefte gemeinsam (der Altbestand rutscht nicht nach unten), zuletzt
+    nichts; innerhalb eines Rangs nach Datum.
+
+    `richtung` (eingang/gesendet) filtert ausdruecklich. Leer gilt: ohne
+    `suche` nur eingehende Mails (Liste), mit `suche` beide Richtungen."""
     import server
     if ziel and ziel not in ZIEL_ANSICHTEN:
         return []
+    if richtung and richtung not in RICHTUNGEN:
+        return []
+    sucht = bool(suche and suche.strip())
+    if not richtung and not sucht:
+        richtung = "eingang"
     if bereich and bereich not in BEREICHE:
         return []
     if fach:
@@ -312,20 +403,29 @@ def mails_suchen(b: Betrachter, suche: str = "", bereich: str = "",
     if konto_id:
         teile.append("m.konto_id = %s")
         params.append(konto_id)
-    if suche and suche.strip():
+    if richtung:
+        teile.append("m.richtung = %s")
+        params.append(richtung)
+    if sucht:
+        # Die Suche deckt alle Reiter ab, geloeschte Mails aber nie.
+        teile.append("m.status <> 'geloescht'")
         teile.append("m.suchtext @@ websearch_to_tsquery('german', %s)")
         params.append(suche)
     params += [max(1, min(int(grenze), 200)), max(0, int(versatz))]
+    rang = ("case m.dringlichkeit when 'sofort' then 0 when 'heute' then 1 "
+            "when 'nichts' then 3 else 2 end, " if nach_dringlichkeit else "")
     return server._q(
-        f"select {_spalten()} from post_mails m where "
+        f"select {_spalten(agent=b.ist_agent)} from post_mails m where "
         + " and ".join(teile)
-        + " order by m.datum desc nulls last, m.gesehen_am desc "
+        + f" order by {rang}m.datum desc nulls last, m.gesehen_am desc "
           "limit %s offset %s", params)
 
 
 def mail_lesen(b: Betrachter, mail_id: str) -> "dict | None":
     """Eine Mail, wenn `b` sie sehen darf; sonst None (auch bei unbekannter
-    oder kaputter id - kein Unterschied, damit nichts durchsickert)."""
+    oder kaputter id - kein Unterschied, damit nichts durchsickert). Der
+    Agent bekommt ungepruefte oder markierte Mails nur als Kopf mit
+    `agent_hinweis` (3a)."""
     import server
     try:
         mid = str(uuid.UUID(str(mail_id)))
@@ -333,7 +433,33 @@ def mail_lesen(b: Betrachter, mail_id: str) -> "dict | None":
         return None
     where, params = sichtbar_sql(b)
     zeilen = server._q(
-        f"select {_spalten(mit_vorschlaegen=True)} from post_mails m "
+        f"select {_spalten(mit_vorschlaegen=True, agent=b.ist_agent)} "
+        "from post_mails m "
         f"where m.id = %s and {where}",
         [mid] + params)
     return zeilen[0] if zeilen else None
+
+
+def unterhaltung_lesen(b: Betrachter, mail_id: str, grenze: int = 50) -> list[dict]:
+    """Mails der Unterhaltung von `mail_id`, die `b` sehen darf, nach Datum
+    aufsteigend (beide Richtungen). Ist die Mail selbst unsichtbar, unbekannt
+    oder ohne Unterhaltung, kommt `[]`. Ist die Unterhaltung laenger als `grenze`,
+    bleiben die neuesten `grenze` Mails, und die angesehene Mail ist immer dabei.
+    Sichtbarkeit und Agenten-Sperre kommen aus `sichtbar_sql` und `_spalten`;
+    es gibt hier keine zweite Regel."""
+    import server
+    try:
+        mid = str(uuid.UUID(str(mail_id)))
+    except ValueError:
+        return []
+    where, params = sichtbar_sql(b)
+    innen, innen_params = sichtbar_sql(b, "u")
+    return server._q(
+        "select * from (select "
+        f"{_spalten(agent=b.ist_agent)} from post_mails m where {where} "
+        "and m.status <> 'geloescht' and m.unterhaltung is not null "
+        "and m.unterhaltung = (select u.unterhaltung from post_mails u "
+        f"where u.id = %s and {innen}) "
+        "order by (m.id = %s) desc, m.datum desc nulls last, m.gesehen_am desc, m.id desc "
+        "limit %s) x order by x.datum asc nulls last, x.gesehen_am asc, x.id",
+        params + [mid] + innen_params + [mid, max(1, min(int(grenze), 200))])

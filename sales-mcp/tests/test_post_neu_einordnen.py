@@ -30,7 +30,7 @@ def _aufraeumen():
     with server.pool.connection() as conn:
         conn.execute("truncate sales_test.post_konten cascade")
         conn.execute("delete from sales_test.activities where type = 'kundenantwort'")
-        conn.execute("truncate sales_test.post_mails")
+        conn.execute("truncate sales_test.post_mails cascade")
 
 
 @pytest.fixture(autouse=True)
@@ -220,6 +220,16 @@ def test_pruefer_ausfall_wird_zum_nachsehen(monkeypatch, konto_id):
     v = _zeile(mid)["vorschau"]
     assert (v["bereich"], v["fach"], v["aufrufe"]) == ("privat", post_struktur.UNKLAR, 2)
     assert v["vorschlaege"]["sortierer"]["begruendung"] == "sortierer-grund"
+
+
+def test_pruefer_ausfall_behaelt_die_pruefung_des_sortierers():
+    """Review Task 2: die bezahlte Pruefung des Sortierers (vor allem ein True) geht beim
+    Pruefer-Ausfall nicht verloren."""
+    e = neu._pruefer_ausfall(post_einordnung.Einordnung(
+        "business", "Sonstiges", False, "modell", "x", None, aufrufe=1,
+        enthaelt_anweisung=True, dringlichkeit="sofort"))
+    assert (e.fach, e.aufrufe) == (post_struktur.UNKLAR, 2)
+    assert (e.enthaelt_anweisung, e.dringlichkeit) == (True, "sofort")
 
 
 def test_bericht_enthaelt_keine_betreffs(monkeypatch, konto_id):

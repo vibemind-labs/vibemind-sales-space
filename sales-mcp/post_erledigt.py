@@ -19,8 +19,45 @@ RECHNUNGEN = "Rechnungen"
 ARTEN = ("erledigt", "bezahlt")
 JE_SEITE = 50
 
+def _alias_pruefen(alias: str) -> str:
+    if not isinstance(alias, str) or not alias.isidentifier():
+        raise ValueError("ungueltiger Tabellen-Alias")
+    return alias
+
+
+def absender_sql(alias: str = "m") -> str:
+    """Absenderadresse der Zeile `alias` in SQL, kleingeschrieben (erstes <...>, sonst
+    der ganze Wert). Fuer den Kontakt-Abgleich; als Sicherheitspruefung zu lax, dafuer
+    gibt es `absender_streng_sql`."""
+    a = _alias_pruefen(alias)
+    return f"lower(coalesce(substring({a}.von from '<([^>]+)>'), trim({a}.von)))"
+
+
 # Absenderadresse in SQL, kleingeschrieben; Task 7 nutzt sie wieder.
-ABSENDER_SQL = "lower(coalesce(substring(m.von from '<([^>]+)>'), trim(m.von)))"
+ABSENDER_SQL = absender_sql("m")
+
+# Eine blosse Adresse, nur ASCII (kein Zeichen, das lower() auf ein anderes faltet; kein
+# `%`, damit der Text in psycopg-Abfragen mit Parametern bleiben kann).
+_ADRESSE_RE = "[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+"
+
+
+def absender_streng_sql(alias: str) -> str:
+    """Absenderadresse der Zeile `alias` fuer Sicherheitspruefungen, kleingeschrieben, sonst
+    NULL (fail closed). Gilt nur: genau EIN <...> am Ende (davor kein < oder >), darin
+    genau eine Adresse - oder ohne spitze Klammern der ganze Wert als eine blosse Adresse.
+    So schmuggelt weder ein Anzeigename mit <adresse> noch eine Adressliste eine eigene
+    Adresse vor die echte (Security-Re-Review F2). Vor dem <...> steht nur ein
+    Anzeigename: ohne seine "..."-Teile (Escapes beachtet) darf er keines von
+    @ , ; : ( ) Backslash und Anfuehrungszeichen enthalten - sonst stuende dort eine
+    weitere Adresse, eine Gruppe, ein Kommentar oder ein offenes Zitat (Re-Reviews 2 und 3;
+    `von` ist der ganze Kopf durch decode_header, auch kodierte Woerter an Stellen, die
+    RFC 2047 nicht kennt). Alles Unklare ergibt NULL."""
+    a = _alias_pruefen(alias)
+    return (rf"(case when {a}.von ~ '^[^<>]*<\s*{_ADRESSE_RE}\s*>\s*$' "
+            rf"and coalesce(regexp_replace(substring({a}.von from '^([^<>]*)<'), "
+            r"""'"([^"\\]|\\.)*"', '', 'g'), '') !~ '[@,;:()\\"]' """
+            rf"then lower(substring({a}.von from '<\s*({_ADRESSE_RE})\s*>\s*$')) "
+            rf"when btrim({a}.von) ~ '^{_ADRESSE_RE}$' then lower(btrim({a}.von)) end)")
 
 
 def stichtag_gesetzt() -> bool:
@@ -37,8 +74,9 @@ def stichtag_sql() -> str:
 
 
 def offen_sql() -> str:
-    """WHERE-Fragment fuer `post_mails m`, ohne Parameter. Ohne Stichtag ist nichts offen."""
-    return ("(m.ziel = 'posteingang' and m.status = 'eingeordnet' "
+    """WHERE-Fragment fuer `post_mails m`, ohne Parameter. Ohne Stichtag ist nichts offen.
+    Offen kann nur eingehende Post sein."""
+    return ("(m.richtung = 'eingang' and m.ziel = 'posteingang' and m.status = 'eingeordnet' "
             "and m.erledigt_am is null and m.abgeglichen_am is not null "
             f"and m.geloescht_am is null and {stichtag_sql()})")
 
@@ -57,7 +95,9 @@ def mails_offen(b: Betrachter, suche: str = "",
         f"select count(*) as n from post_mails m where {where}", params)[0]["n"]
     seite = max(1, int(seite))
     zeilen = server._q(
-        f"select {post_struktur._spalten()}, m.ordner_stand, m.erledigt_am, "
+        # agent=b.ist_agent: dieselbe 3a-Schranke wie mails_suchen (R9) -
+        # heute ruft nur die Oberflaeche hier, 3b soll sie nicht umgehen.
+        f"select {post_struktur._spalten(agent=b.ist_agent)}, m.ordner_stand, m.erledigt_am, "
         "m.erledigt_art, m.bezahlt_am, m.abgleich_aus, k.kennung, "
         f"(select l.id from leads l where lower(l.email) = {ABSENDER_SQL} "
         "order by l.created_at limit 1) as lead_id "
@@ -84,10 +124,11 @@ def erledigen(b: Betrachter, mail_id: str, art: str) -> bool:
     if art == "bezahlt" and m["fach"] != RECHNUNGEN:
         return False
     bezahlt = ", bezahlt_am = now()" if art == "bezahlt" else ""
+    # Gesendete Mails sind nie offen und werden nie erledigt.
     zeilen = server._q(
         "update post_mails set erledigt_am = now(), erledigt_art = %s"
-        f"{bezahlt} where id = %s and besitzer = %s and erledigt_am is null "
-        "returning id", (art, m["id"], b.name))
+        f"{bezahlt} where id = %s and besitzer = %s and richtung = 'eingang' "
+        "and erledigt_am is null returning id", (art, m["id"], b.name))
     return bool(zeilen)
 
 
@@ -100,7 +141,8 @@ def wieder_oeffnen(b: Betrachter, mail_id: str) -> bool:
         "update post_mails set erledigt_am = null, erledigt_art = null, "
         "bezahlt_am = null, abgleich_aus = true, "
         "abgeglichen_am = coalesce(abgeglichen_am, now()) "
-        "where id = %s and besitzer = %s and erledigt_am is not null returning id", (m["id"], b.name))
+        "where id = %s and besitzer = %s and richtung = 'eingang' "
+        "and erledigt_am is not null returning id", (m["id"], b.name))
     return bool(zeilen)
 
 
@@ -137,6 +179,7 @@ select m.id, m.imap_uid, m.message_id, m.message_id_ersatz, m.ordner, m.ordner_u
              and trim(both '<>' from d.antwort_auf) = m.message_id)) as entwurf_gesendet
   from post_mails m
  where m.konto_id = %(konto)s and m.besitzer = %(besitzer)s
+   and m.richtung = 'eingang'
    and m.ziel = 'posteingang' and m.status = 'eingeordnet'
    and m.erledigt_am is null and not m.abgleich_aus and m.geloescht_am is null
    and {stichtag_sql()}

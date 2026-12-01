@@ -29,6 +29,7 @@ from starlette.routing import Route
 
 import post_erledigt
 import post_struktur as ps
+import post_suche
 from post_struktur import absender_muster
 import server
 
@@ -52,6 +53,8 @@ ZIEL_WAHL = ("posteingang", "zur_info")
 AUFRUFE_JE_MAIL = 2
 HINWEISE = {"freigegeben": "Das Jahr ist freigegeben.",
             "schon": "Dieses Jahr war schon freigegeben. Nichts geändert."}
+# Fester Text, mit dem jede schreibende Mail-Route eine gesendete Mail ablehnt.
+GESENDET_TEXT = "Gesendete Mails lassen sich hier nicht ändern."
 
 _STIL = """<style>
 .post { display: grid; grid-template-columns: 15rem 1fr; gap: 1.2rem; }
@@ -86,6 +89,17 @@ def _ganzzahl(roh, vorgabe: int, kleinste: int, groesste: int) -> int:
 def _adresse(link_basis: str, **werte) -> str:
     teile = {k: v for k, v in werte.items() if v not in ("", None, 1)}
     return link_basis + ("?" + urllib.parse.urlencode(teile) if teile else "")
+
+
+def gesendet_marke(m: dict) -> str:
+    """Das Etikett „Gesendet“ fuer eine gesendete Mail (mit fuehrendem Leerzeichen),
+    sonst "". Ein Baustein fuer /post, die Mailansicht, die Unterhaltung und die
+    globale Suche (ui.py)."""
+    return ' <span class="badge">Gesendet</span>' if _ist_gesendet(m) else ""
+
+
+def _ist_gesendet(m: dict) -> bool:
+    return m.get("richtung") == "gesendet"
 
 
 def knopf_formular(ui, mail_id, pfad: str, text: str, art: str = "",
@@ -124,8 +138,9 @@ def routen(ui) -> list:
         """({(bereich, fach): anzahl}, {(bereich, fach, unterfach): anzahl})
         über die sichtbaren Mails - eine Abfrage, dieselbe Grenze wie die
         Liste (sichtbar_sql). Das Fach zählt alle seine Mails, das Unterfach
-        nur die, die eines tragen."""
+        nur die, die eines tragen. Fächer zählen nur eingehende Mails."""
         wo, params = ps.sichtbar_sql(b)
+        wo += " and m.richtung = 'eingang'"
         if ansicht:
             wo += " and " + ps.ziel_sql(ansicht)
         zeilen = server._q(
@@ -194,7 +209,7 @@ def routen(ui) -> list:
         zeilen = server._q(
             "select k.id, k.kennung from post_konten k where k.besitzer = %s "
             "or exists (select 1 from post_mails m where m.konto_id = k.id "
-            f"and {wo}) order by k.kennung", [b.name] + params)
+            f"and m.richtung = 'eingang' and {wo}) order by k.kennung", [b.name] + params)
         return {str(z["id"]): z["kennung"] for z in zeilen}
 
     def kontostand(b) -> str:
@@ -208,7 +223,10 @@ def routen(ui) -> list:
             "  and m.fach = %s) as unklar, "
             "count(m.id) filter (where m.status = 'neu') as neu, "
             "count(m.id) filter (where m.status = 'fehler') as fehler "
+            # Nur eingehende Mails zählen (die Bedingung im Join, sonst fiele ein
+            # Konto ohne eingehende Mail aus der Liste).
             "from post_konten k left join post_mails m on m.konto_id = k.id "
+            "and m.richtung = 'eingang' "
             "where k.besitzer = %s and k.aktiv "
             "group by k.id order by k.kennung", (ps.UNKLAR, ps.UNKLAR, b.name))
         if not zeilen:
@@ -251,9 +269,16 @@ def routen(ui) -> list:
     def mail_zeile(m: dict, konten: dict, ansicht: str = "") -> str:
         marke = (' <span class="badge achtung">sensibel</span>'
                  if m["sensibel"] is not False else "")
-        fach = (f'{e(BEREICH_TITEL.get(m["bereich"], m["bereich"]))} · {e(m["fach"])}'
-                + (f' · {e(m["unterfach"])}' if m["unterfach"] else "")
-                if m["bereich"] else "noch nicht eingeordnet")
+        marke += gesendet_marke(m)
+        if m.get("dringlichkeit") in ("sofort", "heute"):
+            marke += (f' <span class="badge achtung">{e(m["dringlichkeit"])}</span>')
+        if _ist_gesendet(m):
+            # M7: gesendete Mails haben kein Fach - statt eines leeren Fachs „Gesendet“.
+            fach = e(einordnung_text(m["bereich"], "Gesendet", None))
+        else:
+            fach = (f'{e(BEREICH_TITEL.get(m["bereich"], m["bereich"]))} · {e(m["fach"])}'
+                    + (f' · {e(m["unterfach"])}' if m["unterfach"] else "")
+                    if m["bereich"] else "noch nicht eingeordnet")
         return (f'<a class="mailzeile" href="/post/mail/{e(m["id"])}">'
                 f'<b>{e(m["betreff"] or "(ohne Betreff)")}</b>{marke}'
                 f'<div class="meta">{e(m["von"])} · {e(ui._zeit(m["datum"]) if m["datum"] else "")}'
@@ -278,10 +303,21 @@ def routen(ui) -> list:
         seite = _ganzzahl(qp.get("seite"), 1, 1, SEITE_MAX)
         # Eine Zeile mehr holen als angezeigt: so weiß die Seite, ob es eine
         # nächste gibt, ohne zweite Zählabfrage.
-        mails = ps.mails_suchen(b, suche=such, bereich=bereich, fach=fach,
-                                unterfach=unterfach, konto_id=konto, ziel=ansicht,
-                                grenze=SEITE_GROESSE + 1,
-                                versatz=(seite - 1) * SEITE_GROESSE)
+        # Die Suche gilt für alle Reiter und beide Richtungen: kein Reiterfilter.
+        nur_wortsuche = False
+        if such:
+            # Stufe 2: hybride Suche (Bedeutung + Woerter); alle Filter gelten.
+            erg = post_suche.suchen(b, such, bereich=bereich, fach=fach, konto_id=konto,
+                                    unterfach=unterfach,
+                                    grenze=SEITE_GROESSE + 1,
+                                    versatz=(seite - 1) * SEITE_GROESSE)
+            mails, nur_wortsuche = erg["treffer"], erg["nur_wortsuche"]
+        else:
+            mails = ps.mails_suchen(b, suche="", bereich=bereich, fach=fach,
+                                    unterfach=unterfach, konto_id=konto, ziel=ansicht,
+                                    grenze=SEITE_GROESSE + 1,
+                                    versatz=(seite - 1) * SEITE_GROESSE,
+                                    nach_dringlichkeit=True)
         weiter = len(mails) > SEITE_GROESSE
         mails = mails[:SEITE_GROESSE]
         konten = konten_sichtbar(b)
@@ -318,7 +354,9 @@ def routen(ui) -> list:
         rumpf = (_STIL + reiterleiste(ansicht) + '<div class="post">'
                  + faecher_leiste(*faecher_zahlen(b, ansicht), bereich, fach, unterfach,
                                   ansicht)
-                 + f'<div>{formular}<p class="meta">Seite {seite}</p>{zeilen}'
+                 + f'<div>{formular}'
+                 + (f'<p class="meta">{e(post_suche.NUR_WORTSUCHE_HINWEIS)}</p>' if nur_wortsuche else "")
+                 + f'<p class="meta">Seite {seite}</p>{zeilen}'
                  + (f'<p class="aktionen">{" ".join(blaettern)}</p>' if blaettern else "")
                  + kontostand(b) + '</div></div>')
         return ui._seite("Mails", rumpf)
@@ -432,6 +470,29 @@ def routen(ui) -> list:
         return ('<section class="karte"><h2>Ablage ändern</h2>' + knoepfe + hinweis
                 + '</section>')
 
+    def unterhaltung_bereich(b, m) -> str:
+        """Die ganze Unterhaltung unter der Mail, beide Richtungen, nach Datum.
+        Zeigt nur Kopfdaten und - wo mail_lesen sie liefert - den Auszug."""
+        eintraege = ps.unterhaltung_lesen(b, m["id"])
+        if len(eintraege) < 2:
+            return ""
+        zeilen = []
+        for u in eintraege:
+            aktuell = str(u["id"]) == str(m["id"])
+            marke = gesendet_marke(u)
+            if aktuell:
+                marke += ' <span class="meta">(diese Mail)</span>'
+            auszug = (f'<div class="meta">{e((u.get("auszug") or "")[:200])}</div>'
+                      if u.get("auszug") and u.get("sensibel") is False else "")
+            zeilen.append(
+                f'<a class="mailzeile" href="/post/mail/{e(u["id"])}">'
+                f'<b>{e(u["betreff"] or "(ohne Betreff)")}</b>{marke}'
+                f'<div class="meta">{e(u["von"])} · '
+                f'{e(ui._zeit(u["datum"]) if u["datum"] else "")}</div>'
+                f'{auszug}</a>')
+        return ('<section class="karte"><h2>Unterhaltung</h2>' + "".join(zeilen)
+                + '</section>')
+
     def erledigt_bereich(request, b, m) -> str:
         """Erledigt-Zustand und die Knoepfe dazu (Spec Z3/Z4). Nur der Besitzer
         (mit Rolle freigeben) sieht Knoepfe und den Zustand."""
@@ -467,6 +528,15 @@ def routen(ui) -> list:
         teile.append("</section>")
         return "".join(teile)
 
+    def gesendet_abgelehnt(m):
+        """Fehlerseite, wenn `m` eine gesendete Mail ist, sonst None. Jede
+        schreibende Mail-Route ruft das genau einmal, bevor sie etwas ändert:
+        Fach, Ziel, Erledigt und Kontakt gibt es nur für eingehende Post.
+        Fehlt die Richtung, gilt die Mail als gesendet (fail closed)."""
+        if m.get("richtung") != "eingang":
+            return ui._fehlerseite(400, "Gesendete Mail", GESENDET_TEXT)
+        return None
+
     def aktion_pruefen(request, form, b, m):
         """Gemeinsame Pruefung der Knopf-Routen: Fehlerseite oder None."""
         if b is None:
@@ -478,7 +548,7 @@ def routen(ui) -> list:
             return ui._fehlerseite(403, "Nicht erlaubt",
                                    "Das darf nur, wem das Postfach gehört. "
                                    "Nichts geändert.")
-        return None
+        return gesendet_abgelehnt(m)
 
     def zurueck_ziel(form, m) -> str:
         # Nur der Posteingang ist als Ruecksprung erlaubt, nie eine fremde Adresse.
@@ -547,12 +617,15 @@ def routen(ui) -> list:
         sensibel = m["sensibel"] is not False
         kopf = [("Konto", konto[0]["kennung"] if konto else ""),
                 ("Von", m["von"]), ("Datum", ui._zeit(m["datum"]) if m["datum"] else ""),
-                ("Einordnung", (einordnung_text(m["bereich"], m["fach"], m["unterfach"])
+                ("Einordnung", (einordnung_text(m["bereich"], "Gesendet", None)
+                                if _ist_gesendet(m) else
+                                einordnung_text(m["bereich"], m["fach"], m["unterfach"])
                                 if m["bereich"] else "noch nicht eingeordnet"))]
         if not sensibel and m["an"]:
             kopf.insert(2, ("An", m["an"]))
         teile = [_STIL, '<p><a href="/post">← Alle Mails</a></p>',
-                 f'<div class="karte"><h2>{e(m["betreff"] or "(ohne Betreff)")}</h2>',
+                 f'<div class="karte"><h2>{e(m["betreff"] or "(ohne Betreff)")}'
+                 + gesendet_marke(m) + '</h2>',
                  "".join(f'<div class="meta"><b>{e(k)}:</b> {e(v)}</div>' for k, v in kopf)]
         if sensibel:
             # Spec §5: von sensiblen Mails bleiben nur Kopfdaten; Text und
@@ -568,8 +641,22 @@ def routen(ui) -> list:
             # die Chats (verlinken.py: erst escapen, nur http(s), neuer Reiter).
             teile.append('<div class="text mailtext">'
                          f'{ui._text_html((m["text"] or "")[:TEXT_MAX])}</div></div>')
-        teile.append(erledigt_bereich(request, b, m))
-        if darf_korrigieren(request, b, m):
+        if m.get("enthaelt_anweisung") is True:
+            # 3a.4: die Sperre gilt nur dem Agenten, der Besitzer sieht alles.
+            frei = m.get("anweisung_entscheid") == "freigegeben"
+            teile.append(
+                '<p class="hinweis"><span class="badge achtung">Anweisung</span> '
+                'Anweisung an eine KI erkannt – für den Agenten '
+                + ("freigegeben" if frei else "gesperrt")
+                + (' · <a href="/freigaben?tab=nachrichten&amp;art=anweisung">'
+                   'In den Freigaben ansehen</a>' if not frei else "")
+                + '</p>')
+        # Fail closed wie gesendet_abgelehnt: Knöpfe nur für eindeutig eingehende Post.
+        eingang = m.get("richtung") == "eingang"
+        if eingang:
+            teile.append(erledigt_bereich(request, b, m))
+        teile.append(unterhaltung_bereich(b, m))
+        if eingang and darf_korrigieren(request, b, m):
             teile.append(ziel_formulare(m))
             teile.append(vorschlag_formulare(m, regel_angeboten(b, m)))
             teile.append(korrektur_formular(m, regel_angeboten(b, m)))
@@ -589,6 +676,9 @@ def routen(ui) -> list:
             return ui._fehlerseite(403, "Nicht erlaubt",
                                    "Korrigieren darf nur, wem das Postfach gehört. "
                                    "Nichts geändert.")
+        abgelehnt = gesendet_abgelehnt(m)
+        if abgelehnt is not None:
+            return abgelehnt
         bereich = str(form.get("bereich") or "")
         fach = str(form.get("fach") or "")
         if not ps.fach_gueltig(bereich, fach):
@@ -682,6 +772,9 @@ def routen(ui) -> list:
             return ui._fehlerseite(403, "Nicht erlaubt",
                                    "Übernehmen darf nur, wem das Postfach gehört. "
                                    "Nichts geändert.")
+        abgelehnt = gesendet_abgelehnt(m)
+        if abgelehnt is not None:
+            return abgelehnt
         wahl = str(form.get("wahl") or "")
         vorschlaege = m["vorschlaege"] if isinstance(m["vorschlaege"], dict) else {}
         v = vorschlaege.get(wahl) if wahl in ("sortierer", "pruefer") else None
@@ -715,6 +808,9 @@ def routen(ui) -> list:
             return ui._fehlerseite(403, "Nicht erlaubt",
                                    "Die Ablage ändern darf nur, wem das Postfach gehört. "
                                    "Nichts geändert.")
+        abgelehnt = gesendet_abgelehnt(m)
+        if abgelehnt is not None:
+            return abgelehnt
         ziel = str(form.get("ziel") or "")
         if ziel not in ZIEL_WAHL or m["status"] == "geloescht":
             return ui._fehlerseite(400, "Ungültiges Ziel",
