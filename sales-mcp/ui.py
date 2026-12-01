@@ -2181,15 +2181,11 @@ _GRUPPEN = (
     # Rundgang 27.10.2026: Verlauf (aus Freigaben) und Kanaele (aus Admin).
     ("Monitoring", (("/whatsapp", "WhatsApp"), ("/monitoring/verlauf", "Verlauf"),
                     ("/einstellungen/kanaele", "Kanäle"))),
-    # Marketing-Pult (29.09.2026): wie Admin nur fuer freigeben im
-    # Basis-Laden (_ADMIN_BASIS_PFADE). /marketing/layouts kommt mit Task 5.
-    ("Marketing", (("/marketing", "Newsletter"),
-                   ("/marketing/entwuerfe", "Entwürfe"),
-                   ("/marketing/vorlagen", "Vorlagen"),
-                   ("/marketing/plan", "Plan"),
-                   ("/marketing/reels", "Reels"),
-                   ("/marketing/podcast", "Podcast"),
-                   ("/marketing/layouts", "Marke"))),
+    # Marketing (Stufe D, 01.12.2026): die Gruppe ist aus dem Sales-Menue
+    # raus, bearbeitet wird im Marketing-Reiter der App. Die Seiten unter
+    # /marketing bleiben erreichbar (Links aus Freigaben, Handy-Sprung der
+    # Werkbank) und zeigen oben _UMZUG_HINWEIS. Geloescht wird spaeter, mit
+    # eigenem Ja.
     # Existiert im Menue NUR fuer Rolle freigeben im Basis-Laden — nicht
     # wegen einer Extra-Pruefung hier, sondern weil _seitenleiste JEDEN
     # Eintrag durch _pfad_erlaubt filtert (s. dort), und die faellt fuer
@@ -2203,14 +2199,7 @@ _NAV = tuple(eintrag for _, eintraege in _GRUPPEN for eintrag in eintraege)
 # unter /marketing/entwuerfe bzw. /marketing/layouts, sondern nur unter
 # /marketing - ohne diese Zuordnung leuchtete dort "Übersicht" statt der
 # Liste, aus der man gekommen ist. Schluessel: Vorsilbe des Detailpfads.
-_DETAIL_ZU_LISTE = {
-    "/marketing/entwurf": "/marketing/entwuerfe",
-    "/marketing/layout": "/marketing/layouts",
-    "/marketing/layout-bild": "/marketing/layouts",
-    "/marketing/editor": "/marketing/entwuerfe",
-    "/marketing/vorlage-bild": "/marketing/vorlagen",
-    "/marketing/werkbank": "/marketing/reels",
-}
+_DETAIL_ZU_LISTE: dict[str, str] = {}
 
 
 def _aktiver_eintrag(aktiv: str, pfade) -> str | None:
@@ -2481,6 +2470,22 @@ def _laden_stil() -> str:
     return f"<style>{css}</style>" if css else ""
 
 
+# Stufe D (01.12.2026): Listen, die in den Marketing-Reiter umgezogen sind.
+# Eine Weiterleitung dorthin geht nicht: die Marketing-Oberflaeche hat ihren
+# eigenen Schluessel, den nur die App mitschickt. Darum ein Hinweis oben.
+_UMGEZOGEN = ("/marketing", "/marketing/entwuerfe", "/marketing/vorlagen",
+              "/marketing/plan", "/marketing/reels", "/marketing/podcast",
+              "/marketing/layouts")
+_UMZUG_HINWEIS = ('<div class="hinweis umzug"><strong>Umgezogen.</strong> '
+                  'Das bearbeitest du jetzt im Marketing-Reiter der App. '
+                  'Diese Seite bleibt nur für Links aus den Freigaben und '
+                  'vom Handy.</div>')
+
+
+def _umzug_hinweis(pfad: str) -> str:
+    return _UMZUG_HINWEIS if pfad in _UMGEZOGEN else ""
+
+
 def _seite(titel: str, rumpf: str, status: int = 200,
            refresh: int | tuple[int, str] | None = None,
            titel_zeigen: bool = True) -> HTMLResponse:
@@ -2511,7 +2516,8 @@ def _seite(titel: str, rumpf: str, status: int = 200,
         f"{auffrischen}<title>{_e(titel)} — sales-ui</title>"
         f"<style>{_STIL}</style>{_laden_stil()}</head><body>"
         f'<div class="rahmen">{nav}<main>'
-        f'{f"<h1>{_e(titel)}</h1>" if titel_zeigen else ""}{rumpf}'
+        f'{f"<h1>{_e(titel)}</h1>" if titel_zeigen else ""}'
+        f'{_umzug_hinweis(_AKTIVER_PFAD.get())}{rumpf}'
         f"</main></div>"
         f"</body></html>", status_code=status)
 

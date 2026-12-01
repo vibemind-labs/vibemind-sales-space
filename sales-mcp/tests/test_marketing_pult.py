@@ -132,13 +132,17 @@ def pult(monkeypatch):
     return f
 
 
-def test_menue_nur_fuer_freigeben_im_basis_laden(monkeypatch):
-    for rolle, sichtbar in (("freigeben", True), ("lesen", False), ("kalender", False), ("", False)):
+def test_menue_ohne_marketing_aber_seiten_nur_fuer_freigeben_im_basis_laden(monkeypatch):
+    """Stufe D (01.12.2026): im Menue steht Marketing fuer niemanden mehr; die
+    Seiten bleiben hinter derselben Huerde wie vorher."""
+    for rolle in ("freigeben", "lesen", "kalender", ""):
         t = ui._AKTIVE_ROLLE.set(rolle)
         try:
-            assert ('href="/marketing"' in ui._seitenleiste("")) is sichtbar, rolle
+            assert 'href="/marketing' not in ui._seitenleiste(""), rolle
         finally:
             ui._AKTIVE_ROLLE.reset(t)
+    assert ui._pfad_erlaubt("freigeben", "/marketing/entwuerfe") is True
+    assert ui._pfad_erlaubt("lesen", "/marketing/entwuerfe") is False
     monkeypatch.setattr(server, "SCHEMA", "sales_ivan")
     assert ui._pfad_erlaubt("freigeben", "/marketing/entwuerfe") is False
 
@@ -601,12 +605,9 @@ def test_entwurf_bildstand_fehler_kein_neuladen(angemeldet, pult):
     assert 'http-equiv="refresh"' not in angemeldet.get(f"/marketing/entwurf/{IID}", headers=HOST).text
 
 
-def test_menue_vorlagen_und_editor():
-    pfade = ("/marketing", "/marketing/entwuerfe", "/marketing/layouts", "/marketing/vorlagen")
-    assert ui._aktiver_eintrag("/marketing/vorlagen", pfade) == "/marketing/vorlagen"
-    assert ui._aktiver_eintrag("/marketing/vorlage-bild/x", pfade) == "/marketing/vorlagen"
-    assert ui._aktiver_eintrag(f"/marketing/editor/{IID}", pfade) == "/marketing/entwuerfe"
-    assert ("/marketing/vorlagen", "Vorlagen") in ui._NAV
+def test_menue_kennt_keine_marketing_eintraege_mehr():
+    assert not [p for p, _ in ui._NAV if p.startswith("/marketing")]
+    assert ui._DETAIL_ZU_LISTE == {}
 
 
 # --- Firmen-Umschalter (Task 8) ----------------------------------------------
@@ -979,9 +980,9 @@ def test_bilder_statuspunkte_je_status(angemeldet, pult):
 
 # --- Task 6: "Marke" statt "Layouts", Vorschauen lazy ---------------------------
 
-def test_navigation_zeigt_marke_nicht_layouts(angemeldet):
+def test_alte_liste_zeigt_umzugshinweis(angemeldet):
     s = angemeldet.get("/marketing", headers=HOST).text
-    assert 'href="/marketing/layouts"' in s and ">Marke<" in s and ">Layouts<" not in s
+    assert "Marketing-Reiter der App" in s and 'href="/marketing/layouts"' not in s
 
 
 # --- Entwuerfe loeschen (Task 5) -------------------------------------------

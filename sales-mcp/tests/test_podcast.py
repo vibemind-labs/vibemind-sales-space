@@ -149,16 +149,6 @@ def angemeldet(pult):
     ui.ANMELDE_BREMSE.update({"fehler": 0, "gesperrt_bis": 0.0})
 
 
-def test_menue_hat_podcast_nach_reels():
-    t = ui._AKTIVE_ROLLE.set("freigeben")
-    try:
-        s = ui._seitenleiste("")
-    finally:
-        ui._AKTIVE_ROLLE.reset(t)
-    assert 'href="/marketing/podcast"' in s
-    assert s.index('href="/marketing/reels"') < s.index('href="/marketing/podcast"')
-
-
 def test_skript_aus_text():
     f = ui_podcast.skript_aus_text
     assert f("Anna: Hallo\nBen: Hi", "Sprecher") == [{"sprecher": "Anna", "text": "Hallo"},

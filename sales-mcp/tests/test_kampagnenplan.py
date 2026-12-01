@@ -143,14 +143,6 @@ def test_plan_pfad():
 
 # --- Seite ----------------------------------------------------------------
 
-def test_menue_hat_plan():
-    t = ui._AKTIVE_ROLLE.set("freigeben")
-    try:
-        assert 'href="/marketing/plan"' in ui._seitenleiste("")
-    finally:
-        ui._AKTIVE_ROLLE.reset(t)
-
-
 def test_seite_zeigt_monat_und_knoepfe(angemeldet, pult):
     r = angemeldet.get("/marketing/plan?monat=2026-10", headers=HOST)
     s = r.text

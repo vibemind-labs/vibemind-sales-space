@@ -131,12 +131,6 @@ def _aktive(pfad: str, rolle: str = "freigeben") -> list:
 
 
 @pytest.mark.parametrize("pfad, erwartet", [
-    ("/marketing", "Newsletter"),
-    ("/marketing/entwuerfe", "Entwürfe"),
-    ("/marketing/entwurf/241a281c-ebe2-4e25-b1b6-e1a84b94d66a", "Entwürfe"),
-    ("/marketing/layouts", "Marke"),
-    ("/marketing/layout/dunkel", "Marke"),
-    ("/marketing/layout-bild/dunkel", "Marke"),
     ("/kontakte", "Kontaktliste"),
     ("/team/kalender", "Kalender verbinden"),
     ("/kalender", "Kalender"),
@@ -145,7 +139,8 @@ def test_genau_der_laengste_passende_eintrag_ist_aktiv(pfad, erwartet):
     assert _aktive(pfad) == [erwartet]
 
 
-def test_detailseite_ohne_eigenen_tab_markiert_mehr():
+def test_marketing_ist_aus_dem_menue_raus():
+    """Stufe D (01.12.2026): bearbeitet wird im Marketing-Reiter der App."""
     t_pfad = ui._AKTIVER_PFAD.set("/marketing/entwurf/abc")
     t_rolle = ui._AKTIVE_ROLLE.set("freigeben")
     try:
@@ -153,9 +148,23 @@ def test_detailseite_ohne_eigenen_tab_markiert_mehr():
     finally:
         ui._AKTIVER_PFAD.reset(t_pfad)
         ui._AKTIVE_ROLLE.reset(t_rolle)
-    # Marketing hat seit S4 (E13) keinen eigenen Tab: es liegt unter "Mehr".
-    assert '<a class="tab aktiv" href="/mehr"><span>Mehr' in leiste
-    assert '<a class="aktiv" href="/marketing/entwuerfe">' in leiste
+    assert '<span class="gruppentitel">Marketing</span>' not in leiste
+    assert 'href="/marketing' not in leiste
+    assert _aktive("/marketing/entwuerfe") == []
+
+
+@pytest.mark.parametrize("pfad, hinweis", [
+    ("/marketing", True), ("/marketing/reels", True), ("/marketing/layouts", True),
+    ("/marketing/entwurf/abc", False), ("/marketing/werkbank/v/x", False),
+    ("/kontakte", False),
+])
+def test_umzugshinweis_nur_auf_den_alten_listen(pfad, hinweis):
+    t_pfad = ui._AKTIVER_PFAD.set(pfad)
+    try:
+        seite = ui._seite("T", "<p>x</p>").body.decode()
+    finally:
+        ui._AKTIVER_PFAD.reset(t_pfad)
+    assert ('Marketing-Reiter der App' in seite) is hinweis
 
 
 def _handy_block(css: str, selektor: str) -> str:
