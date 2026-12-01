@@ -4625,3 +4625,239 @@ Der stündliche Abgleich (oben) kennt diese Dateien: Waisen älter als 10 Minute
 
 **Löschen:** siehe `docs/06_DSGVO.md`, Abschnitt „Kursmitschrift und Kurs-Handbuch“. Tests: `tests/test_kurs_*.py`,
 `tests/test_termin_takt_kurs.py`, `tests/test_ui_kurs.py`, `tests/test_auge_pdf.py` (auf der VM mit `vm_test.sh`).
+
+## Post-Assistent 3a ausrollen (Pruefung, Dringlichkeit, Hinweis bei Anweisung an eine KI)
+
+Zweig `cc/post-assistent-3a`. Neu: `sales-post` prueft jede Mail auf Anweisungen an eine KI und stuft die
+Dringlichkeit ein; der Posteingang sortiert danach, und unter `/freigaben` -> Nachrichten gibt es die Art
+„Mails mit Anweisung an eine KI“ (nur fuer den Besitzer sichtbar). Betroffen sind vier Dienste: `freigabe-bote`, `sales-ui`, `sales-mcp`, `sales-post`. Das Ausrollen geschieht **nur mit Felix' OK, jeder
+Schritt einzeln**; es gibt weder Merge noch Deploy ohne seine Freigabe. Immer Dienste beim Namen nennen, nie ein
+nacktes `docker compose up -d`. Alle Befehle auf der VM (`ssh offload-vm`, Verzeichnis `~/sales-claw`).
+
+1. **Sicherung** (Felix' OK). Vor jeder Aenderung am Schema `sales`:
+   `ssh offload-vm 'docker exec debian-supabase-db-1 pg_dump -U supabase_admin -d postgres -t sales.post_mails -t sales.freigabe_eintraege' > post-assistent-3a-sicherung.sql`
+   (Datei ausserhalb des Repos ablegen; sie enthaelt Mailinhalte, nicht einchecken). Gegenprobe: Datei nicht leer,
+   `grep -c '^CREATE TABLE' post-assistent-3a-sicherung.sql` meldet 2.
+2. **Beide Migrationen auf `sales` einspielen** (Felix' OK), **je zweimal**. Auch `freigabe-eingang.sql`
+   gehoert dazu: die neue Art liegt in `freigabe_eintraege`.
+   ```bash
+   ssh offload-vm 'docker exec -i debian-supabase-db-1 psql -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=sales' < db/post-sammelstelle.sql
+   ssh offload-vm 'docker exec -i debian-supabase-db-1 psql -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=sales' < db/freigabe-eingang.sql
+   ```
+   Beide Befehle ein zweites Mal ausfuehren: der zweite Lauf muss **leer** sein (kein Fehler, keine Ausgabe).
+   Die neuen Spalten stoeren den alten Code nicht. NIE `schema=sales_test` mit `sales` verwechseln.
+3. **Bauen und genau vier Dienste neu erstellen** (Felix' OK, jeder Schritt einzeln). Alle teilen sich das Image
+   `sales-claw-sales-mcp:local`. Es genuegt **nicht**, nur `sales-mcp` und `sales-post` zu erneuern: `ui.py`,
+   `ui_post.py` und `ui_freigabe_eingang.py` laufen im Container `sales-ui`, `freigabe_bote.py` und
+   `freigabe_eingang.py` in `freigabe-bote` (siehe `docker-compose.yml`). Bliebe der alte Bote, spiegelte er
+   `post_anweisung`-Eintraege nach Rowboat (ihm fehlt der Filter `NICHT_NACH_ROWBOAT`); bliebe die alte UI,
+   haette sie weder Reiter noch Route und Felix koennte nichts freigeben.
+   - Vorher je Dienst Drift pruefen, damit nichts anderes mitgezogen wird:
+     `docker compose -f docker-compose.yml -f docker-compose.fenster.yml config --hash=<svc>` gegen das Label
+     `docker inspect --format '{{ index .Config.Labels "com.docker.compose.config-hash" }}' <container>`, und das
+     laufende Image gegen den Tag (`docker inspect --format '{{.Image}}' <container>` gegen
+     `docker image inspect --format '{{.Id}}' sales-claw-sales-mcp:local`). Weicht etwas ab, **stoppen und Felix
+     fragen**, nicht weiter.
+   - Rueckweg sichern: `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-3a`.
+   - `docker compose -f docker-compose.yml -f docker-compose.fenster.yml build sales-mcp`
+     (ein Build genuegt, die anderen Dienste nutzen dasselbe Image).
+   - **Reihenfolge:** zuerst `freigabe-bote` und `sales-ui` (zusammen oder nacheinander), dann `sales-mcp`, zuletzt
+     `sales-post`. Je Dienst:
+     `docker compose -f docker-compose.yml -f docker-compose.fenster.yml up -d --no-deps --no-build <svc>`.
+   - Ohne Profilwechsel, ohne `--force-recreate` auf andere Dienste, ohne nacktes `up`.
+4. **Probe nach der ersten Runde** (Felix' OK, wenn die Runde durch ist):
+   - `select count(*) filter (where geprueft_am::date = current_date), count(*) filter (where enthaelt_anweisung) from sales.post_mails;`
+     (via `docker exec -i debian-supabase-db-1 psql -U supabase_admin -d postgres -c "..."`). Die erste Zahl waechst je
+     Runde bis zur Tagesgrenze, die zweite zaehlt die erkannten Anweisungen.
+   - Gateway-Log ohne `400`: `docker logs --since <lokalzeit> ${PRAEFIX}-claw 2>&1 | grep -c ' 400'` meldet 0
+     (`--since` ohne `Z` ist Lokalzeit des Hosts).
+   - `/freigaben` zeigt unter Nachrichten den Reiter „Mails mit Anweisung an eine KI“ (nur als Besitzer eingeloggt).
+5. **Rueckweg** (Felix' OK, jeder Schritt einzeln), in umgekehrter Reihenfolge: **zuerst `sales-post` stoppen**
+   (`docker compose -f docker-compose.yml -f docker-compose.fenster.yml stop sales-post`) oder, mit Felix' OK, offene
+   Eintraege mit `herkunft='post'` schliessen; sonst entstehen weiter `post_anweisung`-Eintraege, die der alte Bote
+   nach Rowboat spiegeln wuerde. Dann `docker tag sales-claw-sales-mcp:vorher-3a sales-claw-sales-mcp:local` und
+   `up -d --no-deps --no-build` fuer `sales-mcp`, `sales-ui`, und **als Letztes `freigabe-bote`**. Die neuen Spalten
+   bleiben stehen und stoeren den alten Code nicht; die Sicherung aus Schritt 1 ist nur der zweite Boden.
+
+**Hinweis `POST_TAGESGRENZE`:** `POST_TAGESGRENZE=1500` gilt bis etwa 28.11.2026, damit der Rueckstand abgebaut und
+nachgeprueft wird. Erst nach dem Abbau des Rueckstands und der Nachpruefung zurueck auf `500` (Zeile in der `.env`
+entfernen = `500`) und `docker compose up -d --no-deps --no-build sales-post` (nur `sales-post`).
+
+## Post-Assistent Stufe 1 ausrollen (Gesendet-Ordner, Unterhaltungen)
+
+Zweig `cc/post-assistent-stufe1`. Was neu ist:
+
+- `sales-post` holt je Konto zusaetzlich den Gesendet-Ordner ab, **nur lesend**. Die Zeilen bekommen
+  `richtung='gesendet'` und den Status `gesendet`, je Runde hoechstens 50 Mails.
+- Fuer den Bestand liest `sales-post` die Antwortkoepfe nach (nur `BODY.PEEK`, 200 Zeilen je Konto und Runde) und
+  verknuepft Mails zu Unterhaltungen.
+- Gesendete Mails erben Bereich und Schutz (sensibel) der Mail, auf die sie antworten.
+- Gesendete Mails kosten keinen Modellaufruf. Sie landen in keinem Fach und keiner Warteschlange und werden nie
+  verschoben; schreibende Routen lehnen sie ab.
+- Der Posteingang zeigt unter einer Mail die Unterhaltung. Gesendete Mails tragen das Etikett „Gesendet“.
+
+Betroffen sind drei Dienste: `sales-ui`, `sales-mcp`, `sales-post`. Das Ausrollen geschieht **nur mit Felix' OK,
+jeder Schritt einzeln**; kein Merge und kein Deploy ohne seine Freigabe. Immer Dienste beim Namen nennen, nie ein
+nacktes `docker compose up -d`. Alle Befehle laufen auf der VM (`ssh offload-vm`, Verzeichnis `~/sales-claw`), mit
+`C="docker compose -f docker-compose.yml -f docker-compose.fenster.yml"`.
+
+**Wichtig vorab:** Nach der Migration kann der **alte** `sales-post` keine Mail mehr speichern. Er schreibt mit
+`on conflict (konto_id, imap_uid)`, und diesen Schluessel gibt es danach nicht mehr. Deshalb wird `sales-post` vor der
+Migration gestoppt und erst mit dem neuen Image wieder gestartet. In dieser Zeit geht keine Mail verloren: Sie bleibt
+auf dem Server und wird danach abgeholt.
+
+1. **Voraussetzung:** „Post-Assistent 3a ausrollen“ ist vollstaendig durch (Migration, Dienste, Probe). Stufe 1
+   baut auf den 3a-Spalten und auf der 3a-Sperre fuer den Agenten auf.
+2. **Konten pruefen** (nur lesend). Gesendete Mails ohne Bezugsmail behalten fuer immer den `standard_bereich` ihres
+   Kontos, und der Standard ist `business`. Damit waeren neue Gesendet-Faeden privater Postfaecher fuer den Agenten
+   als Kopf (Betreff) sichtbar. Diese Abfrage zeigt die Werte:
+
+   ```bash
+   docker exec -i debian-supabase-db-1 psql -U supabase_admin -d postgres -c "select kennung, standard_bereich from sales.post_konten where aktiv"
+   ```
+
+   Felix sagt, welche Konten `privat` sein sollen. Erst danach umstellen, mit seinem ausdruecklichen OK (Schreiben
+   auf `sales`).
+3. **Sicherung** (Felix' OK) vor jeder Aenderung am Schema `sales`:
+
+   ```bash
+   ssh offload-vm 'docker exec debian-supabase-db-1 pg_dump -U supabase_admin -d postgres -t sales.post_mails -t sales.post_konten -t sales.freigabe_eintraege' > post-assistent-stufe1-sicherung.sql
+   ```
+
+   Die Datei ausserhalb des Repos ablegen; sie enthaelt Mailinhalte und wird nicht eingecheckt. Gegenprobe:
+   `grep -c '^CREATE TABLE' post-assistent-stufe1-sicherung.sql` meldet 3.
+4. **Bauen und Rueckweg sichern** (Felix' OK). Drift je Dienst pruefen wie in 3a Schritt 3; weicht etwas ab, stoppen
+   und Felix fragen. Dann:
+   - `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-stufe1`
+   - `$C build sales-mcp`
+5. **Gesendet-Ordner messen** (Felix' OK; nur lesend, speichert nichts). Der laufende `sales-post` kennt den Schalter
+   noch nicht. Deshalb laeuft die Messung als Einmal-Container mit dem neuen Image:
+
+   ```bash
+   $C run --rm --no-deps sales-post python post_abholen.py --gesendet-groessen
+   ```
+
+   Die Ausgabe nennt je aktivem Konto `<kennung> <anzahl|unbekannt>`, ohne Ordnernamen. Die Zahlen Felix nennen.
+   Fuer die erste Abholung braucht es Anzahl / 50 Runden, eine Runde alle 2 Minuten. Beispiel: 6000 Mails sind
+   120 Runden, also etwa 4 Stunden.
+6. **`sales-post` stoppen** (Felix' OK): `$C stop sales-post`. Ab hier ruht die Abholung bis Schritt 8.
+7. **Migration zweimal auf `sales` einspielen** (Felix' OK):
+
+   ```bash
+   ssh offload-vm 'docker exec -i debian-supabase-db-1 psql -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=sales' < db/post-sammelstelle.sql
+   ```
+
+   Dann ein zweites Mal ausfuehren: Es darf kein Fehler kommen, nur Hinweise „already exists, skipping“. Die Migration
+   tauscht den eindeutigen Schluessel auf `(konto_id, richtung, imap_uid)` und erlaubt den Status `gesendet`. Die
+   alten Leser (`sales-ui`, `sales-mcp`) laufen damit weiter. NIE `schema=sales_test` mit `sales` verwechseln.
+8. **Zuerst die Leser, dann `sales-post`** (Felix' OK, jeder Schritt einzeln), je Dienst
+   `$C up -d --no-deps --no-build <svc>`:
+   - erst `sales-ui` und `sales-mcp`,
+   - danach `sales-post`.
+
+   Der Grund fuer die Reihenfolge: Alte Leser kennen `richtung` nicht. Sie wuerden gesendete Zeilen unter
+   „Aufmerksamkeit“ und in den Faechern zeigen, und der alte Agent koennte sie lesen. Kein `--force-recreate` auf
+   andere Dienste, kein nacktes `up`.
+9. **Probe** (Felix' OK, nach der ersten Runde von `sales-post`):
+   - Im Rundenlog von `sales-post` steht `gesendet > 0` und `gesendet_fehler == 0`. Bei Konten ohne Gesendet-Ordner
+     bleibt `gesendet` 0; das ist kein Fehler.
+   - In der UI zeigt eine beantwortete Mail unter sich die Unterhaltung, mit einer Zeile „Gesendet“.
+   - In keinem Fach steht eine gesendete Mail.
+   - Beide Abfragen ergeben 0 (ausfuehren mit `docker exec -i debian-supabase-db-1 psql -U supabase_admin -d postgres -c "..."`):
+     - `select count(*) from sales.post_mails where richtung='gesendet' and ziel is not null`
+     - `select count(*) from sales.post_mails where richtung='gesendet' and (fach is not null or status <> 'gesendet')`
+   - Unvollstaendige Unterhaltungen in den ersten Stunden sind erwartet und kein Fehler. Das Verknuepfen schafft 500
+     Mails je Runde; bei etwa 12 500 vorhandenen Mails sind das rund 25 Runden. Das Nachlesen der Antwortkoepfe
+     schafft 200 Zeilen je Konto und Runde.
+10. **Rueckweg** (Felix' OK). Wann welcher Weg gilt, haengt davon ab, ob die Migration schon eingespielt ist:
+    - **Vor Schritt 7** ist noch nichts am Schema geaendert. Dann `docker tag sales-claw-sales-mcp:vorher-stufe1
+      sales-claw-sales-mcp:local` und `$C up -d --no-deps --no-build sales-post`.
+    - **Nach Schritt 7** gibt es kein Zurueck auf das alte Image: Der alte `sales-post` kann auf dem migrierten Schema
+      keine Mail speichern. Rueckweg ist dann `$C stop sales-post`. Die Abholung ruht, bis ein Fix ausgerollt ist; die
+      Mails bleiben auf dem Server. Die Leser (`sales-ui`, `sales-mcp`) bleiben neu, weil nur sie gesendete Zeilen
+      ausblenden.
+    - Nichts wird geloescht. Die Sicherung aus Schritt 3 ist nur der zweite Boden.
+
+## Post-Assistent Stufe 2 ausrollen (Suche nach Bedeutung)
+
+Zweig `cc/post-assistent-stufe2`. Was neu ist:
+
+- Jede Mail der Sammelstelle, eingehend wie gesendet, bekommt Vektoren (`sales.post_vektoren`). Berechnet werden sie
+  **am PC** mit Ollama (`qwen3-embedding:0.6b`, 1024 Dimensionen), nie auf der VM.
+- `sales-post` holt fehlende Vektoren in jeder Runde nach, hoechstens 45 s je Runde. Ist der PC aus, wird
+  uebersprungen; die Runde laeuft weiter.
+- Ein Datenbank-Ausloeser loescht die Vektoren einer Mail, sobald sich Betreff, Absender, Empfaenger, Text oder Schutz
+  aendern oder sie geloescht wird. Danach wird neu eingebettet.
+- Das Suchfeld im Posteingang, die globale Suche und das Agenten-Werkzeug `postfach_lesen` mischen Bedeutung und
+  Woerter. Ist der PC aus, wird nur nach Woertern gesucht; die Seite zeigt dann „Suche nach Bedeutung gerade nicht
+  möglich (PC aus) – nur Wortsuche.“, und der Agent sagt es dazu.
+- Der Agent findet Mails nur ueber das, was er lesen darf: bei ungeprueften, markierten und gesendeten Mails nur
+  ueber Betreff und Absender, sonst hoechstens ueber die ersten 4000 Zeichen Text.
+
+Betroffen sind drei Dienste: `sales-ui`, `sales-mcp`, `sales-post`. Das Ausrollen geschieht **nur mit Felix' OK,
+jeder Schritt einzeln**; kein Merge und kein Deploy ohne seine Freigabe. Alle VM-Befehle laufen auf `offload-vm` im
+Verzeichnis `~/sales-claw`, mit `C="docker compose -f docker-compose.yml -f docker-compose.fenster.yml"`. Immer
+Dienste beim Namen nennen, nie ein nacktes `docker compose up -d`.
+
+Die Migration ist mit dem alten Code vertraeglich: Alte Dienste schreiben weiter wie bisher, der Ausloeser raeumt
+nur die (noch leere) Vektor-Tabelle. Deshalb muss diesmal kein Dienst vor der Migration gestoppt werden.
+
+1. **Voraussetzung:** „Post-Assistent Stufe 1 ausrollen“ ist vollstaendig durch.
+2. **Am PC pruefen** (nur lesend):
+   - `powershell -File "$env:LOCALAPPDATA\VibeMind\ollama\ollama-pc-aufgabe.ps1" -Pruefen` meldet die Aufgabe
+     „VibeMind Ollama“ als registriert.
+   - `ollama list` enthaelt `qwen3-embedding:0.6b`.
+   - Freien Commit-Speicher messen. Es muessen mindestens 8 GB Abstand zur CommitLimit bleiben (Lehre 21.11./23.11.).
+3. **Von der VM aus pruefen** (nur lesend): `curl -s -m 5 <Adresse>/api/tags` antwortet. Die Adresse ist dieselbe,
+   die `~/learning/deployment/embedding-llm_config.yml` nutzt, nur ohne `/v1`. Die Adresse nicht in Chats oder Logs
+   kopieren. `OLLAMA_URL` ist es **nicht**: Es zeigt bei sales-claw auf das KI-Tor (`sales-ki`).
+4. **Sicherung** (Felix' OK) vor der Aenderung am Schema `sales`:
+
+   ```bash
+   ssh offload-vm 'docker exec debian-supabase-db-1 pg_dump -U supabase_admin -d postgres -s -t sales.post_mails' > post-assistent-stufe2-schema-vorher.sql
+   ```
+
+   Nur das Schema (`-s`), ohne Inhalte. Die Datei ausserhalb des Repos ablegen.
+5. **Migration zweimal auf `sales` einspielen** (Felix' OK):
+
+   ```bash
+   ssh offload-vm 'docker exec -i debian-supabase-db-1 psql -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=sales' < db/post-sammelstelle.sql
+   ```
+
+   Dann ein zweites Mal ausfuehren: Es darf kein Fehler kommen, nur Hinweise „already exists, skipping“. NIE
+   `schema=sales_test` mit `sales` verwechseln. Gegenprobe (muss `f` melden; die Ausloeser-Funktion laeuft mit den
+   Rechten des Aufrufers):
+
+   ```bash
+   ssh offload-vm "docker exec -i debian-supabase-db-1 psql -U supabase_admin -d postgres -tAc \"select prosecdef from pg_proc where proname = 'post_vektor_veraltet' and pronamespace = 'sales'::regnamespace\""
+   ```
+
+6. **Adresse eintragen** (Felix' OK): In `~/sales-claw/.env` die Zeile `POST_EMBEDDING_URL=<Adresse>` setzen
+   (Adresse aus Schritt 3). Den Wert nie ausgeben; zur Kontrolle nur `grep -c '^POST_EMBEDDING_URL=.' .env` (meldet 1).
+   `POST_EMBEDDING_TIMEOUT_S` bleibt leer (Standard 20 s).
+7. **Bauen und Rueckweg sichern** (Felix' OK): `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-stufe2`,
+   dann `$C build sales-mcp`.
+8. **Dienste neu erstellen** (Felix' OK, jeder einzeln), je `$C up -d --no-deps --no-build <svc>`: erst `sales-ui`,
+   dann `sales-mcp`, dann `sales-post`. Alle drei brauchen die Adresse: `sales-post` zum Einbetten der Mails,
+   `sales-ui` und `sales-mcp` zum Einbetten der Suchfrage.
+9. **Probe** (Felix' OK):
+   - Im Rundenlog von `sales-post` steht `vektoren` mit `status` `ok` (bei PC aus `pc_aus`, das ist kein Fehler).
+   - `select count(*) from sales.post_vektoren` steigt von Runde zu Runde.
+   - Eine Suche im Posteingang ohne gemeinsames Wort findet eine passende Mail (Felix sucht etwas, das er kennt).
+   - PC-Gegenprobe nur mit Felix: Ist der PC aus, zeigt die Suche den Hinweis und findet trotzdem Wort-Treffer.
+10. **Messen und Felix nennen:**
+    - Nach einer Stunde: `select count(*) from sales.post_mails where vektor_am is null and status <> 'geloescht'`.
+      Daraus ergibt sich, wie lange der Bestand noch braucht.
+    - Mails, die dreimal allein scheiterten und nur per Wortsuche auffindbar sind:
+      `select count(*) from sales.post_mails where vektor_am is not null and vektor_versuche >= 3`. Sollte 0 oder
+      sehr klein sein.
+    - Dauer einer Agenten-Suche (die Wortseite des Agenten rechnet ohne Index). Liegt sie ueber 2 s, Index nachziehen
+      (offener Punkt aus dem Review).
+    - Es gibt bisher **keine Mindest-Aehnlichkeit**: Bei erreichbarem PC haengt die Suche schwache Treffer hinten an.
+      Mit echten Mails pruefen, ob eine Abstandsgrenze noetig ist; Felix entscheidet.
+11. **Rueckweg** (Felix' OK):
+    - Bedeutungssuche abschalten: `POST_EMBEDDING_URL` in `.env` leeren und `sales-ui`, `sales-mcp`, `sales-post`
+      neu erstellen (wie Schritt 8). Die Suche faellt dann auf Woerter zurueck. Die Vektoren bleiben stehen; es wird
+      nichts geloescht.
+    - Altes Image: `docker tag sales-claw-sales-mcp:vorher-stufe2 sales-claw-sales-mcp:local` und die drei Dienste neu
+      erstellen. Der alte Code laeuft auf dem migrierten Schema weiter; Tabelle, Spalten und Ausloeser bleiben.

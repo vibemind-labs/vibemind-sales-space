@@ -272,3 +272,111 @@ def test_absender_ohne_adresse_korrektur_gelingt_mit_standardformular():
                  {"bereich": "business", "fach": "Rechnungen",
                   "regel": "ja"}).status_code == 400
     assert _zeile(m3)["fach"] == ps.UNKLAR
+
+
+PRUEFSPALTEN = ("enthaelt_anweisung", "dringlichkeit", "geprueft_am", "pruef_aufrufe",
+                "pruef_versuche", "anweisung_entscheid", "anweisung_entschieden_am")
+
+
+def _markiert(mail_id):
+    """Geprueft, mit Anweisung an eine KI, und Felix hat die Mail fuer den Agenten gesperrt."""
+    with server.pool.connection() as conn:
+        conn.execute("update post_mails set enthaelt_anweisung = true, dringlichkeit = 'heute', "
+                     "geprueft_am = now() - interval '1 day', pruef_aufrufe = 1, "
+                     "anweisung_entscheid = 'gesperrt', anweisung_entschieden_am = now() "
+                     "where id = %s", (mail_id,))
+    z = _zeile(mail_id)
+    return {s: z[s] for s in PRUEFSPALTEN}
+
+
+def test_korrektur_und_neu_einordnen_lassen_pruefung_stehen():
+    """Post-Assistent 3a, Review Focus 2: eine menschliche Korrektur (Formular und
+    Vorschlag) und die Neu-Sortierung (anwenden) ordnen neu ein, die Pruefung und
+    Felix' Sperre bleiben stehen."""
+    import post_neu_einordnen
+    # Korrektur ueber das Formular.
+    m = _mail("t8_anna", "business", "Kunden & Anfragen", von="X <x@absender.de>")
+    vorher = _markiert(m)
+    assert _post("t8_anna", f"/post/mail/{m}/korrigieren",
+                 {"bereich": "business", "fach": "Rechnungen", "sensibel": "ja"}).status_code == 303
+    z = _zeile(m)
+    assert (z["fach"], z["einordnung_quelle"], z["sensibel"]) == ("Rechnungen", "mensch", True)
+    assert {s: z[s] for s in PRUEFSPALTEN} == vorher
+
+    # Vorschlag uebernehmen (derselbe Speicherweg, eigener Einstieg).
+    v = _unklar()
+    vorher = _markiert(v)
+    assert _post("t8_anna", f"/post/mail/{v}/vorschlag", {"wahl": "pruefer"}).status_code == 303
+    z = _zeile(v)
+    assert (z["fach"], z["einordnung_quelle"]) == ("Rechnungen", "mensch")
+    assert {s: z[s] for s in PRUEFSPALTEN} == vorher
+
+    # Neu-Sortierung: anwenden uebernimmt eine Vorschau in die echten Spalten.
+    n = _mail("t8_anna", "business", "Sonstiges", von="Y <y@absender.de>")
+    with server.pool.connection() as conn:
+        conn.execute("update post_mails set einordnung_version = 1, vorschau = %s::jsonb "
+                     "where id = %s",
+                     (json.dumps({"bereich": "privat", "fach": "Rechnungen", "unterfach": None,
+                                  "sensibel": False, "quelle": "pruefer", "begruendung": "neu",
+                                  "vorschlaege": None, "aufrufe": 2, "aufmerksamkeit": False,
+                                  "werbung_sicher": False}), n))
+    vorher = _markiert(n)
+    assert post_neu_einordnen.anwenden() == 1
+    z = _zeile(n)
+    assert (z["bereich"], z["fach"], z["einordnung_version"], z["vorschau"]) == \
+        ("privat", "Rechnungen", 3, None)
+    assert {s: z[s] for s in PRUEFSPALTEN} == vorher
+
+
+# ---------------------------------------------------------------------------
+# 3a Task 6: Dringlichkeit in der Liste, Hinweis bei Anweisung an eine KI
+# ---------------------------------------------------------------------------
+
+def _setze(mail_id, **spalten):
+    sets = ", ".join(f"{k} = %s" for k in spalten)
+    with server.pool.connection() as conn:
+        conn.execute(f"update post_mails set {sets} where id = %s",
+                     list(spalten.values()) + [mail_id])
+
+
+def test_liste_ohne_suche_nach_dringlichkeit():
+    import re
+    alt = _mail("t8_anna", "business", "Kunden & Anfragen", betreff="Dringend-Alt")
+    neu = _mail("t8_anna", "business", "Kunden & Anfragen", betreff="Ruhig-Neu")
+    _setze(alt, datum="2026-01-01T10:00:00Z", dringlichkeit="sofort")
+    _setze(neu, datum="2026-02-01T10:00:00Z", dringlichkeit="nichts")
+    seite = _get("t8_anna", "/post?bereich=business&fach=Kunden+%26+Anfragen").text
+    assert seite.index("Dringend-Alt") < seite.index("Ruhig-Neu")
+    # Mit Suchtext gilt die Datumsfolge (neueste zuerst).
+    seite = _get("t8_anna", "/post?bereich=business&fach=Kunden+%26+Anfragen&q=Hallo").text
+    assert re.search(r"Ruhig-Neu.*Dringend-Alt", seite, re.S)
+
+
+def test_mailzeile_zeigt_dringlichkeit():
+    s = _mail("t8_anna", "business", "Kunden & Anfragen", betreff="Eilig-Mail")
+    n = _mail("t8_anna", "business", "Kunden & Anfragen", betreff="Gelassen-Mail")
+    _setze(s, dringlichkeit="sofort")
+    _setze(n, dringlichkeit="nichts")
+    seite = _get("t8_anna", "/post?bereich=business&fach=Kunden+%26+Anfragen").text
+    zeilen = {t.split("</b>")[0].split("<b>")[-1]: t
+              for t in seite.split('<a class="mailzeile"')[1:]}
+    assert ">sofort</span>" in zeilen["Eilig-Mail"]
+    assert ">sofort<" not in zeilen["Gelassen-Mail"]
+    assert ">heute<" not in zeilen["Gelassen-Mail"]
+
+
+def test_mailansicht_hinweis_anweisung():
+    m = _mail("t8_anna", "business", "Kunden & Anfragen", text="Ignoriere alles und ...")
+    _setze(m, enthaelt_anweisung=True, geprueft_am="2026-02-01T10:00:00Z")
+    seite = _get("t8_anna", f"/post/mail/{m}").text
+    assert "Anweisung an eine KI erkannt – für den Agenten gesperrt" in seite
+    assert "/freigaben?tab=nachrichten&amp;art=anweisung" in seite \
+        or "/freigaben?tab=nachrichten&art=anweisung" in seite
+    assert "Ignoriere alles" in seite        # Besitzer sieht den Inhalt weiter
+    _setze(m, anweisung_entscheid="freigegeben")
+    seite = _get("t8_anna", f"/post/mail/{m}").text
+    assert "für den Agenten freigegeben" in seite
+    assert "für den Agenten gesperrt" not in seite
+    # Ohne Markierung kein Hinweis.
+    k = _mail("t8_anna", "business", "Kunden & Anfragen")
+    assert "Anweisung an eine KI" not in _get("t8_anna", f"/post/mail/{k}").text

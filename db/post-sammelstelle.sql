@@ -349,3 +349,241 @@ alter table :"schema".post_mails
   add column if not exists abgleich_aus boolean not null default false;
 create index if not exists post_mails_offen_idx
   on :"schema".post_mails (besitzer, ziel) where erledigt_am is null;
+
+-- ---------------------------------------------------------------------------
+-- Post-Assistent 3a (21.11.2026): Pruefung auf Anweisungen und Dringlichkeit.
+-- `enthaelt_anweisung` null = nicht geprueft. Alles idempotent.
+-- ---------------------------------------------------------------------------
+alter table :"schema".post_mails
+  add column if not exists enthaelt_anweisung boolean,
+  add column if not exists dringlichkeit text,
+  add column if not exists geprueft_am timestamptz,
+  add column if not exists pruef_aufrufe integer not null default 0,
+  add column if not exists pruef_versuche integer not null default 0,
+  add column if not exists anweisung_entscheid text,
+  add column if not exists anweisung_entschieden_am timestamptz;
+
+-- Die CHECKs werden je Lauf durch dieselben ersetzt (kein Wirkungsunterschied).
+do $$
+declare
+  s text := current_setting('post.schema');
+begin
+  execute format('alter table %I.post_mails drop constraint if exists '
+                 'post_mails_dringlichkeit_check', s);
+  execute format('alter table %I.post_mails add constraint '
+                 'post_mails_dringlichkeit_check check (dringlichkeit in '
+                 '(''sofort'',''heute'',''kann_warten'',''nichts''))', s);
+  execute format('alter table %I.post_mails drop constraint if exists '
+                 'post_mails_anweisung_entscheid_check', s);
+  execute format('alter table %I.post_mails add constraint '
+                 'post_mails_anweisung_entscheid_check check '
+                 '(anweisung_entscheid in (''freigegeben'',''gesperrt''))', s);
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Post-Assistent Stufe 1 (24.11.2026): gesendete Mails in der Sammelstelle.
+-- Bestandszeilen sind alle 'eingang'. Alles idempotent.
+-- ---------------------------------------------------------------------------
+alter table :"schema".post_mails
+  add column if not exists richtung text not null default 'eingang',
+  add column if not exists in_reply_to text,
+  add column if not exists referenzen text[] not null default '{}',
+  add column if not exists unterhaltung uuid,
+  add column if not exists kopf_nachgelesen boolean not null default false;
+
+-- Checks, Unique und Indizes. Der alte Unique (konto_id, imap_uid) ist inline
+-- angelegt und hat einen erzeugten Namen: er wird per pg_constraint gesucht.
+do $$
+declare
+  s text := current_setting('post.schema');
+  alt record;
+begin
+  if not exists (
+      select 1 from pg_constraint c
+      where c.conrelid = format('%I.post_mails', s)::regclass
+        and c.conname = 'post_mails_richtung_check') then
+    execute format('alter table %I.post_mails add constraint '
+                   'post_mails_richtung_check check '
+                   '(richtung in (''eingang'',''gesendet''))', s);
+  end if;
+
+  if not exists (
+      select 1 from pg_constraint c
+      where c.conrelid = format('%I.post_mails', s)::regclass
+        and c.conname = 'post_mails_status_check'
+        and pg_get_constraintdef(c.oid) like '%gesendet%') then
+    execute format('alter table %I.post_mails drop constraint if exists '
+                   'post_mails_status_check', s);
+    execute format('alter table %I.post_mails add constraint '
+                   'post_mails_status_check check (status in '
+                   '(''neu'',''eingeordnet'',''fehler'',''geloescht'','
+                   '''gesendet''))', s);
+  end if;
+
+  if not exists (
+      select 1 from pg_constraint c
+      where c.conrelid = format('%I.post_mails', s)::regclass
+        and c.conname = 'post_mails_richtung_status') then
+    execute format('alter table %I.post_mails add constraint '
+                   'post_mails_richtung_status check '
+                   '((richtung = ''gesendet'') = (status = ''gesendet''))', s);
+  end if;
+
+  -- Alten Unique (konto_id, imap_uid) suchen und ersetzen.
+  for alt in
+    select c.conname from pg_constraint c
+    where c.conrelid = format('%I.post_mails', s)::regclass
+      and c.contype = 'u'
+      and (select array_agg(a.attname::text order by a.attname)
+             from unnest(c.conkey) k
+             join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k)
+          = array['imap_uid','konto_id']
+  loop
+    execute format('alter table %I.post_mails drop constraint %I',
+                   s, alt.conname);
+  end loop;
+  if not exists (
+      select 1 from pg_constraint c
+      where c.conrelid = format('%I.post_mails', s)::regclass
+        and c.conname = 'post_mails_konto_richtung_uid') then
+    execute format('alter table %I.post_mails add constraint '
+                   'post_mails_konto_richtung_uid unique '
+                   '(konto_id, richtung, imap_uid)', s);
+  end if;
+end $$;
+
+create index if not exists post_mails_in_reply_to_idx
+  on :"schema".post_mails (besitzer, in_reply_to);
+create index if not exists post_mails_referenzen_idx
+  on :"schema".post_mails using gin (referenzen);
+create index if not exists post_mails_unterhaltung_idx
+  on :"schema".post_mails (besitzer, unterhaltung);
+-- Nachziehen je Runde (post_unterhaltung): Mails ohne Unterhaltung (fast leer) und
+-- alle gesendeten Mails (das Erbe prueft jede auf Bezugsmail und Zwilling), beide nur
+-- ueber ihren Teilindex, nicht ueber die ganze Tabelle. Praedikate wie in der Abfrage.
+create index if not exists post_mails_ohne_unterhaltung_idx
+  on :"schema".post_mails (datum desc nulls last, id desc) where unterhaltung is null;
+create index if not exists post_mails_gesendet_idx
+  on :"schema".post_mails (besitzer) where richtung = 'gesendet';
+-- Vorgaenger mit Bezug-Praedikat: passt seit dem Zwilling (I2) nicht mehr zur Abfrage.
+drop index if exists :"schema".post_mails_gesendet_bezug_idx;
+
+-- Stand des Gesendet-Ordners je Konto (der INBOX-Stand bleibt in post_konten).
+create table if not exists :"schema".post_ordner_stand (
+  konto_id uuid not null references :"schema".post_konten(id) on delete cascade,
+  richtung text not null check (richtung = 'gesendet'),
+  ordner text not null,
+  uidvalidity bigint,
+  letzte_uid bigint,
+  altbestand_fertig boolean not null default false,
+  primary key (konto_id, richtung)
+);
+
+-- Rechte fuer die neue Tabelle, Regeln wie im Rechte-Block oben.
+do $$
+declare
+  s text := current_setting('post.schema');
+  rolle text;
+  rechte text := 'select, insert, update';
+begin
+  if s = 'sales' then
+    rolle := 'sales_app';
+  elsif s = 'sales_test' then
+    rolle := 'sales_app';
+    rechte := 'select, insert, update, delete, truncate';
+  elsif exists (
+      select 1 from pg_roles where rolname = 'sales_app_' || substr(s, 7)) then
+    rolle := 'sales_app_' || substr(s, 7);
+  end if;
+  if rolle is null then
+    raise notice 'WARNUNG: keine Rechte vergeben fuer Schema %: Rolle % existiert nicht', s, 'sales_app_' || substr(s, 7);
+    return;
+  end if;
+  execute format('grant %s on %I.post_ordner_stand to %I', rechte, s, rolle);
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Post-Assistent Stufe 2: Suche nach Bedeutung. Vektoren je Mailteil (0..6),
+-- berechnet am PC (Ollama), nie auf der VM. vektor_am null = fehlt, nachholen.
+-- ---------------------------------------------------------------------------
+alter table :"schema".post_mails add column if not exists vektor_am timestamptz;
+alter table :"schema".post_mails add column if not exists vektor_versuche smallint not null default 0;
+
+create table if not exists :"schema".post_vektoren (
+  mail_id uuid not null references :"schema".post_mails(id) on delete cascade,
+  teil smallint not null check (teil between 0 and 6),
+  vektor public.vector(1024) not null,
+  modell text not null,
+  erstellt_am timestamptz default now(),
+  agent_fenster boolean not null default false,
+  primary key (mail_id, teil)
+);
+
+-- Kandidaten fuer nachholen: neueste zuerst, nur was noch fehlt (Kosten ~ Anzahl fehlender).
+create index if not exists post_mails_ohne_vektor_idx
+  on :"schema".post_mails (datum desc nulls last, gesehen_am desc nulls last, id desc)
+  where vektor_am is null and status <> 'geloescht';
+
+create index if not exists post_vektoren_hnsw_idx
+  on :"schema".post_vektoren using hnsw (vektor public.vector_cosine_ops);
+
+-- Ausloeser-Funktion je Schema, SECURITY INVOKER: die App-Rollen haben delete
+-- auf post_vektoren (siehe Rechte unten). Kein SECURITY DEFINER, die Funktion
+-- gehoert dem Superuser. search_path leer, alle Namen schema-qualifiziert.
+do $$
+declare
+  s text := current_setting('post.schema');
+begin
+  execute format($f$
+    create or replace function %1$I.post_vektor_veraltet() returns trigger
+    language plpgsql set search_path = '' as $b$
+    begin
+      -- Inhalt/Schutz geaendert, oder Status von/nach 'geloescht': Vektoren
+      -- sind veraltet. Andere Statuswechsel (neu -> eingeordnet) und
+      -- vektor_am selbst lassen sie stehen.
+      if new.betreff is distinct from old.betreff
+         or new.von is distinct from old.von
+         or new.an is distinct from old.an
+         or new.text is distinct from old.text
+         or new.sensibel is distinct from old.sensibel
+         or (new.status is distinct from old.status
+             and (new.status = 'geloescht' or old.status = 'geloescht')) then
+        new.vektor_am := null;
+        new.vektor_versuche := 0;
+        delete from %1$I.post_vektoren where mail_id = new.id;
+      end if;
+      return new;
+    end
+    $b$
+  $f$, s);
+  execute format('revoke all on function %I.post_vektor_veraltet() from public', s);
+  execute format('drop trigger if exists post_mails_vektor_veraltet on %I.post_mails', s);
+  execute format('create trigger post_mails_vektor_veraltet before update of '
+                 'betreff, von, an, text, sensibel, status on '
+                 '%I.post_mails for each row execute function '
+                 '%I.post_vektor_veraltet()', s, s);
+end $$;
+
+-- Rechte: wie bei den anderen post_*-Tabellen, plus delete: die Vektoren sind
+-- abgeleitete, jederzeit neu berechenbare Daten (Teile ersetzen, Ausloeser).
+do $$
+declare
+  s text := current_setting('post.schema');
+  rolle text;
+  rechte text := 'select, insert, update, delete';
+begin
+  if s = 'sales' then
+    rolle := 'sales_app';
+  elsif s = 'sales_test' then
+    rolle := 'sales_app';
+    rechte := 'select, insert, update, delete, truncate';
+  elsif exists (
+      select 1 from pg_roles where rolname = 'sales_app_' || substr(s, 7)) then
+    rolle := 'sales_app_' || substr(s, 7);
+  end if;
+  if rolle is null then
+    raise notice 'WARNUNG: keine Rechte vergeben fuer Schema %: Rolle % existiert nicht', s, 'sales_app_' || substr(s, 7);
+    return;
+  end if;
+  execute format('grant %s on %I.post_vektoren to %I', rechte, s, rolle);
+end $$;

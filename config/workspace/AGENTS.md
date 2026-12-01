@@ -1424,7 +1424,9 @@ schreibend nur ueber Entwuerfe.
   Betreff und Text, ohne `suche` kommen die neuesten. `postfach` (Konto-
   Kennung `haupt`, `gmx`, `gmail`) schraenkt auf ein Konto ein, sonst
   werden alle durchsucht. Jede Mail traegt uid, von, betreff, datum,
-  auszug, postfach, fach, kalenderteil. Die uid hat die Form `post:<id>` - gib sie GENAU
+  auszug, postfach, fach, kalenderteil. Mit `suche` traegt die Antwort `nur_wortsuche`:
+  ist es true, war die Suche nach Bedeutung gerade nicht moeglich (PC aus) - sag
+  Felix dann, dass nur nach Woertern gesucht wurde. Die uid hat die Form `post:<id>` - gib sie GENAU
   SO an `postfach_mail_lesen` (Volltext). `kalenderteil: true` = vermutlich
   eine Antwort auf eine Einladung: OEFFNE solche Mails mit
   `postfach_mail_lesen`, erst dann steht sie unter `kalender_antwort` und

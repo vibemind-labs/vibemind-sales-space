@@ -43,7 +43,7 @@ def _aufraeumen():
         # Einordnungen von heute in sales_test zurueck; beides steuert die Pause und
         # die Tagesgrenze. Nur das Testschema, darum hier ausdruecklich geleert.
         conn.execute("delete from sales_test.activities where type = 'kundenantwort'")
-        conn.execute("truncate sales_test.post_mails")
+        conn.execute("truncate sales_test.post_mails cascade")
 
 
 @pytest.fixture(autouse=True)
@@ -62,52 +62,122 @@ def kein_modell(monkeypatch):
     # `einordnen(..., aufruf=gateway.funktion_aufrufen)` bindet den Standardwert beim
     # Definieren: Das Modulattribut zu patchen reichte nicht, der Default wird ersetzt.
     monkeypatch.setattr(post_einordnung.einordnen, "__defaults__", (verboten,))
+    # Dasselbe fuer die Nachpruefung: auch ihr Standardwert ist beim Definieren gebunden.
+    monkeypatch.setattr(post_einordnung.nachpruefen, "__defaults__", (verboten,))
     monkeypatch.setattr(gateway, "funktion_aufrufen", verboten)
     monkeypatch.setattr(post_abholen, "_STOPP", post_abholen.threading.Event())
+    # Die Gateway-Fehlerserie lebt im Prozess; jeder Test beginnt ohne Serie.
+    monkeypatch.setattr(post_abholen, "_gateway_serie", set(), raising=False)
 
 
 # --- IMAP-Attrappe ---------------------------------------------------------
 
 class Attrappe:
-    def __init__(self, mails: dict, uidvalidity: int = 1):
+    def __init__(self, mails: dict, uidvalidity: int = 1, ordner: dict | None = None,
+                 sent: str | None = None, ordner_uidvalidity: dict | None = None,
+                 select_nein: set | None = None):
         self.mails = dict(mails)
         self.uidvalidity = uidvalidity
+        # Weitere Ordner (Name -> {uid: bytes}); `sent` traegt in LIST das Merkmal \Sent.
+        self.ordner = {"INBOX": self.mails, **{n: dict(m) for n, m in (ordner or {}).items()}}
+        self.sent = sent
+        self.ordner_uidvalidity = dict(ordner_uidvalidity or {})
+        self.select_nein = set(select_nein or ())
+        self.gewaehlt = "INBOX"
         self.selects = []
         self.geholt = []
         self.verboten = []
         self.ablehnen = set()      # UIDs, deren naechster Abruf mit NO endet
+        self.kopf_fehler = {}      # Ordner -> Ausnahme, die der Kopf-Abruf dort wirft
+        self.uid_nach_literal = False   # UID steht hinter dem Literal statt davor
+        self.kopf_roh = {}              # UID -> Kopftext unveraendert (Leerraum, Klammern)
+        self.uid_nirgends = False       # Antwort ohne erkennbare UID
+        self.befehle = []          # jeder UID-Befehl: (Ordner, Befehl, UID-Menge, Datenteil)
+
+    @staticmethod
+    def _name(mailbox) -> str:
+        return mailbox[1:-1] if mailbox[:1] == '"' and mailbox[-1:] == '"' else mailbox
 
     def select(self, mailbox="INBOX", readonly=False):
         if readonly is not True:
             pytest.fail("select ohne readonly=True - Stufe 1 darf nichts veraendern")
         self.selects.append((mailbox, readonly))
-        return "OK", [str(len(self.mails)).encode()]
+        name = self._name(mailbox)
+        if name in self.select_nein or name not in self.ordner:
+            return "NO", [b"Mailbox doesn't exist"]
+        self.gewaehlt = name
+        return "OK", [str(len(self.ordner[name])).encode()]
+
+    def list(self, *a):
+        zeilen = [b'(\\HasNoChildren) "/" "INBOX"']
+        for name in self.ordner:
+            if name != "INBOX":
+                merkmal = "\\Sent" if name == self.sent else "\\HasNoChildren"
+                zeilen.append(f'({merkmal}) "/" "{name}"'.encode())
+        return "OK", zeilen
+
+    def status(self, mailbox, names):
+        name = self._name(mailbox)
+        if name not in self.ordner:
+            return "NO", [b"no such mailbox"]
+        return "OK", [f'"{name}" (MESSAGES {len(self.ordner[name])})'.encode()]
 
     def response(self, code):
         if code == "UIDVALIDITY":
-            return code, [str(self.uidvalidity).encode()]
+            wert = self.ordner_uidvalidity.get(self.gewaehlt, self.uidvalidity
+                                               if self.gewaehlt == "INBOX" else 1)
+            return code, [str(wert).encode()]
         return code, [None]
 
     def uid(self, befehl, *args):
         befehl = befehl.lower()
+        mails = self.ordner[self.gewaehlt]
         if befehl == "search":
             m = re.fullmatch(r"UID (\d+):\*", args[-1])
             assert m, args
             start = int(m.group(1))
-            uids = sorted(u for u in self.mails if u >= start)
+            uids = sorted(u for u in mails if u >= start)
             # Echtes IMAP: "n:*" mit n > hoechster UID liefert die hoechste UID.
-            if not uids and self.mails:
-                uids = [max(self.mails)]
+            if not uids and mails:
+                uids = [max(mails)]
             return "OK", [" ".join(map(str, uids)).encode()]
         if befehl == "fetch":
+            self.befehle.append((self.gewaehlt, befehl, str(args[0]),
+                                 args[1] if len(args) > 1 else ""))
+            if "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]" in str(args[-1]):
+                if self.gewaehlt in self.kopf_fehler:
+                    raise self.kopf_fehler[self.gewaehlt]
+                antwort = []
+                for uid in sorted(int(u) for u in str(args[0]).split(",")):
+                    roh = mails.get(uid)
+                    if roh is None:
+                        continue
+                    kopf = email.message_from_bytes(roh)
+                    text = "".join(f"{n}: {kopf[n]}\r\n" for n in
+                                   ("Message-ID", "In-Reply-To", "References") if kopf[n])
+                    text = self.kopf_roh.get(uid, text)
+                    feld = "BODY[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]"
+                    if self.uid_nirgends:
+                        antwort.append((f"1 ({feld} {{{len(text)}}}".encode(),
+                                        (text + "\r\n").encode()))
+                        antwort.append(b")")
+                    elif self.uid_nach_literal:
+                        antwort.append((f"1 ({feld} {{{len(text)}}}".encode(),
+                                        (text + "\r\n").encode()))
+                        antwort.append(f" UID {uid})".encode())
+                    else:
+                        antwort.append((f"1 (UID {uid} {feld} {{{len(text)}}}".encode(),
+                                        (text + "\r\n").encode()))
+                        antwort.append(b")")
+                return "OK", antwort or [None]
             uid = int(args[0])
             self.geholt.append(uid)
             if uid in self.ablehnen:
                 self.ablehnen.discard(uid)
                 return "NO", [b"Server busy"]
-            if self.mails.get(uid) is None:
+            if mails.get(uid) is None:
                 return "OK", [None]
-            return "OK", [(f"1 (UID {uid} RFC822 {{1}}".encode(), self.mails[uid]), b")"]
+            return "OK", [(f"1 (UID {uid} RFC822 {{1}}".encode(), mails[uid]), b")"]
         self._verboten(f"uid {befehl}")
 
     def _verboten(self, was):
@@ -135,7 +205,7 @@ class Attrappe:
 
 def _mail(message_id="<m1@example.org>", von="Anna Beispiel <anna@example.org>",
           betreff="Angebot", text="Guten Tag, anbei das Angebot.", anhang=None,
-          datum="Mon, 02 Nov 2026 10:00:00 +0100") -> bytes:
+          datum="Mon, 02 Nov 2026 10:00:00 +0100", in_reply_to=None, references=None) -> bytes:
     m = EmailMessage()
     m["From"] = von
     m["To"] = "felix@example.org"
@@ -144,6 +214,10 @@ def _mail(message_id="<m1@example.org>", von="Anna Beispiel <anna@example.org>",
         m["Date"] = datum
     if message_id:
         m["Message-ID"] = message_id
+    if in_reply_to is not None:
+        m["In-Reply-To"] = in_reply_to
+    if references is not None:
+        m["References"] = references
     m.set_content(text)
     if anhang:
         m.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf", filename=anhang)
@@ -304,6 +378,18 @@ def test_unlesbare_mails_werden_nie_zusammengelegt(monkeypatch):
     assert len(_mails()) == 4 and all(r["message_id_ersatz"] for r in _mails())
 
 
+def test_unlesbare_mail_bleibt_fuer_die_kopf_nachlese_offen(monkeypatch):
+    """Task-2-Review: kopf_nachgelesen ist nur true, wenn die Mail wirklich zerlegt wurde."""
+    _konto()
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({1: _mail("<ok@x>")}))
+    monkeypatch.setattr(post_abholen, "_mail_zerlegen",
+                        lambda *a: (_ for _ in ()).throw(ValueError("kaputt")))
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({1: _mail("<ok@x>"), 2: _mail()}))
+    rows = {r["imap_uid"]: r for r in _mails()}
+    assert rows[1]["kopf_nachgelesen"] is True
+    assert rows[2]["status"] == "fehler" and rows[2]["kopf_nachgelesen"] is False
+
+
 def test_kalenderteil_wird_beim_abholen_gespeichert():
     """I1: ob eine Mail einen text/calendar-Teil traegt, steht in der Zeile -
     postfach_lesen zeigt es, postfach_mail_lesen wertet die Antwort aus."""
@@ -363,8 +449,51 @@ def test_konto_ohne_attrappe_wird_verbunden_und_abgemeldet(monkeypatch):
 # --- Einordnen -------------------------------------------------------------
 
 def _einordnung(sensibel=False, quelle="modell"):
+    # Geprueft wie jede Modell-Einordnung seit 3a: sonst kaeme die eingeordnete Mail in der
+    # naechsten Runde in die Nachpruefung, und diese Tests zaehlten Aufrufe, die sie nicht meinen.
     return post_einordnung.Einordnung("business", "Kunden & Anfragen", sensibel, quelle,
-                                      "passt")
+                                      "passt", enthaelt_anweisung=False, dringlichkeit="nichts")
+
+
+def test_antwortkoepfe_gespeichert():
+    _konto()
+    mail = _mail("<b@x>", in_reply_to="<a@x>", references="<r1@x> <a@x>")
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({1: mail}))
+    r = _mails()[0]
+    assert r["in_reply_to"] == "a@x"
+    assert r["referenzen"] == ["r1@x", "a@x"]
+    assert r["kopf_nachgelesen"] is True
+
+
+def test_referenzen_gedeckelt():
+    _konto()
+    ids = [f"<k{i}@x>" for i in range(300)]
+    lang = "<" + "x" * 5000 + "@x>"
+    mail = _mail("<b@x>", references=" ".join(ids[:150] + [lang] + ids[150:]))
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({1: mail}))
+    r = _mails()[0]
+    assert r["referenzen"] == [f"k{i}@x" for i in range(280, 300)]
+    assert post_abholen._kennungen(lang) == []
+
+
+def test_kaputte_koepfe_kein_absturz():
+    _konto()
+    mail = _mail("<b@x>", in_reply_to="kein-klammerausdruck", references="auch kein <a b@x> id")
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({1: mail}))
+    r = _mails()[0]
+    assert r["in_reply_to"] is None and r["referenzen"] == []
+    assert r["status"] == "neu" and r["kopf_nachgelesen"] is True
+    assert post_abholen._kennungen(None) == []
+
+
+def test_sensible_mail_behaelt_kennungen():
+    _konto()
+    mail = _mail("<c@x>", betreff="Ihr Sicherheitscode", text="Code 482913",
+                 in_reply_to="<a@x>", references="<r1@x> <a@x>")
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({1: mail}))
+    r = _mails()[0]
+    assert r["text"] is None
+    assert r["in_reply_to"] == "a@x" and r["referenzen"] == ["r1@x", "a@x"]
 
 
 def test_sensibel_speichert_keinen_text(monkeypatch):
@@ -428,7 +557,7 @@ def test_transient_laesst_mail_neu(monkeypatch, caplog):
         # Transient zaehlt keinen Versuch: das Gateway, nicht die Mail ist schuld.
         assert {(r["status"], r["versuche"]) for r in _mails()} == {("neu", 0)}
 
-    # Endgueltiger Fehler: diese Mail -> fehler/Zum Nachsehen, die naechste laeuft weiter.
+    # Gateway-Fehler: diese Mail zaehlt einen Versuch und bleibt neu, die naechste laeuft weiter.
     reihe = iter([gateway.GatewayFehler("Gateway HTTP 400: Geheimer Betreff Eins"),
                   _einordnung()])
 
@@ -438,10 +567,9 @@ def test_transient_laesst_mail_neu(monkeypatch, caplog):
             raise x
         return x
     monkeypatch.setattr(post_einordnung, "einordnen", gemischt)
-    assert post_abholen.einordnen_offene(10) == 2
+    assert post_abholen.einordnen_offene(10) == 1
     r1, r2 = _mails()
-    assert (r1["status"], r1["fach"]) == ("fehler", post_struktur.UNKLAR)
-    assert "Geheim" not in (r1["fehler"] or "") and r1["fehler"]
+    assert (r1["status"], r1["versuche"], r1["fehler"]) == ("neu", 1, None)
     assert r2["status"] == "eingeordnet"
     assert "Geheim" not in caplog.text and "anna@example.org" not in caplog.text
 
@@ -505,9 +633,87 @@ def test_gatewayfehler_zaehlt_zur_tagesgrenze(monkeypatch):
     def einordnen(mail, konto):
         raise gateway.GatewayFehler("Gateway HTTP 400")
     monkeypatch.setattr(post_einordnung, "einordnen", einordnen)
-    assert post_abholen.einordnen_offene(5) == 1
-    assert _mails()[0]["status"] == "fehler"
+    assert post_abholen.einordnen_offene(5) == 0
+    r = _mails()[0]
+    assert (r["status"], r["versuche"], r["fehl_aufrufe"], r["modellaufrufe"]) == ("neu", 1, 1, 0)
     assert post_abholen.modellaufrufe_heute() == 1
+
+
+def _gateway_mails(n):
+    """n Mails, neueste zuerst nach imap_uid (gleiches Datum)."""
+    _konto()
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({
+        u: _mail(f"<{u}@x>", betreff=f"Geheimer Betreff {u}") for u in range(1, n + 1)}))
+
+
+def test_gatewayfehler_serie_pausiert_ohne_mails_zu_verlieren(monkeypatch, caplog):
+    """21.11.2026: Ein Modell-Eintrag ohne maxTokens liess das Gateway JEDEN Aufruf
+    ablehnen; als endgueltig gewertet landeten 13 Tage lang alle Mails auf `fehler`.
+    Drei VERSCHIEDENE Mails mit Gateway-Fehler in Folge (ohne Erfolg dazwischen) =
+    Dienstfehler: pausieren,
+    laut melden, nichts mehr auf `fehler` setzen. Danach eine Probe je Runde."""
+    _gateway_mails(5)
+    aufrufe = []
+
+    def einordnen(mail, konto):
+        aufrufe.append(mail["id"])
+        raise gateway.GatewayFehler("Gateway HTTP 400: Geheimer Betreff")
+    monkeypatch.setattr(post_einordnung, "einordnen", einordnen)
+
+    assert post_abholen.einordnen_offene(10) == 0
+    assert len(aufrufe) == post_abholen.GATEWAY_SERIE_MAX
+    assert sorted(r["versuche"] for r in _mails()) == [0, 0, 1, 1, 1]
+    assert any(r.levelname == "ERROR" and "pausiert" in r.getMessage() for r in caplog.records)
+
+    # Viele weitere Runden: je eine Probe, kein Versuch mehr, keine Mail wird fehler.
+    for _ in range(post_abholen.VERSUCHE_MAX + 2):
+        aufrufe.clear()
+        assert post_abholen.einordnen_offene(10) == 0
+        assert len(aufrufe) == 1
+    assert {r["status"] for r in _mails()} == {"neu"}
+    assert max(r["versuche"] for r in _mails()) == 1
+    # Jeder Aufruf zaehlt zur Tagesgrenze (er koennte das Modell erreicht haben).
+    assert post_abholen.modellaufrufe_heute() == \
+        post_abholen.GATEWAY_SERIE_MAX + post_abholen.VERSUCHE_MAX + 2
+    assert "Geheim" not in caplog.text
+
+
+def test_gatewayfehler_nach_pause_laeuft_es_mit_der_probe_weiter(monkeypatch):
+    _gateway_mails(5)
+    kaputt = {"an": True}
+
+    def einordnen(mail, konto):
+        if kaputt["an"]:
+            raise gateway.GatewayFehler("Gateway HTTP 400")
+        return _einordnung()
+    monkeypatch.setattr(post_einordnung, "einordnen", einordnen)
+    assert post_abholen.einordnen_offene(10) == 0          # Serie -> Pause
+    kaputt["an"] = False                                    # Eintrag repariert
+    assert post_abholen.einordnen_offene(10) == 5          # Probe gelingt, Rest folgt
+    assert {r["status"] for r in _mails()} == {"eingeordnet"}
+
+
+def test_gatewayfehler_nur_bei_einer_mail_wird_nach_versuchen_fehler(monkeypatch, caplog):
+    """Scheitert nur EINE Mail (andere gelingen dazwischen), ist es ihr Problem:
+    nach VERSUCHE_MAX Runden fehler/privat/Zum Nachsehen, ohne Pause."""
+    _gateway_mails(3)
+    schlecht = str(_mails()[-1]["id"])          # hoechste UID = zuerst dran
+
+    def einordnen(mail, konto):
+        if mail["id"] == schlecht:
+            raise gateway.GatewayFehler("Gateway HTTP 400")
+        return _einordnung()
+    monkeypatch.setattr(post_einordnung, "einordnen", einordnen)
+    assert post_abholen.einordnen_offene(10) == 2
+    for _ in range(post_abholen.VERSUCHE_MAX - 2):
+        assert post_abholen.einordnen_offene(10) == 0
+    assert post_abholen.einordnen_offene(10) == 1
+    r = _mails("id = %s", (schlecht,))[0]
+    assert (r["status"], r["bereich"], r["fach"], r["versuche"], r["aufmerksamkeit"]) == \
+        ("fehler", "privat", post_struktur.UNKLAR, post_abholen.VERSUCHE_MAX, True)
+    assert r["fehler"] == "Einordnung durch das Modell endgueltig fehlgeschlagen"
+    assert (r["fehl_aufrufe"], r["modellaufrufe"]) == (post_abholen.VERSUCHE_MAX, 0)
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
 
 
 # --- Runde: Vorrang und Tagesgrenze ------------------------------------------
@@ -1019,11 +1225,11 @@ def test_pruefer_fehler_dann_gatewayfehler_summiert_die_aufrufe(monkeypatch):
         raise next(reihe)
     monkeypatch.setattr(post_einordnung, "einordnen", einordnen)
     post_abholen.einordnen_offene(10)       # Pruefer aus: 2 Aufrufe, bleibt neu
-    post_abholen.einordnen_offene(10)       # Sortierer endgueltig: +1
+    post_abholen.einordnen_offene(10)       # Gateway-Fehler: +1, zweiter Versuch, bleibt neu
     r = _mails()[0]
-    assert r["status"] == "fehler" and (r["fehl_aufrufe"], r["modellaufrufe"]) == (2, 1)
+    assert (r["status"], r["versuche"]) == ("neu", 2)
+    assert (r["fehl_aufrufe"], r["modellaufrufe"]) == (3, 0)
     assert post_abholen.modellaufrufe_heute() == 3
-    assert r["aufmerksamkeit"] is True          # Zum Nachsehen bleibt im Posteingang
 
 
 def test_unklar_erzwingt_aufmerksamkeit_beim_speichern(monkeypatch):
@@ -1087,3 +1293,278 @@ def test_einordnen_neuestes_jahr_zuerst_ueber_alle_konten(monkeypatch):
     # 2025 zuerst (neueste Mail zuerst, bei gleichem Datum hoehere UID), dann 2024, 2023, ohne Datum.
     assert gesehen == [("gmx-test", "3"), ("gmx-test", "2"), ("web-test", "1"),
                        ("web-test", "2"), ("gmx-test", "1"), ("web-test", "3")]
+
+
+# --- Pruefung speichern, Nachpruefung, Tagesgrenze (Post-Assistent 3a) ------------
+
+def _pruef_mail(konto_id, uid, datum, status="eingeordnet", *, sensibel=False,
+                bereich="business", fach="Rechnungen", unterfach="Eingang",
+                geprueft=False, pruef_versuche=0, modellaufrufe=2):
+    """Eine Zeile fuer die gemeinsame Warteschlange. `neu` ohne Einordnung; sonst
+    eingeordnet vor zwei Tagen (zaehlt heute nicht mehr zur Tagesgrenze)."""
+    neu = status == "neu"
+    with server.pool.connection() as conn:
+        return str(conn.execute(
+            "insert into post_mails (konto_id, imap_uid, message_id, besitzer, von, betreff, "
+            "text, datum, status, bereich, fach, unterfach, sensibel, einordnung_quelle, "
+            "begruendung, modellaufrufe, einordnung_version, eingeordnet_am, geprueft_am, "
+            "pruef_versuche) values (%s, %s, %s, 'felix', 'Anna <anna@example.org>', "
+            "'Geheimer Betreff', 'Geheimer Text', %s::timestamptz, %s, %s, %s, %s, %s, %s, %s, "
+            "%s, 3, case when %s then null else now() - interval '2 days' end, "
+            "case when %s then now() - interval '1 day' end, %s) returning id",
+            (konto_id, uid, f"p{uid}@x", datum, status,
+             None if neu else bereich, None if neu else fach, None if neu else unterfach,
+             sensibel, None if neu else "pruefer", None if neu else "passt",
+             0 if neu else modellaufrufe, neu, geprueft, pruef_versuche)).fetchone()["id"])
+
+
+def _pruefung_fake(monkeypatch, ergebnis=None, gesehen=None):
+    """Attrappe fuer post_einordnung.nachpruefen: `ergebnis` ist eine Pruefung oder eine
+    Ausnahme, die geworfen wird."""
+    ergebnis = ergebnis or post_einordnung.Pruefung(True, "sofort")
+    gesehen = [] if gesehen is None else gesehen
+
+    def nachpruefen(mail, konto):
+        gesehen.append(mail["id"])
+        if isinstance(ergebnis, BaseException):
+            raise ergebnis
+        return ergebnis
+    monkeypatch.setattr(post_einordnung, "nachpruefen", nachpruefen)
+    return gesehen
+
+
+def _einordnen_fake(monkeypatch, ergebnis=None):
+    gesehen = []
+    ergebnis = ergebnis or _einordnung()
+    monkeypatch.setattr(post_einordnung, "einordnen",
+                        lambda mail, konto: gesehen.append(mail["id"]) or ergebnis)
+    return gesehen
+
+
+def test_speichern_schreibt_pruefung():
+    mid = _pruef_mail(_konto()["id"], 1, "2026-11-20T10:00:00Z", "neu")
+    post_abholen._ergebnis_speichern(mid, post_einordnung.Einordnung(
+        "business", "Kunden & Anfragen", False, "pruefer", "passt", aufrufe=2,
+        enthaelt_anweisung=True, dringlichkeit="heute"))
+    r = _mails("id = %s", (mid,))[0]
+    assert (r["status"], r["enthaelt_anweisung"], r["dringlichkeit"]) == ("eingeordnet", True, "heute")
+    assert r["geprueft_am"] is not None
+    # Die Pruefung lief im selben Aufruf wie die Einordnung: sie kostet nichts extra.
+    assert (r["pruef_aufrufe"], r["modellaufrufe"]) == (0, 2)
+    assert r["anweisung_entscheid"] is None
+
+
+def test_speichern_ungeprueft_laesst_null():
+    mid = _pruef_mail(_konto()["id"], 1, "2026-11-20T10:00:00Z", "neu")
+    post_abholen._ergebnis_speichern(mid, post_einordnung.Einordnung(
+        "business", "Kunden & Anfragen", False, "regel", "regel", aufrufe=0))
+    r = _mails("id = %s", (mid,))[0]
+    assert r["status"] == "eingeordnet"
+    assert (r["enthaelt_anweisung"], r["dringlichkeit"], r["geprueft_am"]) == (None, None, None)
+    assert r["pruef_aufrufe"] == 0
+
+
+def test_warteschlange_mischt_nach_datum(monkeypatch):
+    k = _konto()["id"]
+    a = _pruef_mail(k, 1, "2026-11-20T10:00:00Z", "neu")
+    b = _pruef_mail(k, 2, "2026-11-19T10:00:00Z")            # eingeordnet, ungeprueft
+    c = _pruef_mail(k, 3, "2026-10-01T10:00:00Z", "neu")
+    eingeordnet = _einordnen_fake(monkeypatch)
+    geprueft = _pruefung_fake(monkeypatch)
+    assert post_abholen.einordnen_offene(2) == 2
+    assert eingeordnet == [a] and geprueft == [b]
+    zeilen = {str(r["id"]): r for r in _mails()}
+    assert zeilen[a]["status"] == "eingeordnet"
+    assert zeilen[b]["geprueft_am"] is not None
+    assert zeilen[c]["status"] == "neu"
+
+
+def test_nachpruefung_aendert_nur_pruefung(monkeypatch):
+    k = _konto()["id"]
+    b = _pruef_mail(k, 1, "2026-11-19T10:00:00Z")
+    vorher = _mails("id = %s", (b,))[0]
+    mails, konten = [], []
+
+    def nachpruefen(mail, konto):
+        mails.append(mail)
+        konten.append(konto)
+        return post_einordnung.Pruefung(True, "sofort")
+    monkeypatch.setattr(post_einordnung, "nachpruefen", nachpruefen)
+    _einordnen_fake(monkeypatch)
+    assert post_abholen.einordnen_offene(5) == 1
+    nachher = _mails("id = %s", (b,))[0]
+    for spalte in ("bereich", "fach", "unterfach", "modellaufrufe", "eingeordnet_am", "status",
+                   "sensibel", "einordnung_quelle", "begruendung", "text", "versuche",
+                   "fehl_aufrufe", "einordnung_version", "anweisung_entscheid"):
+        assert nachher[spalte] == vorher[spalte], spalte
+    assert (nachher["enthaelt_anweisung"], nachher["dringlichkeit"]) == (True, "sofort")
+    assert nachher["geprueft_am"] is not None
+    assert (nachher["pruef_aufrufe"], nachher["pruef_versuche"]) == (1, 0)
+    # Die Mail geht so an den Pruefer wie eine neue (gleiche Felder, Konto-Kontext).
+    assert mails[0]["id"] == b and mails[0]["text"] == "Geheimer Text"
+    assert set(mails[0]) >= {"id", "besitzer", "von", "betreff", "datum", "text"}
+    assert konten[0]["kennung"] == "gmx-test"
+
+
+def test_warteschlange_gibt_anhaenge_und_empfaenger_mit(monkeypatch):
+    """F1 (R6): neue Einordnung und Nachpruefung bekommen Empfaenger und
+    Anhangnamen - was der Agent spaeter sieht, sieht vorher die Pruefung."""
+    k = _konto()["id"]
+    neu = _pruef_mail(k, 1, "2026-11-20T10:00:00Z", "neu")
+    alt = _pruef_mail(k, 2, "2026-11-19T10:00:00Z")
+    ohne = _pruef_mail(k, 3, "2026-11-18T10:00:00Z")
+    server._q("update post_mails set an = 'chef@x.de', anhaenge = '{a.pdf,b.pdf}' "
+              "where id = any(%s::uuid[]) returning 1", ([neu, alt],))
+    server._q("update post_mails set an = null, anhaenge = null where id = %s "
+              "returning 1", (ohne,))
+    mails = {}
+
+    def merken(mail, konto):
+        mails[mail["id"]] = mail
+        return (post_einordnung.Pruefung(False, "nichts") if mail["id"] != neu
+                else _einordnung())
+    monkeypatch.setattr(post_einordnung, "einordnen", merken)
+    monkeypatch.setattr(post_einordnung, "nachpruefen", merken)
+    post_abholen.einordnen_offene(5)
+    for mid in (neu, alt):
+        assert (mails[mid]["an"], mails[mid]["anhaenge"]) == ("chef@x.de", ["a.pdf", "b.pdf"])
+    assert (mails[ohne]["an"], mails[ohne]["anhaenge"]) == ("", [])
+
+
+def test_nachpruefung_ueberspringt(monkeypatch):
+    k = _konto()["id"]
+    _pruef_mail(k, 1, "2026-11-19T10:00:00Z", sensibel=True)
+    _pruef_mail(k, 2, "2026-11-19T10:00:00Z", bereich="privat", fach="Werbung", unterfach=None)
+    _pruef_mail(k, 3, "2026-11-19T10:00:00Z", "geloescht")
+    _pruef_mail(k, 4, "2026-11-19T10:00:00Z", "fehler")
+    _pruef_mail(k, 5, "2026-11-19T10:00:00Z", geprueft=True)
+    _pruef_mail(k, 6, "2026-11-19T10:00:00Z", pruef_versuche=post_abholen.PRUEF_VERSUCHE_MAX)
+    geprueft = _pruefung_fake(monkeypatch)
+    _einordnen_fake(monkeypatch)
+    assert post_abholen.einordnen_offene(10) == 0
+    assert geprueft == []
+    assert post_abholen.PRUEF_VERSUCHE_MAX == 3
+
+
+def test_tagesgrenze_zaehlt_nachpruefung(monkeypatch):
+    k = _konto()["id"]
+    b = _pruef_mail(k, 1, "2026-11-19T10:00:00Z")            # eingeordnet vor zwei Tagen
+    vorher = post_abholen.modellaufrufe_heute()
+    _pruefung_fake(monkeypatch)
+    _einordnen_fake(monkeypatch)
+    assert post_abholen.einordnen_offene(5) == 1
+    assert post_abholen.modellaufrufe_heute() == vorher + 1
+    assert _mails("id = %s", (b,))[0]["pruef_aufrufe"] == 1
+
+    # Neue Mail, heute eingeordnet und dabei geprueft: nur ihre modellaufrufe zaehlen.
+    a = _pruef_mail(k, 2, "2026-11-20T10:00:00Z", "neu")
+    _einordnen_fake(monkeypatch, post_einordnung.Einordnung(
+        "business", "Kunden & Anfragen", False, "pruefer", "passt", aufrufe=2,
+        enthaelt_anweisung=False, dringlichkeit="kann_warten"))
+    assert post_abholen.einordnen_offene(5) == 1
+    r = _mails("id = %s", (a,))[0]
+    assert r["geprueft_am"] is not None and r["pruef_aufrufe"] == 0
+    assert post_abholen.modellaufrufe_heute() == vorher + 1 + 2
+
+
+def test_nachpruefung_scheitert_hoechstens_dreimal(monkeypatch, caplog):
+    k = _konto()["id"]
+    b = _pruef_mail(k, 1, "2026-11-19T10:00:00Z")
+    geprueft = _pruefung_fake(monkeypatch, gateway.GatewayFehler("Gateway HTTP 400: Geheimer Betreff"))
+    _einordnen_fake(monkeypatch)
+    for runde in range(1, post_abholen.PRUEF_VERSUCHE_MAX + 1):
+        assert post_abholen.einordnen_offene(5) == 0
+        r = _mails("id = %s", (b,))[0]
+        assert (r["pruef_versuche"], r["geprueft_am"], r["status"]) == (runde, None, "eingeordnet")
+        assert r["fehl_aufrufe"] == runde and r["fehl_am"] is not None   # jeder Versuch einmal
+    assert len(geprueft) == post_abholen.PRUEF_VERSUCHE_MAX
+    # Vierte Runde: die Mail wird nicht mehr gewaehlt.
+    assert post_abholen.einordnen_offene(5) == 0
+    assert len(geprueft) == post_abholen.PRUEF_VERSUCHE_MAX
+    assert post_abholen.modellaufrufe_heute() == post_abholen.PRUEF_VERSUCHE_MAX
+    assert "Geheim" not in caplog.text and "anna@example.org" not in caplog.text
+
+
+def test_nachpruefung_gatewayfehler_zaehlt_zur_serie(monkeypatch, caplog):
+    """Dieselbe Pause wie bei neuen Mails: drei verschiedene Mails mit Gateway-Fehler in
+    Folge, egal ob Einordnung oder Nachpruefung, und die Runde endet."""
+    k = _konto()["id"]
+    _pruef_mail(k, 1, "2026-11-20T10:00:00Z", "neu")
+    _pruef_mail(k, 2, "2026-11-19T10:00:00Z")
+    _pruef_mail(k, 3, "2026-11-18T10:00:00Z")
+    _pruef_mail(k, 4, "2026-11-17T10:00:00Z", "neu")
+    aufrufe = []
+
+    def einordnen(mail, konto):
+        aufrufe.append(mail["id"])
+        raise gateway.GatewayFehler("Gateway HTTP 400")
+    monkeypatch.setattr(post_einordnung, "einordnen", einordnen)
+    _pruefung_fake(monkeypatch, gateway.GatewayFehler("Gateway HTTP 400"), gesehen=aufrufe)
+    assert post_abholen.einordnen_offene(10) == 0
+    assert len(aufrufe) == post_abholen.GATEWAY_SERIE_MAX
+    assert any(r.levelname == "ERROR" and "pausiert" in r.getMessage() for r in caplog.records)
+    # In der Pause ist der naechste Aufruf nur die Probe: kein Versuch fuer die Mail.
+    aufrufe.clear()
+    assert post_abholen.einordnen_offene(10) == 0
+    assert len(aufrufe) == 1
+    assert sorted(r["pruef_versuche"] for r in _mails("status = 'eingeordnet'")) == [1, 1]
+
+
+def test_nachpruefung_erfolg_beendet_die_serie(monkeypatch):
+    k = _konto()["id"]
+    _pruef_mail(k, 1, "2026-11-19T10:00:00Z")
+    post_abholen._gateway_serie.update({"x", "y"})
+    _pruefung_fake(monkeypatch)
+    _einordnen_fake(monkeypatch)
+    assert post_abholen.einordnen_offene(5) == 1
+    assert post_abholen._gateway_serie == set()
+
+
+def test_nachpruefung_transient_pausiert(monkeypatch):
+    k = _konto()["id"]
+    _pruef_mail(k, 1, "2026-11-19T10:00:00Z")
+    _pruef_mail(k, 2, "2026-11-18T10:00:00Z")
+    vorher = {str(r["id"]): r for r in _mails()}
+    geprueft = _pruefung_fake(monkeypatch, gateway.GatewayTransient("Gateway nicht erreichbar"))
+    _einordnen_fake(monkeypatch)
+    assert post_abholen.einordnen_offene(5) == 0
+    assert len(geprueft) == 1                          # die Runde endet bei der ersten
+    for r in _mails():
+        assert r == vorher[str(r["id"])]
+
+
+def test_nachpruefung_andere_ausnahme_zaehlt_versuch_und_geht_weiter(monkeypatch, caplog):
+    k = _konto()["id"]
+    kaputt = _pruef_mail(k, 1, "2026-11-19T10:00:00Z")
+    gut = _pruef_mail(k, 2, "2026-11-18T10:00:00Z")
+
+    def nachpruefen(mail, konto):
+        if mail["id"] == kaputt:
+            raise ValueError("Geheimer Betreff kaputt")
+        return post_einordnung.Pruefung(False, "nichts")
+    monkeypatch.setattr(post_einordnung, "nachpruefen", nachpruefen)
+    _einordnen_fake(monkeypatch)
+    assert post_abholen.einordnen_offene(5) == 1
+    zeilen = {str(r["id"]): r for r in _mails()}
+    assert (zeilen[kaputt]["pruef_versuche"], zeilen[kaputt]["geprueft_am"]) == (1, None)
+    assert (zeilen[gut]["enthaelt_anweisung"], zeilen[gut]["dringlichkeit"]) == (False, "nichts")
+    assert "ValueError" in caplog.text and "Geheim" not in caplog.text
+
+
+def test_pruefer_ausfall_behaelt_die_pruefung_des_sortierers(monkeypatch):
+    """Review Task 2: Zum Nachsehen nach drei Pruefer-Ausfaellen darf die bezahlte Pruefung
+    des Sortierers (vor allem ein True) nicht verlieren."""
+    _konto()
+    post_abholen.konto_abholen(_zeile("gmx-test"), Attrappe({1: _mail("<a@x>")}))
+
+    def einordnen(mail, konto):
+        raise post_einordnung.PrueferFehlgeschlagen(post_einordnung.Einordnung(
+            "business", "Rechnungen", False, "modell", "x", None, aufrufe=1,
+            enthaelt_anweisung=True, dringlichkeit="sofort"))
+    monkeypatch.setattr(post_einordnung, "einordnen", einordnen)
+    for _ in range(post_abholen.VERSUCHE_MAX):
+        post_abholen.einordnen_offene(10)
+    r = _mails()[0]
+    assert (r["status"], r["fach"]) == ("eingeordnet", post_struktur.UNKLAR)
+    assert (r["enthaelt_anweisung"], r["dringlichkeit"]) == (True, "sofort")
+    assert r["geprueft_am"] is not None and r["pruef_aufrufe"] == 0
