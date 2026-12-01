@@ -587,3 +587,38 @@ begin
   end if;
   execute format('grant %s on %I.post_vektoren to %I', rechte, s, rolle);
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- Hinweise auf dringende Business-Mails (01.12.2026, sales-mcp/post_hinweise.py).
+-- Eine Zeile je gemeldeter Mail; `nachricht` buendelt die Mails einer Nachricht
+-- (Tagesgrenze zaehlt Nachrichten). Geloeschte Mails nehmen ihre Zeile mit.
+-- ---------------------------------------------------------------------------
+create table if not exists :"schema".post_hinweise (
+  mail_id uuid primary key references :"schema".post_mails(id) on delete cascade,
+  gemeldet_am timestamptz not null default now(),
+  nachricht uuid not null
+);
+create index if not exists post_hinweise_gemeldet_am
+  on :"schema".post_hinweise (gemeldet_am);
+
+do $$
+declare
+  s text := current_setting('post.schema');
+  rolle text;
+  rechte text := 'select, insert';
+begin
+  if s = 'sales' then
+    rolle := 'sales_app';
+  elsif s = 'sales_test' then
+    rolle := 'sales_app';
+    rechte := 'select, insert, delete, truncate';
+  elsif exists (
+      select 1 from pg_roles where rolname = 'sales_app_' || substr(s, 7)) then
+    rolle := 'sales_app_' || substr(s, 7);
+  end if;
+  if rolle is null then
+    raise notice 'WARNUNG: keine Rechte vergeben fuer Schema %: Rolle % existiert nicht', s, 'sales_app_' || substr(s, 7);
+    return;
+  end if;
+  execute format('grant %s on %I.post_hinweise to %I', rechte, s, rolle);
+end $$;

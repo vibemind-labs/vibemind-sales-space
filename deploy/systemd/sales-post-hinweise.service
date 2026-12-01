@@ -1,0 +1,10 @@
+[Unit]
+Description=sales-claw: dringende Business-Mails per Telegram melden
+
+[Service]
+Type=oneshot
+User=debian
+# TELEGRAM_CHAT_ID aus derselben Datei wie beim Token-Waechter.
+EnvironmentFile=-/home/debian/sales-claw/tailscale-admin.env
+ExecStart=/usr/bin/bash /home/debian/sales-claw/deploy/post-hinweise.sh
+TimeoutStartSec=90

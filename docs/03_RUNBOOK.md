@@ -4861,3 +4861,20 @@ nur die (noch leere) Vektor-Tabelle. Deshalb muss diesmal kein Dienst vor der Mi
       nichts geloescht.
     - Altes Image: `docker tag sales-claw-sales-mcp:vorher-stufe2 sales-claw-sales-mcp:local` und die drei Dienste neu
       erstellen. Der alte Code laeuft auf dem migrierten Schema weiter; Tabelle, Spalten und Ausloeser bleiben.
+
+## Hinweise auf dringende Business-Mails einschalten
+
+Zweig `cc/post-business-hinweise` (setzt auf Stufe 2 und damit auf 3a auf: `bereich` und `dringlichkeit`).
+Alle 15 Minuten fragt `deploy/post-hinweise.sh` im Container `sales-post` nach Business-Mails mit
+Dringlichkeit `sofort` und schickt Absender und Betreff per Telegram an `TELEGRAM_CHAT_ID`. Privat nie, Inhalt nie,
+hoechstens drei Nachrichten am Tag, keine zwischen 20 und 7 Uhr. Es wird keine Mail versendet oder weitergeleitet.
+
+Jeder Schritt nur mit dem OK des Betreibers:
+
+1. Voraussetzung: 3a, Stufe 1 und Stufe 2 sind ausgerollt (Abbild `sales-post` kennt `post_hinweise`).
+2. Migration `db/post-sammelstelle.sql` zweimal auf `sales` (legt `post_hinweise` an, sonst nur „skipping“).
+3. Probe des Wegs: `TELEGRAM_CHAT_ID=... bash deploy/post-hinweise.sh --probe` bzw. ueber die Unit mit
+   `--probe`; erwartet `HTTP 200` und eine Probenachricht.
+4. Einschalten: `sudo cp deploy/systemd/sales-post-hinweise.{service,timer} /etc/systemd/system/`,
+   `sudo systemctl daemon-reload`, `sudo systemctl enable --now sales-post-hinweise.timer`.
+5. Rueckweg: `sudo systemctl disable --now sales-post-hinweise.timer`. Die Tabelle bleibt stehen.
