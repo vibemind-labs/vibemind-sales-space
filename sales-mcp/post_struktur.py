@@ -191,6 +191,9 @@ class Betrachter:
     leitung: bool
     abteilungen: tuple[str, ...]
     ist_agent: bool = False
+    # Nur der Besitzer-Chat (3c, eigener Gateway-Container): der Agent sieht
+    # auch die privaten Mails des Container-Besitzers. Sonst immer False.
+    privat: bool = False
 
 
 # Der Bot handelt fuer den Betreiber DIESES Containers (Ein Container = ein
@@ -198,6 +201,12 @@ class Betrachter:
 # leitung/abteilungen sind fuer Mails ohne Wirkung.
 BETREIBER_AGENT = Betrachter(name="agent", leitung=True, abteilungen=(),
                              ist_agent=True)
+
+# 3c: der Agent im Besitzer-Chat (eigener Gateway-Container, eigener MCP-Zugang
+# `post_besitzer_mcp`). Sieht Business UND Privat des Container-Besitzers; die
+# 3a-Sperre und das Leeren sensibler Inhalte gelten weiter (ist_agent).
+BESITZER_CHAT = Betrachter(name="besitzer-chat", leitung=True, abteilungen=(),
+                           ist_agent=True, privat=True)
 
 
 def container_besitzer() -> str:
@@ -236,12 +245,16 @@ def sichtbar_sql(b: Betrachter, alias: str = "m") -> tuple[str, list]:
     Ein Container = ein Nutzer (DSGVO): Mails sieht nur ihr Besitzer, egal in
     welchem Bereich - Leitung und Abteilungen nicht. Der Bot sieht nur die
     nicht sensiblen Business-Mails des Container-Besitzers; ist keiner
-    gesetzt, nichts.
+    gesetzt, nichts. Nur der Besitzer-Chat (`privat`) sieht alle Mails des
+    Container-Besitzers; sensible und nicht lesbare bleiben dabei Kopf
+    (`_spalten(agent=True)`).
     """
     if b.ist_agent:
         besitzer = container_besitzer()
         if not besitzer:
             return ("false", [])
+        if b.privat:
+            return (f"({alias}.besitzer = %s)", [besitzer])
         return (f"({alias}.bereich = 'business' and {alias}.sensibel is false "
                 f"and {alias}.besitzer = %s)", [besitzer])
     return (f"({alias}.besitzer = %s)", [b.name])

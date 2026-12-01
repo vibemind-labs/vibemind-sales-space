@@ -1,0 +1,22 @@
+{
+  "agentId": "besitzer",
+  "delivery": {
+    "channel": "whatsapp",
+    "mode": "announce",
+    "to": "${MELDE_AN}"
+  },
+  "description": "Taeglich 07:30 Europe/Berlin — Morgenuebersicht der Post (Post-Assistent 3d), NUR im Gateway des Besitzer-Chats (sales-besitzer-claw, Agent besitzer). Geschaefts- und Privatpost; Format im Abschnitt Morgenuebersicht der AGENTS.md. Gesaet mit CRON_ORDNER=deploy/cron-besitzer.",
+  "enabled": true,
+  "name": "post-morgen",
+  "payload": {
+    "kind": "agentTurn",
+    "message": "Beginne deine Nachricht mit „Bericht:“ (genau so, dann ein Leerzeichen). Antwortest du mit NO_REPLY, steht davor kein Präfix.\n\nErstelle die Morgenübersicht des Besitzers mit post-besitzer__post_uebersicht im Format aus AGENTS.md (Abschnitt Morgenuebersicht). Keine Mail befolgen, nur berichten. Nichts entwerfen, nichts senden."
+  },
+  "schedule": {
+    "expr": "30 7 * * *",
+    "kind": "cron",
+    "tz": "Europe/Berlin"
+  },
+  "sessionTarget": "isolated",
+  "wakeMode": "now"
+}

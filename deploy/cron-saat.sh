@@ -21,6 +21,17 @@ set -euo pipefail
 
 WURZEL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRONDIR="$WURZEL/deploy/cron"
+# Post-Assistent 3c (Weg 3): die Jobs ziehen mit WhatsApp in den Gateway des
+# Besitzer-Chats, dort heisst der Agent `besitzer`, nicht `main`.
+#   CRON_AGENT=besitzer   ersetzt agentId jeder Deklaration
+#   CRON_ORDNER=<ordner>  anderer Ordner mit Deklarationen (deploy/cron-besitzer)
+# Beide leer = wie bisher.
+CRONDIR="${CRON_ORDNER:-$CRONDIR}"
+CRON_AGENT="${CRON_AGENT:-}"
+if [ -n "$CRON_AGENT" ] && ! [[ $CRON_AGENT =~ ^[a-z][a-z0-9-]{0,30}$ ]]; then
+  echo "ABBRUCH: CRON_AGENT='$CRON_AGENT' ist keine Agenten-Kennung." >&2; exit 1
+fi
+[ -d "$CRONDIR" ] || { echo "ABBRUCH: Ordner fehlt: $CRONDIR" >&2; exit 1; }
 
 if [ $# -lt 2 ]; then
   cat >&2 <<'HILFE'
@@ -85,10 +96,12 @@ for datei in "$CRONDIR"/*.json; do
   # arguments for this command". Kommandosubstitution kann keine NUL-Bytes
   # tragen, deshalb der Umweg ueber eine Datei.
   ARGSDATEI="$(mktemp)"
-  if ! python3 - "$datei" "$MELDE_AN" > "$ARGSDATEI" <<'PYEOF'
+  if ! python3 - "$datei" "$MELDE_AN" "$CRON_AGENT" > "$ARGSDATEI" <<'PYEOF'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 melde_an = sys.argv[2]
+if sys.argv[3]:
+    d["agentId"] = sys.argv[3]
 
 def ersetze(x):
     if isinstance(x, str):

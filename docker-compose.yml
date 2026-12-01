@@ -973,6 +973,87 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # Post-Assistent 3c (Weg 3, Spec 2026-11-24-openclaw-besitzer-pruefung):
+  # der Besitzer-Chat bekommt einen EIGENEN Gateway-Container mit eigenem Env,
+  # eigenem Dateisystem (Volumes) und eigenem Token. Grund: Agenten im alten
+  # Gateway (HTTP-Zugang fuer Rowboat/Brain) haben exec/read und kaemen sonst an
+  # Sitzungsdateien, Env und privaten Zugang. Den Schluessel des privaten Zugangs
+  # (POST_BESITZER_MCP_SCHLUESSEL) haben NUR die beiden Dienste hier, nie
+  # sales-claw. Beide stehen im Profil `besitzer` und starten nur ausdruecklich
+  # (Runbook "Post-Assistent 3c/3d ausrollen", danach COMPOSE_PROFILES=besitzer).
+  #
+  # Privater Post-Zugang: dieselben drei Werkzeuge wie 3b, aber Business UND
+  # Privat. NUR im Netz `besitzer` - sales-claw und alle anderen Dienste
+  # erreichen ihn nicht einmal per Namen. Kein Port nach aussen.
+  sales-post-mcp:
+    build: ./sales-mcp
+    image: sales-claw-sales-mcp:local
+    container_name: ${LADEN_PRAEFIX:-sales}-post-mcp
+    command: python post_besitzer_mcp.py
+    profiles: ["besitzer"]
+    restart: unless-stopped
+    # Bewusst NICHT der Anker: nur Datenbank, Besitzer, Suche und Schluessel.
+    environment:
+      SALES_DB_URL: ${SALES_DB_URL}
+      SALES_DB_SCHEMA: ${SALES_DB_SCHEMA:-sales}
+      TZ: ${TZ:-Europe/Berlin}
+      POST_BESITZER: ${POST_BESITZER:-}
+      POST_EMBEDDING_URL: ${POST_EMBEDDING_URL:-}
+      POST_EMBEDDING_TIMEOUT_S: ${POST_EMBEDDING_TIMEOUT_S:-}
+      # Leer = jede Anfrage bekommt 503, der Dienst gibt nichts heraus.
+      POST_BESITZER_MCP_SCHLUESSEL: ${POST_BESITZER_MCP_SCHLUESSEL:-}
+      POST_BESITZER_MCP_PORT: "8766"
+    networks:
+      - besitzer
+    healthcheck:
+      # Ohne Schluessel muss 401 kommen (laeuft und sperrt); alles andere ist krank.
+      test: ["CMD", "python", "-c", "import urllib.request as u,urllib.error as e,sys\ntry: u.urlopen('http://127.0.0.1:8766/mcp', timeout=5); sys.exit(1)\nexcept e.HTTPError as x: sys.exit(0 if x.code == 401 else 1)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Gateway des Besitzer-Chats: gleiches Abbild wie sales-claw, eigene Volumes,
+  # eigenes Token (im eigenen Volume, deploy/post-besitzer-anbinden.sh). Bind
+  # loopback und KEIN Port: niemand ausser dem Container selbst spricht ihn an,
+  # auch nicht Rowboat oder Brain. Er haelt WhatsApp (Direktnachrichten des
+  # Besitzers) und die Cron-Jobs, die dorthin melden.
+  sales-besitzer-claw:
+    image: ghcr.io/openclaw/openclaw:2026.7.1-slim
+    container_name: ${LADEN_PRAEFIX:-sales}-besitzer-claw
+    profiles: ["besitzer"]
+    restart: unless-stopped
+    # Namentliche Liste wie bei sales-claw (kein env_file, Begruendung dort).
+    environment:
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - TZ=${TZ:-Europe/Berlin}
+      - OPENCLAW_STATE_DIR=/home/node/.openclaw
+      - POST_BESITZER_MCP_SCHLUESSEL=${POST_BESITZER_MCP_SCHLUESSEL:-}
+    volumes:
+      - sales-besitzer-claw-state:/home/node/.openclaw
+      - sales-besitzer-claw-keys:/home/node/.config/openclaw
+    # default: sales-mcp und Internet (Modelle, WhatsApp); pm-claw: wie
+    # sales-claw (Tuerklingel pm-mcp); besitzer: der private Zugang.
+    networks:
+      - default
+      - pm-claw
+      - besitzer
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "openclaw", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
   # Die Freigabe-Oberflaeche (Stufe 10) — der siebte Container, und der
   # einzige mit einem Host-Port neben dem Gateway. Gleicher Build-Kontext und
   # gleiches Image wie sales-mcp, nur ein anderes Kommando (sales-mcp/ui.py).
@@ -1355,6 +1436,10 @@ networks:
   pm-claw:
     external: true
     name: pm-claw_default
+  # Post-Assistent 3c: nur sales-post-mcp und sales-besitzer-claw. Eigenes
+  # Brueckennetz, Docker trennt es von sales-claw_default.
+  besitzer:
+    name: ${LADEN_PRAEFIX:-sales}-besitzer
 
 volumes:
   # Explizite name:-Angabe, sonst prefixt Compose mit dem Projektnamen
@@ -1371,6 +1456,12 @@ volumes:
     name: ${LADEN_PRAEFIX:-sales}-claw-state
   sales-claw-keys:
     name: ${LADEN_PRAEFIX:-sales}-claw-keys
+  # Post-Assistent 3c: Dateisystem des Besitzer-Gateways, getrennt von
+  # sales-claw (Sitzungen, Token, WhatsApp-Anmeldung).
+  sales-besitzer-claw-state:
+    name: ${LADEN_PRAEFIX:-sales}-besitzer-claw-state
+  sales-besitzer-claw-keys:
+    name: ${LADEN_PRAEFIX:-sales}-besitzer-claw-keys
   # Sprachnachrichten und das Whisper-Modell (01.09.2026). Getrennt, weil
   # das eine Kundeninhalt ist (gehoert in die Sicherung) und das andere
   # ein 300-MB-Download, der jederzeit neu geholt werden kann.
