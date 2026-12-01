@@ -597,7 +597,8 @@ def test_beide_werkzeuge_sind_registriert():
     # profil_anhang_speichern, auftrag_geben, auftraege_melden, 98 -> 106
     # (hier nachgezogen am 10.11.2026; Einzelnachweis in test_werkzeuge.py).
     # 13.11.2026: termin_bilder_suchen (Bildauswertung live), 107 -> 108.
-    assert len(namen) == len(set(namen)) == 108
+    # 01.12.2026: post_suchen, post_mail_lesen, post_uebersicht (Post-Assistent 3b), 108 -> 111.
+    assert len(namen) == len(set(namen)) == 111
 
 # ---------------------------------------------------------------------------
 # Nachbesserungen aus dem Stufe-5-Review (Befunde T1, B2, D2)

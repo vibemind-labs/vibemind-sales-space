@@ -730,7 +730,8 @@ def test_fuenfundachtzig_werkzeuge_registriert():
     # 10.11.2026: auftraege_melden (Meldungen an den Betreiber), 105 -> 106.
     # 11.11.2026: termin_akte_lesen (Meeting-Mittelpunkt, tests/test_termin_akte_mcp.py), 106 -> 107.
     # 13.11.2026: termin_bilder_suchen (Bildauswertung live, tests/test_termin_akte_mcp.py), 107 -> 108.
-    assert len(namen) == 108
+    # 01.12.2026: post_suchen, post_mail_lesen, post_uebersicht (tests/test_post_werkzeuge.py), 108 -> 111.
+    assert len(namen) == 111
     assert {"termin_akte_lesen", "termin_bilder_suchen"} <= namen
     assert {"auftrag_geben", "auftraege_melden"} <= namen
     assert {"termin_rueckfragen", "termin_ergebnis_speichern"} <= namen

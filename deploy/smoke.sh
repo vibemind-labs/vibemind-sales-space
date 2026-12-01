@@ -136,7 +136,13 @@ s="$(docker exec sales-dispatch python -c "import os,json,urllib.request as u;q=
 [ "$s" = "ready" ] && gut "openwa session" || fehl "openwa session" "$s"
 
 # 6) OpenClaw-Kanal: keine Abmeldung in den letzten 10 Minuten.
-if docker logs --since 10m sales-claw 2>&1 | grep -i "session logged out" >/dev/null; then
+# Post-Assistent 3c (Weg 3): laeuft der Gateway des Besitzer-Chats, haengen
+# WhatsApp und die Cron-Jobs dort (Runbook "Post-Assistent 3c/3d ausrollen").
+WA_GW=sales-claw
+if [ "$(docker inspect -f '{{.State.Status}}' sales-besitzer-claw 2>/dev/null || true)" = running ]; then
+  WA_GW=sales-besitzer-claw
+fi
+if docker logs --since 10m "$WA_GW" 2>&1 | grep -i "session logged out" >/dev/null; then
   fehl "whatsapp kanal" "Abmeldung in den letzten 10 Min."
 else
   gut "whatsapp kanal"
@@ -155,7 +161,7 @@ fi
 # den Code zurueckdreht. Ergebnis war „NOTFALL: Mensch noetig" fuer eine
 # Aenderung, die genau so gewollt war.
 for job in morgen-digest abend-nachbereitung; do
-  if docker exec sales-claw sh -c "openclaw cron list 2>/dev/null" | grep "$job" >/dev/null; then
+  if docker exec "$WA_GW" sh -c "openclaw cron list 2>/dev/null" | grep "$job" >/dev/null; then
     gut "cron $job"
   else
     fehl "cron $job" "nicht in der aktiven Liste"

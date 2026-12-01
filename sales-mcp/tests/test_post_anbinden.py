@@ -22,7 +22,8 @@ def _code(pfad: str) -> str:
     return "\n".join(z for z in skript.splitlines() if not z.lstrip().startswith("#"))
 
 
-@pytest.mark.parametrize("skript", ["post-anbinden.sh", "post-sitzungen-aufraeumen.sh"])
+@pytest.mark.parametrize("skript", ["post-anbinden.sh", "post-sitzungen-aufraeumen.sh",
+                                    "post-besitzer-anbinden.sh", "cron-saat.sh"])
 def test_skript_hat_gueltige_bash_syntax(skript):
     # Skript ueber stdin: auf Windows ist `bash` mitunter WSL und kennt keine C:-Pfade.
     try:

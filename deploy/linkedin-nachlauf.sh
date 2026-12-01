@@ -37,6 +37,14 @@ if ! [[ "$NUMMER" =~ ^\+[0-9]{8,15}$ ]]; then
   exit 2
 fi
 
+# Post-Assistent 3c (Weg 3): WhatsApp haengt am Gateway des Besitzer-Chats,
+# sobald der laeuft (Runbook "Post-Assistent 3c/3d ausrollen"); sonst wie
+# bisher am Gateway sales-claw.
+GATEWAY=sales-claw
+if [ "$(dk inspect -f '{{.State.Status}}' sales-besitzer-claw 2>/dev/null || true)" = running ]; then
+  GATEWAY=sales-besitzer-claw
+fi
+
 offen="$(dk exec sales-mcp python linkedin_nachlauf.py liste)"
 while IFS= read -r draft_id; do
   [ -n "$draft_id" ] || continue
@@ -45,7 +53,7 @@ while IFS= read -r draft_id; do
     printf 'TROCKEN %s an %s:\n%s\n\n' "$draft_id" "$NUMMER" "$text"
     continue
   fi
-  befehl=(exec sales-claw openclaw message send --channel whatsapp
+  befehl=(exec "$GATEWAY" openclaw message send --channel whatsapp
           --target "$NUMMER" -m "$text")
   if dk "${befehl[@]}" >/dev/null 2>&1; then
     # Scheitert das Buchen, ist die Meldung trotzdem raus: laut warnen und
