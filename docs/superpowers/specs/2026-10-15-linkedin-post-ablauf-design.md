@@ -114,7 +114,7 @@ weiter nur im Chat.
   4. Erst nach erfolgreichem Senden `linkedin_nachlauf_gemeldet` buchen. Scheitert das Senden,
      bleibt der Treffer offen und wird beim nächsten Lauf erneut versucht, höchstens 24 h lang.
 - Die Betreiber-Nummer kommt aus `SALES_BETREIBER_WHATSAPP` in der `.env` der VM (heute
-  +491749708452, dieselbe wie bei `cron-saat.sh`). Fehlt sie, bricht das Skript laut ab, ohne
+  +4915100000002, dieselbe wie bei `cron-saat.sh`). Fehlt sie, bricht das Skript laut ab, ohne
   etwas zu buchen.
 - Der Dienst `sales-linkedin` bleibt ohne WhatsApp-Zugang, die Vertrauensgrenze ändert sich
   nicht.

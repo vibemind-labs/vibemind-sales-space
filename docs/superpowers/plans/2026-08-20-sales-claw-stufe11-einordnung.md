@@ -72,7 +72,7 @@ Antwort 200: {"contactId": "183096603361451@lid", "phone": "4917604069015"}
 
 **Gemessene Deckung am 20.08.: 10 von 16 CRM-Absendern** (Rest: 429, nicht
 geprueft). Darunter Sophie (139 Nachrichten), Christine, Moritz Baumann und
-`178645557625028` → `+491603449761`, die **Zweitnummer des Betreibers**.
+`178645557625028` → `+4915100000001`, die **Zweitnummer des Betreibers**.
 `120363421499541820` ist eine Gruppen-Kennung (18-stellig) und wird
 voraussichtlich nie eine Rufnummer liefern — solche Faelle gehoeren als
 `typ='gruppe'` vermerkt, nicht als Fehlschlag wiederholt.

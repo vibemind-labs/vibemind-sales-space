@@ -86,7 +86,7 @@ Umzug auf die Proxmox-VM (<vm-lan-adresse>) ist dadurch ein Kopieren des Zustand
 | Zustandsverzeichnis | `C:\Users\User\.openclaw` | Dateisystem |
 | Gateway-Port lokal | 18793, `bind: loopback`, Token-Auth | `openclaw.json` |
 | WhatsApp | gekoppelt, `credentials/whatsapp` vorhanden | Dateisystem |
-| WhatsApp-Policy | `dmPolicy: allowlist`, `selfChatMode: true`, `allowFrom: [+491603449761]`, `groupPolicy: disabled` | `openclaw.json` |
+| WhatsApp-Policy | `dmPolicy: allowlist`, `selfChatMode: true`, `allowFrom: [+4915100000001]`, `groupPolicy: disabled` | `openclaw.json` |
 | Aktive Plugins | whatsapp, supermemory, discord, telegram, voice-call, llm-task, openai, anthropic, browser | `openclaw.json` |
 | Speicher-Slot | `openclaw-supermemory`; zusätzlich `memory/main.sqlite` | `openclaw.json` |
 | Primärmodell | `openai/gpt-5.5` | `openclaw.json` |

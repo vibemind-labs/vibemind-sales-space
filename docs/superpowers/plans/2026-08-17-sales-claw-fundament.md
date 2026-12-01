@@ -378,7 +378,7 @@ Bewusst minimal. Keine Secrets, kein Gateway-Token — der entsteht in Schritt 6
       "enabled": true,
       "dmPolicy": "allowlist",
       "selfChatMode": true,
-      "allowFrom": ["+491603449761"],
+      "allowFrom": ["+4915100000001"],
       "groupPolicy": "disabled",
       "mediaMaxMb": 50
     }

@@ -29,7 +29,7 @@ def schema_wache():
 
 
 GEHEIMNIS = "test-geheimnis-0123456789"
-EIGENE = "491749708452@c.us"
+EIGENE = "4915100000002@c.us"
 PDF = b"%PDF-1.4 test-inhalt"
 
 

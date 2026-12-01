@@ -1409,16 +1409,16 @@ Job-Details (Stand F2):
 | Schedule | `0 8 * * 1-5` @ `Europe/Berlin` (Mo–Fr 08:00 = 06:00 UTC im Sommer) |
 | Session | `isolated` (frischer Kontext je Lauf, kein Vermischen mit dem laufenden Chat — das eigene `cron.md`-Beispiel für „Morning brief" nutzt dasselbe Muster) |
 | Agent | `main` |
-| Zustellung | `announce -> whatsapp:+491603449761` |
+| Zustellung | `announce -> whatsapp:+4915100000001` |
 
 ### Wichtiger Messbefund: Zustellung braucht die `allowFrom`-Nummer, nicht `self.e164`
 
-Ein erster Versuch, an `+491749708452` zuzustellen (das ist `self.e164` aus
+Ein erster Versuch, an `+4915100000002` zuzustellen (das ist `self.e164` aus
 `openclaw channels status --json` — die verknüpfte Nummer, über die der
 Selbst-Chat läuft), schlug **hart fehl**, nicht nur als Warnung:
 
 ```
-Target "+491749708452" is not listed in the configured WhatsApp allowFrom policy.
+Target "+4915100000002" is not listed in the configured WhatsApp allowFrom policy.
 ```
 
 Befund: Der Selbst-Chat-Sonderfall (`maybeSamePhoneDmAllowFrom`, siehe
@@ -1426,16 +1426,16 @@ Befund: Der Selbst-Chat-Sonderfall (`maybeSamePhoneDmAllowFrom`, siehe
 verknüpften Nummer. Für **ausgehende** Cron-/Announce-Zustellung prüft
 OpenClaw das Ziel strikt gegen die konfigurierte
 `channels.whatsapp.default.allowFrom`-Liste. Zustellbares Ziel ist also die
-dort gelistete Nummer (`+491603449761`) — dieselbe Nummer, die laut
+dort gelistete Nummer (`+4915100000001`) — dieselbe Nummer, die laut
 Stufe-1-Runbook auch normale Direktnachrichten an den Bot schicken darf. Der
 Job wurde entsprechend auf dieses Ziel korrigiert (`openclaw cron edit ...
---to "+491603449761"`).
+--to "+4915100000001"`).
 
 **Nachtrag (später am selben Abend — aktueller Zustand):** Der Betreiber
 wollte keine Benachrichtigungen an die Zweitnummer. Die Kern-Aussage des
 Messbefunds wurde deshalb als Lösung benutzt statt umgangen:
-`channels.whatsapp.default.allowFrom` ist um `+491749708452` erweitert und
-der Job per `openclaw cron edit ... --to "+491749708452"` auf den
+`channels.whatsapp.default.allowFrom` ist um `+4915100000002` erweitert und
+der Job per `openclaw cron edit ... --to "+4915100000002"` auf den
 Selbst-Chat zurückgestellt; seither stellt er dorthin zu
 (`lastDeliveryStatus: "delivered"`, am laufenden Job abgelesen). Der
 Messbefund selbst bleibt gültig — zustellbar ist, was in `allowFrom` steht;
@@ -1553,8 +1553,8 @@ docker compose exec sales-claw openclaw cron show 221a69d7-4b52-471c-92e4-f86a42
 # -> delivery.to ist das gesuchte Ziel
 ```
 
-Gemessen am 2026-08-19 stand dort `+491749708452` bei `lastDeliveryStatus:
-delivered` — also **nicht** die `+491603449761`, die der Digest-Abschnitt oben
+Gemessen am 2026-08-19 stand dort `+4915100000002` bei `lastDeliveryStatus:
+delivered` — also **nicht** die `+4915100000001`, die der Digest-Abschnitt oben
 als Korrekturziel nennt. Welche der beiden Nummern gilt, entscheidet die
 aktuelle `allowFrom`-Konfiguration, nicht dieser Text; deshalb der Umweg über
 `cron show`.
@@ -1931,7 +1931,7 @@ hat **zwei Spuren für zwei WhatsApp-Konten**:
 
 > ⚠️ **Stand 19.08.2026: die beiden Konten sind dasselbe Konto.** Gemessen
 > (`GET /api/sessions/{id}` und `openclaw channels status`): die OpenWA-Session
-> `sales` und OpenClaw hängen **beide** an `491749708452` („FlissiMacFly") —
+> `sales` und OpenClaw hängen **beide** an `4915100000002` („FlissiMacFly") —
 > als zwei verknüpfte Geräte desselben WhatsApp-Kontos. Die dedizierte
 > Versandnummer, die dieser Abschnitt ursprünglich unterstellte, existiert
 > noch nicht.
@@ -3043,7 +3043,7 @@ und bucht erst nach erfolgreichem Senden `gemeldet`; ohne Sprachmodell, nur
 Basis-Laden, Timer alle 2 Minuten.
 
 ```bash
-grep -q '^SALES_BETREIBER_WHATSAPP=' ~/sales-claw/.env || echo 'SALES_BETREIBER_WHATSAPP=+491749708452' >> ~/sales-claw/.env
+grep -q '^SALES_BETREIBER_WHATSAPP=' ~/sales-claw/.env || echo 'SALES_BETREIBER_WHATSAPP=+4915100000002' >> ~/sales-claw/.env
 bash ~/sales-claw/deploy/linkedin-nachlauf.sh --trocken
 ```
 

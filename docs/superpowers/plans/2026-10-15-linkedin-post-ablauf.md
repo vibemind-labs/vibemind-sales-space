@@ -582,19 +582,19 @@ fi
 
 # 2. Senden scheitert: nicht gebucht
 touch "$T/senden_scheitert"
-DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" >/dev/null 2>&1 || true
+DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" >/dev/null 2>&1 || true
 [ ! -f "$T/gebucht" ] || fehler "trotz Sendefehler gebucht"
 rm "$T/senden_scheitert"; : > "$T/log"
 
 # 3. Erfolg: Text woertlich als EIN Argument, danach gebucht
-DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" >/dev/null
-grep -q '^<+491749708452>$' "$T/log" || fehler "Nummer nicht als eigenes Argument"
+DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" >/dev/null
+grep -q '^<+4915100000002>$' "$T/log" || fehler "Nummer nicht als eigenes Argument"
 grep -qF '<- @A & "B" $HOME `id`>' "$T/log" || fehler "Text nicht woertlich uebergeben"
 [ "$(cat "$T/gebucht")" = "gebucht" ] || fehler "nach Erfolg nicht gebucht"
 
 # 4. --trocken: zeigt, sendet nicht, bucht nicht
 rm -f "$T/gebucht"; : > "$T/log"
-aus="$(DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" --trocken)"
+aus="$(DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" --trocken)"
 echo "$aus" | grep -q "LinkedIn-Post ist online" || fehler "--trocken zeigt keinen Text"
 ! grep -q "message send" "$T/log" || fehler "--trocken hat gesendet"
 [ ! -f "$T/gebucht" ] || fehler "--trocken hat gebucht"
@@ -696,7 +696,7 @@ SALES_BETREIBER_WHATSAPP=
 
 `docs/03_RUNBOOK.md`: Abschnitt „LinkedIn-Nachlauf (15.10.2026)“ mit Zweck (2 Sätze) und Installation:
 ```
-grep -q '^SALES_BETREIBER_WHATSAPP=' ~/sales-claw/.env || echo 'SALES_BETREIBER_WHATSAPP=+491749708452' >> ~/sales-claw/.env
+grep -q '^SALES_BETREIBER_WHATSAPP=' ~/sales-claw/.env || echo 'SALES_BETREIBER_WHATSAPP=+4915100000002' >> ~/sales-claw/.env
 bash ~/sales-claw/deploy/linkedin-nachlauf.sh --trocken
 sudo cp ~/sales-claw/deploy/systemd/sales-linkedin-nachlauf.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -984,7 +984,7 @@ Braucht das Go des Betreibers (VM-Mutation, neuer Timer).
 
 - [ ] **Step 1:** Claims in WORKBOARD.md und im secondbrain-Vault setzen, jeweils nur die eigene Zeile committen.
 - [ ] **Step 2:** sales-claw pushen, dann `ssh offload-vm 'cd ~/sales-claw && bash deploy/update.sh'`. Erwartet: `ALLE PRUEFUNGEN GRUEN`. AGENTS.md und Skill lösen den Gateway-Neustart aus.
-- [ ] **Step 3:** Auf der VM: `SALES_BETREIBER_WHATSAPP=+491749708452` in `~/sales-claw/.env` ergänzen, falls es fehlt.
+- [ ] **Step 3:** Auf der VM: `SALES_BETREIBER_WHATSAPP=+4915100000002` in `~/sales-claw/.env` ergänzen, falls es fehlt.
 - [ ] **Step 4:** Den gelöschten Hackathon-Post als gemeldet buchen, BEVOR der Timer läuft:
   `ssh offload-vm 'docker exec sales-mcp python linkedin_nachlauf.py liste'` zeigt `f012dd6b-1c54-4f82-8a09-9591046b2206`, falls er noch im 24-h-Fenster liegt. Dann zuerst `bash ~/sales-claw/deploy/linkedin-nachlauf.sh --trocken` (Text ansehen) und danach `docker exec sales-mcp python linkedin_nachlauf.py gemeldet f012dd6b-1c54-4f82-8a09-9591046b2206`. Zum Schluss `liste`, erwartet: leer.
 - [ ] **Step 5:** Timer installieren wie im RUNBOOK-Abschnitt, `systemctl list-timers | grep linkedin-nachlauf` zeigt ihn. `journalctl -u sales-linkedin-nachlauf.service -n 5` zeigt keinen Fehler.

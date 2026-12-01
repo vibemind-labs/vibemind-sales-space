@@ -84,7 +84,7 @@ es fand in einem Durchgang drei Dinge, die `ILIKE` nie findet:
   E-Mail" (0.75).
 * **Eine Auffaelligkeit, die sich beim Nachpruefen aufloeste** (Korrektur
   17.09.2026, noch am selben Tag): dieselbe Nummer steht zweimal in
-  verschiedener Schreibweise — `+491749708452` und `+49 174 9708452`. Daraus
+  verschiedener Schreibweise — `+4915100000002` und `+49 174 9708452`. Daraus
   wurde hier zunaechst geschlossen, die Dublettenbremse vergleiche exakt.
   **Das war falsch.** `_lead_mit_gleicher_nummer` filtert per
   `regexp_replace(phone,'[^0-9]','','g')` ueber die letzten acht Ziffern vor und

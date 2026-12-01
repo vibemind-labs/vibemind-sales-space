@@ -36,13 +36,13 @@ fi
 
 # 2. Senden scheitert: nicht gebucht
 touch "$T/senden_scheitert"
-DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" >/dev/null 2>&1 || true
+DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" >/dev/null 2>&1 || true
 [ ! -f "$T/gebucht" ] || fehler "trotz Sendefehler gebucht"
 rm "$T/senden_scheitert"; : > "$T/log"
 
 # 3. Erfolg: Text woertlich als EIN Argument, danach gebucht
-DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" >/dev/null
-grep -q '^<+491749708452>$' "$T/log" || fehler "Nummer nicht als eigenes Argument"
+DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" >/dev/null
+grep -q '^<+4915100000002>$' "$T/log" || fehler "Nummer nicht als eigenes Argument"
 # Der Text ist mehrzeilig: das Protokoll zeigt ihn als "<Zeile1" ... "Zeile2>",
 # also Anfangs- und Endmarke pruefen. Beide stehen nur dann so im Protokoll,
 # wenn der Text als ein einziges Argument ankam (zwischen < und >).
@@ -52,7 +52,7 @@ grep -qF -- '- @A & "B" $HOME `id`>' "$T/log" || fehler "Text nicht woertlich ue
 
 # 4. --trocken: zeigt, sendet nicht, bucht nicht
 rm -f "$T/gebucht"; : > "$T/log"
-aus="$(DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" --trocken)"
+aus="$(DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" --trocken)"
 echo "$aus" | grep -q "LinkedIn-Post ist online" || fehler "--trocken zeigt keinen Text"
 ! grep -q "message send" "$T/log" || fehler "--trocken hat gesendet"
 [ ! -f "$T/gebucht" ] || fehler "--trocken hat gebucht"
@@ -66,7 +66,7 @@ printf 'ZEITLIMIT %s\n' "$1" >> "$(dirname "$0")/log"
 shift; exec "$@"
 EOF
 chmod +x "$T/zeit"
-ZEITLIMIT="$T/zeit 60" DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" >/dev/null
+ZEITLIMIT="$T/zeit 60" DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" >/dev/null
 aufrufe="$(grep -c '^AUFRUF' "$T/log")"
 limits="$(grep -c '^ZEITLIMIT 60$' "$T/log" || true)"
 [ "$aufrufe" = 4 ] || fehler "erwartet 4 docker-Aufrufe, waren $aufrufe"
@@ -78,7 +78,7 @@ grep -q '^TimeoutStartSec=90$' "$WURZEL/deploy/systemd/sales-linkedin-nachlauf.s
 
 # 6. Gesendet, aber Buchen scheitert: laute WARNUNG, Schleife laeuft weiter
 rm -f "$T/gebucht"; : > "$T/log"; touch "$T/zwei" "$T/buchen_scheitert"
-fehl="$(DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+491749708452" bash "$SKRIPT" 2>&1 >/dev/null)" \
+fehl="$(DOCKER="$T/docker" SALES_BETREIBER_WHATSAPP="+4915100000002" bash "$SKRIPT" 2>&1 >/dev/null)" \
   || fehler "Buchungsfehler hat das Skript abgebrochen"
 echo "$fehl" | grep -q 'WARNUNG: .*d-1.*gesendet aber nicht gebucht' || fehler "keine WARNUNG fuer d-1"
 echo "$fehl" | grep -q 'WARNUNG: .*d-2.*gesendet aber nicht gebucht' || fehler "Schleife nach d-1 abgebrochen"
