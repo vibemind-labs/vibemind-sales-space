@@ -504,7 +504,7 @@ def test_nur_http_und_https_werden_abgerufen(adresse):
 
 
 @pytest.mark.parametrize("adresse", [
-    "http://127.0.0.1:8765/", "http://10.0.0.5/", "http://192.168.178.1/",
+    "http://127.0.0.1:8765/", "http://10.0.0.5/", "http://192.168.1.1/",
     "http://[::1]/", "http://169.254.169.254/latest/meta-data/",
     "http://0.0.0.0/",
 ])

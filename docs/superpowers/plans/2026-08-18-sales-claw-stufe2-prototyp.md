@@ -11,7 +11,7 @@ und WhatsApp in eine Entwurfs-Queue — ohne dass irgendetwas versendet wird.
 
 **Architektur:** Neuer Werkzeugdienst `sales-mcp` (Python, MCP über
 streamable-http) als zweiter Container neben `sales-claw`; Daten liegen im
-Schema `sales` der Supabase-Postgres auf der Proxmox-VM (`192.168.178.65:54322`),
+Schema `sales` der Supabase-Postgres auf der Proxmox-VM (`<vm-lan-adresse>:54322`),
 provisioniert nach dem bizplan-Muster (Rolle ohne DDL, `activities` append-only
 als Datenbank-Garantie). OpenClaw bindet den Dienst als MCP-Server an.
 
@@ -28,7 +28,7 @@ Gelten für **jede** Aufgabe. Quelle: Spec
   Send-Werkzeug im sales-mcp. Entwürfe enden mit `status='pending'` in `drafts`.
 - **Keine echten Kundendaten.** Testdaten und der Betreiber selbst.
 - Datenbank: Schema `sales` (Demo) und `sales_test` (Tests) auf
-  `192.168.178.65:54322`; Anwendungsrolle `sales_app` ohne DDL; Eigentümer
+  `<vm-lan-adresse>:54322`; Anwendungsrolle `sales_app` ohne DDL; Eigentümer
   aller Objekte `supabase_admin`. Die Schemata `bizplan`/`bizplan_test` und
   alle übrigen Objekte der Instanz sind **tabu**.
 - `sales.activities`: für `sales_app` nur SELECT/INSERT. Kein DELETE auf
@@ -255,7 +255,7 @@ $raw = [System.IO.File]::ReadAllText($p)
 if ($raw -match 'SALES_DB_URL=') { throw 'SALES_DB_URL steht bereits in .env' }
 $nl  = if ($raw -match "`r`n") { "`r`n" } else { "`n" }
 [System.IO.File]::AppendAllText($p,
-  $nl + "SALES_DB_URL=postgresql://sales_app:$pw@192.168.178.65:54322/<name>" + $nl,
+  $nl + "SALES_DB_URL=postgresql://sales_app:$pw@<vm-lan-adresse>:54322/<name>" + $nl,
   (New-Object System.Text.UTF8Encoding $false))
 
 "alter role sales_app password '$pw';" | ssh offload-vm "docker exec -i debian-supabase-db-1 psql -U supabase_admin -d <name>"

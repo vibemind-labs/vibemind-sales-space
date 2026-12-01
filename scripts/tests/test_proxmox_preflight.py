@@ -114,7 +114,7 @@ def test_non_version_probe_text_fails_without_disclosure(command: str, label: st
         "0.0.0.0",
         "127.0.0.1",
         "10.0.0.10",
-        "192.168.178.65",
+        "192.168.1.50",
         "203.0.113.10",
     ],
 )

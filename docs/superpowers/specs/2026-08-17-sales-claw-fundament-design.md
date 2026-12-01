@@ -66,7 +66,7 @@ läuft und an der WhatsApp-Nummer des Betreibers hängt (+49 160 344 9761).
 
 Alles, was den Container ausmacht — Image-Version, Zustand, Secrets, Netzwerk,
 Konfiguration — liegt in Dateien im Repository, nicht in der Maschine. Der spätere
-Umzug auf die Proxmox-VM (192.168.178.65) ist dadurch ein Kopieren des Zustands plus
+Umzug auf die Proxmox-VM (<vm-lan-adresse>) ist dadurch ein Kopieren des Zustands plus
 `docker compose up`, kein Neuaufbau.
 
 ### Nicht Gegenstand dieser Stufe

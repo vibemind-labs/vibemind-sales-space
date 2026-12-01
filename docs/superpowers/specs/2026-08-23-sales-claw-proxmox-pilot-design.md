@@ -4,7 +4,7 @@
 
 **Status:** vom Betreiber fachlich freigegeben, technische Umsetzung noch nicht begonnen
 
-**Zielhost:** Docker-VM `offload-vm` (`192.168.178.65`), nicht der Proxmox-Hypervisor
+**Zielhost:** Docker-VM `offload-vm` (`<vm-lan-adresse>`), nicht der Proxmox-Hypervisor
 
 ## 1. Ziel
 
@@ -53,7 +53,7 @@ bleiben während der Nutzung der persönlichen WhatsApp-Nummer manuell.
 
 ### Ziel-VM
 
-- SSH-Alias `offload-vm` zeigt auf `192.168.178.65`, Benutzer `debian`.
+- SSH-Alias `offload-vm` zeigt auf `<vm-lan-adresse>`, Benutzer `debian`.
 - Docker 29.6.1 und Docker Compose 5.3.1 sind vorhanden.
 - `/home/debian/sales-claw` sowie projektspezifische Container und Volumes
   existieren noch nicht.
@@ -77,7 +77,7 @@ Betreibergerät
                               ├─ approval-gated Dispatcher
                               ├─ OpenWA + persistentes openwa-data
                               ├─ OpenClaw + state/keys
-                              └─ bestehende Supabase-DB auf 192.168.178.65
+                              └─ bestehende Supabase-DB auf <vm-lan-adresse>
 ```
 
 Die UI bleibt an Loopback und die Tailscale-IP der VM gebunden. Es gibt kein

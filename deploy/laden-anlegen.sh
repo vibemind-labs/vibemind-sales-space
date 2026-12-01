@@ -161,6 +161,14 @@ if [ -z "$SYS_HOST" ] || [ -z "$SYS_USER" ] || [ -z "$SYS_PASSWORT" ] || [ -z "$
   echo "WARNUNG: SMTP_* des Basis-Ladens unvollstaendig in $WURZEL/.env —" \
        "$NAME-mail kann keine Konto-Mails verschicken." >&2
 fi
+# Adresse der Datenbank (Rechner:Port) wie im Basis-Laden: aus dessen
+# SALES_DB_URL in der Haupt-.env, ausser SALES_DB_ADRESSE ist gesetzt.
+# Frueher stand die LAN-Adresse der VM hier fest im Skript.
+SALES_DB_ADRESSE="${SALES_DB_ADRESSE:-$(basis_wert SALES_DB_URL | sed -e 's#.*@##' -e 's#/.*##')}"
+if [ -z "$SALES_DB_ADRESSE" ]; then
+  echo "FEHLER: SALES_DB_URL fehlt in $WURZEL/.env und SALES_DB_ADRESSE ist nicht gesetzt." >&2
+  exit 1
+fi
 cat > "$ENVDATEI" <<EOF
 LADEN_PRAEFIX=$NAME
 LADEN_PROJEKT=$NAME-claw
@@ -175,7 +183,7 @@ PORT_OPENWA=$PORT_OPENWA
 # statt es der Vorgabe zu ueberlassen.
 OPENWA_DASHBOARD_URL=http://127.0.0.1:$PORT_OPENWA
 SALES_DB_SCHEMA=sales_$NAME
-SALES_DB_URL=postgresql://sales_app_$NAME:$PASSWORT@192.168.178.65:54322/postgres
+SALES_DB_URL=postgresql://sales_app_$NAME:$PASSWORT@$SALES_DB_ADRESSE/postgres
 UI_TAILSCALE_IP=${UI_TAILSCALE_IP:-127.0.0.1}
 # Rechnername ist $UI_SERVE_HOST_HERKUNFT (Rueckfall siehe oben). Der
 # Port ist PORT_SERVE ($PORT_SERVE), das fuenfte Skript-Argument — NICHT

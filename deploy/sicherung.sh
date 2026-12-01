@@ -229,7 +229,7 @@ if [ "$FEHLER" -eq 0 ]; then
 
   # Spiegel AUSSER HAUS (F2, 31.08.2026): Sicherungen auf der Platte, die
   # sie schuetzen sollen, sind bei einem Plattenausfall wertlos. Steht in
-  # $BETRIEB/spiegel.ziel ein rsync-Ziel (z. B. root@192.168.178.64:
+  # $BETRIEB/spiegel.ziel ein rsync-Ziel (z. B. root@<spiegel-rechner>:
   # /root/sales-claw-sicherungen), wird der ganze Sicherungsordner dorthin
   # gespiegelt — maschinenspezifische Laufzeit-Konfiguration, bewusst NICHT
   # in Git. --delete haelt die Rotation auch am Spiegel; ein Fehlschlag

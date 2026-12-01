@@ -251,7 +251,7 @@ WhatsApp (Nummer des Betreibers, Selbst-Chat-Demo)
                                                           │ SQL (Rolle sales_app,
                                                           │ kein DDL)
                                                           ▼
-                                        Supabase-Postgres, Proxmox-VM 192.168.178.65:54322
+                                        Supabase-Postgres, Proxmox-VM <vm-lan-adresse>:54322
                                         Schema `sales` (+ `sales_test`)
                                         Eigentümer aller Objekte: supabase_admin
 ```
@@ -361,7 +361,7 @@ Seit 01.09.2026 kennt das Gateway einen zweiten Server `rowboat`
 (`mcp.servers.rowboat` in `config/openclaw.json`): Rowboats eigener MCP-Endpunkt
 `POST /api/mcp` (JSON-RPC, `streamable-http`; Code in `vibemind-os`, Branch
 `claude/rowboat-mcp-endpoint-v1`). Rowboat läuft auf derselben VM in einem anderen
-Compose-Projekt, deshalb steht die LAN-IP `192.168.178.65:3100` in der Saat und kein
+Compose-Projekt, deshalb steht die LAN-IP `<vm-lan-adresse>:3100` in der Saat und kein
 Dienstname. Gemessen: aus dem `sales-claw`-Container antwortet der Endpunkt ohne
 Schlüssel mit `-32001` — erreichbar, und Rowboat verrät ohne Schlüssel nicht einmal
 seine Werkzeugliste.
@@ -384,7 +384,7 @@ blättern, Chat heißt fragen; verdrahtet ist bisher nur der MCP-Weg.
 ### Gemeinsame Verbotsliste mit Marketing (F1, 03.09.2026)
 
 sales-claw und der Marketing-Space von VibeMind haengen an DERSELBEN Postgres
-(VM-Supabase, `192.168.178.65:54322`). Bisher fuehrte jede Seite Einwilligung
+(VM-Supabase, `<vm-lan-adresse>:54322`). Bisher fuehrte jede Seite Einwilligung
 getrennt: Marketing kennt Unsubscribes und Bounces, wir kennen Widerrufe und
 Loeschantraege — und keiner sah die des anderen. Der Gefahrenfall war die
 Erstansprache an jemanden, der auf der anderen Seite laengst „nein" gesagt hat.

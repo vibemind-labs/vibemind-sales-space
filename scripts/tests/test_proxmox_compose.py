@@ -164,7 +164,7 @@ def test_binding_gate_accepts_only_loopback_plus_exact_tailscale_ip() -> None:
     assert accepted.stdout.strip() == "sales-ui bindings: verified"
     assert "must-not-leak" not in accepted.stdout + accepted.stderr
 
-    for wrong_ip in ("0.0.0.0", "192.168.178.65", "100.64.0.11"):
+    for wrong_ip in ("0.0.0.0", "192.168.1.50", "100.64.0.11"):
         mutated = json.loads(json.dumps(config))
         mutated["services"]["sales-ui"]["ports"][1]["host_ip"] = wrong_ip
         rejected = _run_binding_gate(mutated, "100.64.0.10")

@@ -541,7 +541,7 @@ def test_zweiter_laden_bekommt_eigene_db_und_nicht_die_kanal_zugangsdaten_des_er
     """
     GEHEIMNIS_ERSTER_LADEN = "BASIS-OPENWA-SCHLUESSEL-TESTWERT"
     DSN_ZWEITER_LADEN = (
-        "postgresql://sales_app_ivan:testpw@192.168.178.65:54322/postgres")
+        "postgresql://sales_app_ivan:testpw@192.168.1.50:54322/postgres")
 
     erst = _aufgeloest("docker-compose.yml", {
         "OPENWA_API_KEY": GEHEIMNIS_ERSTER_LADEN,

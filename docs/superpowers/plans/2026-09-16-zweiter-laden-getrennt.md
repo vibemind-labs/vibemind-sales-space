@@ -315,7 +315,7 @@ PORT_OPENWA=12786
 
 # Datenbank: eigenes Schema, eigener Benutzer (Aufgabe 3).
 SALES_DB_SCHEMA=sales_ivan
-SALES_DB_URL=postgresql://sales_app_ivan:PASSWORT@192.168.178.65:54322/postgres
+SALES_DB_URL=postgresql://sales_app_ivan:PASSWORT@<vm-lan-adresse>:54322/postgres
 
 # Die Tailscale-Adresse dieses Rechners, damit die Oberflaeche erreichbar
 # ist. Leer lassen heisst: nur ueber Loopback.
@@ -719,7 +719,7 @@ PORT_GATEWAY=$PORT_GATEWAY
 PORT_UI=$PORT_UI
 PORT_OPENWA=$PORT_OPENWA
 SALES_DB_SCHEMA=sales_$NAME
-SALES_DB_URL=postgresql://sales_app_$NAME:$PASSWORT@192.168.178.65:54322/postgres
+SALES_DB_URL=postgresql://sales_app_$NAME:$PASSWORT@<vm-lan-adresse>:54322/postgres
 UI_TAILSCALE_IP=${UI_TAILSCALE_IP:-127.0.0.1}
 EOF
 

@@ -108,7 +108,7 @@ aus aisalesorgcore, spätere Versand-App liest dieselben Namen).
 ## 4. Datenbank: Schema `sales` auf der VM-Supabase
 
 Verifiziert am 2026-08-18: Postgres von dieser Maschine erreichbar
-(`192.168.178.65:54322` offen), SSH-Zugang über Alias `offload-vm`
+(`<vm-lan-adresse>:54322` offen), SSH-Zugang über Alias `offload-vm`
 funktioniert, Container `debian-supabase-db-1` läuft.
 
 Provisionierung **nach dem bizplan-Muster** (dieselbe Instanz trägt bereits

@@ -1601,7 +1601,7 @@ Stufe 1b und beginnt mit einem Claim im Koordinations-Board.
 - [ ] **Schritt 1: `docker-compose.proxmox.yml` schreiben**
 
 ```yaml
-# Override für die Proxmox-VM (192.168.178.65), rootless Docker als User debian.
+# Override für die Proxmox-VM (<vm-lan-adresse>), rootless Docker als User debian.
 #
 # Verwendung auf der VM:
 #   docker compose -f docker-compose.yml -f docker-compose.proxmox.yml up -d

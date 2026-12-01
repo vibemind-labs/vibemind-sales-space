@@ -5,7 +5,7 @@
 > Checkbox-Syntax (`- [ ]`) zur Verfolgung.
 
 **Ziel:** Der komplette sales-claw-Stack läuft dauerhaft auf der Proxmox-VM
-`vibemind-offload-1` (VM 100, 192.168.178.65), Updates und Konfigurationen werden
+`vibemind-offload-1` (VM 100, <vm-lan-adresse>), Updates und Konfigurationen werden
 mit einem Befehl (oder automatisch per Timer) aus GitHub ausgerollt, und der
 Betreiber kann alles Wesentliche ohne Programmierkenntnisse bedienen.
 
@@ -64,7 +64,7 @@ Gelten für JEDE Aufgabe; jede Aufgabe erbt diesen Abschnitt.
 1. **Git statt Paket-Transfer.** Der Pilot baute hashgeprüfte Pakete, weil der
    Arbeitsbaum damals schmutzig war. Heute ist er sauber und GitHub ist die
    Herkunftsquelle. Der Paket-Pfad bleibt als dokumentierter Offline-Fallback.
-2. **`SALES_DB_URL` bleibt unverändert.** `192.168.178.65:54322` funktioniert
+2. **`SALES_DB_URL` bleibt unverändert.** `<vm-lan-adresse>:54322` funktioniert
    auch aus Containern auf der VM selbst (Route über die Wirts-IP). Null
    Konfigurationsänderung, Latenz wird trotzdem lokal.
 3. **VM nutzt NUR die zwei Basis-Compose-Dateien.** Die Basis trägt seit
