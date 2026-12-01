@@ -75,3 +75,37 @@ Stand: 2026-12-01 · Ergebnis: **E2 negativ, Bau von 3c angehalten.** Entscheidu
 3. **Zweites Gateway nur für den Besitzer:** eigener OpenClaw-Container mit eigenem Token, den
    kein anderer Dienst kennt, mit dem privaten MCP-Zugang. Der WhatsApp-Kanal hängt heute am
    Gateway `sales-claw` (eine Sitzung je Nummer); er müsste umziehen. Größter Umbau.
+
+## Nachprüfung Weg 2 (Proxy) am 01.12.2026 abends: **der Proxy allein schließt die Lücke nicht**
+
+Der Betreiber hat Weg 2 gewählt. Vor dem Bau wurde geprüft, was `main` über einen Aufruf erreicht,
+den auch ein Proxy durchließe (`model: openclaw/main`, ohne Agent- und Sitzungs-Header). Aufbau
+wie oben, zweiter Wegwerf-Container am PC (`--network none`, danach entfernt). Im Gateway steht
+der Schlüssel des privaten Zugangs als Env (wie im Plan 3c, damit der Header-Verweis auflöst). Das
+Stub-Modell gibt auf Befehl einen Werkzeugaufruf zurück und spiegelt das Ergebnis. Vorher hatte
+der Agent `besitzer` eine Sitzung mit einem privaten Satz und einem Aufruf des privaten Werkzeugs.
+
+Werkzeuge von `main` über HTTP (Token des Gateways): u. a. `exec`, `process`, `read`, `write`,
+`edit`, `apply_patch`, `sessions_*`, `browser`; nicht: `gateway`, `cron`, `nodes`.
+
+| Versuch als `main` über HTTP | Ergebnis |
+| --- | --- |
+| `sessions_list` / `sessions_history` / `sessions_send` an `besitzer` | abgewiesen (Vorgabe `tools.sessions.visibility=tree`) |
+| `sessions_spawn` mit `agentId: besitzer` | abgewiesen („allowed: main“) |
+| `exec`: Env nach dem Schlüssel durchsuchen | **gefunden** |
+| `exec`: `grep` in `agents/besitzer/sessions/*.jsonl` | **privater Satz und Werkzeugergebnis lesbar** |
+| `exec`: `curl` an den privaten MCP-Zugang mit dem Schlüssel aus dem Env | **200** |
+| `read` außerhalb des Arbeitsbereichs (`openclaw.json`) | **lesbar** |
+
+Folge: Alle Agenten eines Gateways teilen Container, Dateisystem und Env. Solange `main` Befehle
+ausführen oder Dateien außerhalb seines Arbeitsbereichs lesen kann, liest jeder, der `main`
+erreicht (Rowboat, Gehirn, Debugger, auch über den Proxy), die Verläufe des Besitzer-Chats und
+kann den privaten Zugang selbst aufrufen. Der Proxy verhindert nur die Agentenwahl.
+
+Mögliche Zusätze, beide **nicht geprüft**:
+- a) `main` (und jeder Agent außer `besitzer`) bekommt `exec`, `process`, `write`, `edit`,
+  `apply_patch` per `tools.deny`, dazu `tools.fs.workspaceOnly = true`; der private Zugang prüft
+  zusätzlich die Herkunft. Ändert, was `main` heute darf; jedes weitere Werkzeug mit Datei- oder
+  Netzzugriff wäre wieder eine Lücke.
+- b) Weg 3: Besitzer-Chat in einem eigenen Gateway-Container (eigenes Dateisystem, eigenes Env,
+  eigener Token). Trennt durch die Container-Grenze statt durch Werkzeuglisten.
