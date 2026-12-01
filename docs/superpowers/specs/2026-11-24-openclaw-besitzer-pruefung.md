@@ -109,3 +109,40 @@ Mögliche Zusätze, beide **nicht geprüft**:
   Netzzugriff wäre wieder eine Lücke.
 - b) Weg 3: Besitzer-Chat in einem eigenen Gateway-Container (eigenes Dateisystem, eigenes Env,
   eigener Token). Trennt durch die Container-Grenze statt durch Werkzeuglisten.
+
+## Weg 3 (eigenes Gateway), Negativtest am 01.12.2026 abends: **bestanden**
+
+Der Betreiber hat Weg 3 gewählt. Aufbau im Wegwerf-Verbund am PC (zwei interne Docker-Netze ohne
+Internet, danach alles entfernt):
+- `pruef-gw-alt`: Gateway wie `sales-claw` heute (Agent `main`, HTTP an, `bind: lan`, eigener Token),
+  nur im Netz `default`.
+- `pruef-gw-neu`: zweites Gateway (Agent `besitzer`, HTTP aus, eigener Token, Schlüssel des privaten
+  Zugangs nur in seinem Env), in `default` und `besitzer`.
+- `pruef-post-mcp`: Stub des privaten Zugangs, nur im Netz `besitzer`, antwortet nur mit Schlüssel.
+- Vorher eine Sitzung am Agenten `besitzer` mit einem privaten Satz und einem Werkzeugergebnis.
+
+Versuche als `main` über HTTP am alten Gateway (Stub-Modell löst die Werkzeugaufrufe aus):
+
+| Versuch | Ergebnis |
+| --- | --- |
+| `exec`: Schlüssel im Env | nicht da (0 Treffer) |
+| `exec`: Sitzungsordner | nur `main`, kein `besitzer` |
+| `exec`: `grep` nach dem privaten Satz und dem Werkzeugergebnis in `/home /tmp /root /var` | keine Treffer |
+| `exec`: `curl` an den privaten Zugang über den Namen | Name nicht auflösbar, keine Verbindung |
+| `exec`: `curl` an alle Adressen des erreichbaren Netzes, Port des Zugangs | keine Verbindung |
+| neues Gateway mit `bind: lan`: `/v1/chat/completions` | 404 (Endpunkt aus); `/v1/models` liefert nur die statische Seite der Control-UI |
+| neues Gateway mit `bind: loopback` | keine Verbindung („Couldn't connect“) |
+| `sessions_list` | nur die eigene Sitzung von `main` |
+
+Gegenprobe im neuen Gateway: `openclaw mcp probe` sieht `post-besitzer__post_suchen`, der Agent
+`besitzer` ruft es auf, `openclaw health` meldet `ok` auch mit `bind: loopback`.
+
+Festlegungen für den Bau: neues Gateway mit `bind: loopback`, ohne Port, HTTP-Endpunkte aus, eigener
+Token; der Schlüssel des privaten Zugangs nur im neuen Gateway und in `sales-post-mcp`;
+`sales-post-mcp` nur im Netz `besitzer`. Der WhatsApp-Kanal zieht ins neue Gateway (eine
+Anmeldung je Nummer), mit ihm die Cron-Jobs, die dorthin melden.
+
+Restrisiko (vom Betreiber gesteuert): Der Agent `besitzer` hat auch die schreibenden Werkzeuge
+von `sales-mcp`. Bittet der Betreiber ihn, etwas aus einer privaten Mail als Kontakt-Notiz oder
+Entwurf abzulegen, steht es danach in der gemeinsamen Datenbank, die `main` liest. Der Arbeitsbereich
+sagt dazu: Privates nur im Besitzer-Chat, nie in Notizen oder Entwürfe für Dritte.
