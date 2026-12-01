@@ -210,9 +210,11 @@ def test_sichtbarkeit_in_beiden_teilabfragen(db, stub, monkeypatch):
         erg = post_suche.suchen(b, "Lieferschein")
         assert erg["nur_wortsuche"] is True
         assert fremd not in _ids(erg) and eigen in _ids(erg)
-    # Gegenprobe: Ben selbst findet seine Mail.
+    # Gegenprobe: Ben selbst findet seine Mail. Mit "Lieferschein" allein waeren 111
+    # seiner Mails gleich gut; je Teilabfrage kommen nur KANDIDATEN, bei Gleichstand nach
+    # Mail-Id - die Mail fiel dann zufaellig heraus (wackeliger Test, 01.12.2026).
     monkeypatch.setenv("POST_EMBEDDING_URL", stub.url)
-    assert fremd in _ids(post_suche.suchen(BEN, "Lieferschein", grenze=200))
+    assert fremd in _ids(post_suche.suchen(BEN, "Lieferschein Ben", grenze=200))
     # Ohne Container-Besitzer sieht der Agent nichts.
     monkeypatch.delenv("POST_BESITZER")
     assert post_suche.suchen(AGENT, "Lieferschein")["treffer"] == []
