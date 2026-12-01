@@ -4659,8 +4659,8 @@ nacktes `docker compose up -d`. Alle Befehle auf der VM (`ssh offload-vm`, Verze
      `docker image inspect --format '{{.Id}}' sales-claw-sales-mcp:local`). Weicht etwas ab, **stoppen und Felix
      fragen**, nicht weiter.
    - Rueckweg sichern: `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-3a`.
-   - `docker compose -f docker-compose.yml -f docker-compose.fenster.yml build sales-mcp`
-     (ein Build genuegt, die anderen Dienste nutzen dasselbe Image).
+   - `bash deploy/bau-gedeckelt.sh` (gedeckelter Bau, bricht bei Speichernot ab; ein Bau genuegt, die anderen
+     Dienste nutzen dasselbe Image).
    - **Reihenfolge:** zuerst `freigabe-bote` und `sales-ui` (zusammen oder nacheinander), dann `sales-mcp`, zuletzt
      `sales-post`. Je Dienst:
      `docker compose -f docker-compose.yml -f docker-compose.fenster.yml up -d --no-deps --no-build <svc>`.
@@ -4729,7 +4729,7 @@ auf dem Server und wird danach abgeholt.
 4. **Bauen und Rueckweg sichern** (Felix' OK). Drift je Dienst pruefen wie in 3a Schritt 3; weicht etwas ab, stoppen
    und Felix fragen. Dann:
    - `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-stufe1`
-   - `$C build sales-mcp`
+   - `bash deploy/bau-gedeckelt.sh`
 5. **Gesendet-Ordner messen** (Felix' OK; nur lesend, speichert nichts). Der laufende `sales-post` kennt den Schalter
    noch nicht. Deshalb laeuft die Messung als Einmal-Container mit dem neuen Image:
 
@@ -4777,6 +4777,20 @@ auf dem Server und wird danach abgeholt.
       Mails bleiben auf dem Server. Die Leser (`sales-ui`, `sales-mcp`) bleiben neu, weil nur sie gesendete Zeilen
       ausblenden.
     - Nichts wird geloescht. Die Sicherung aus Schritt 3 ist nur der zweite Boden.
+
+## Post-Assistent 3a, Stufe 1 und Stufe 2 in einem Zug (01.12.2026)
+
+Zweig `cc/post-stufe2-ausliefern` (3a + Stufe 1 + Stufe 2 auf `feat/stufe-1-fundament`). Die drei Abschnitte
+„3a“, „Stufe 1“ und „Stufe 2“ gelten weiter, mit diesen Abweichungen:
+
+- **Ein Bau statt drei:** einmal `bash deploy/bau-gedeckelt.sh`, vorher `docker tag sales-claw-sales-mcp:local
+  sales-claw-sales-mcp:vorher-post-zug` als gemeinsamer Rueckweg. Nie `$C build` und nie BuildKit ohne Deckel
+  (Swap-Not am 10.11.).
+- **Migrationen:** `db/post-sammelstelle.sql` enthaelt alle drei Stufen; einmal einspielen, ein zweites Mal als
+  Probe. Vorher `sales-post` stoppen (`$C stop sales-post`), danach wie in Stufe 2 Schritt 8 neu erstellen.
+- **Reihenfolge der Proben:** erst die Proben aus 3a, dann Stufe 1, dann Stufe 2.
+- **Nach jedem Eingriff an Docker:** `sudo -n /usr/local/sbin/sperren-pruefen` muss GRUEN melden.
+- Jeder Schritt nur mit dem OK des Betreibers.
 
 ## Post-Assistent Stufe 2 ausrollen (Suche nach Bedeutung)
 
@@ -4836,7 +4850,7 @@ nur die (noch leere) Vektor-Tabelle. Deshalb muss diesmal kein Dienst vor der Mi
    (Adresse aus Schritt 3). Den Wert nie ausgeben; zur Kontrolle nur `grep -c '^POST_EMBEDDING_URL=.' .env` (meldet 1).
    `POST_EMBEDDING_TIMEOUT_S` bleibt leer (Standard 20 s).
 7. **Bauen und Rueckweg sichern** (Felix' OK): `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-stufe2`,
-   dann `$C build sales-mcp`.
+   dann `bash deploy/bau-gedeckelt.sh`.
 8. **Dienste neu erstellen** (Felix' OK, jeder einzeln), je `$C up -d --no-deps --no-build <svc>`: erst `sales-ui`,
    dann `sales-mcp`, dann `sales-post`. Alle drei brauchen die Adresse: `sales-post` zum Einbetten der Mails,
    `sales-ui` und `sales-mcp` zum Einbetten der Suchfrage.
