@@ -331,6 +331,10 @@ def test_saat_uebernimmt_nichts_vom_alten_gateway():
     assert "POST_BESITZER_WHATSAPP" in code
     # Nur der Kanal WhatsApp, keine hooks/bindings aus der Vorlage.
     assert '"hooks", "bindings"' in code and 'neu["channels"] = {"whatsapp": wa}' in code
+    # Kein Rueckfall auf ein Fremdmodell (Security-Review): private Inhalte nur ans Abo-Modell.
+    assert 'besitzer["model"] = {"primary": primaer, "fallbacks": []}' in code
+    assert 'vorgabe["model"] = {"primary": primaer, "fallbacks": []}' in code
+    assert "kein Modell-Rueckfall" in code
 
 
 def test_cron_saat_kennt_agent_und_ordner():

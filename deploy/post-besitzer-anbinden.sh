@@ -28,7 +28,8 @@
 #   2. ABBRUCH, wenn POST_BESITZER_MCP_SCHLUESSEL oder POST_BESITZER_WHATSAPP
 #      in der .env fehlen (jede Nummer E.164, kein "*")
 #   3. openclaw.json: eigenes Token, bind loopback, chatCompletions aus, nur
-#      Agent `besitzer` (wie `main` der Vorlage, dazu tools.deny sales__post_*),
+#      Agent `besitzer` (wie `main` der Vorlage, dazu tools.deny sales__post_*,
+#      Modell ohne Rueckfall auf openrouter/free),
 #      nur der Kanal WhatsApp (allowlist, Gruppen aus), keine hooks/bindings,
 #      MCP sales/rowboat/pm aus der .env und `post-besitzer` mit dem Header als
 #      Env-Verweis (kein Klartext)
@@ -131,6 +132,9 @@ pruefen() {
       ["HTTP chatCompletions aus", !(((g.http || {}).endpoints || {}).chatCompletions || {}).enabled],
       ["keine hooks, keine bindings", !c.hooks && !c.bindings],
       ["nur Agent besitzer", liste.length === 1 && !!b],
+      ["kein Modell-Rueckfall", !!b && !!b.model && Array.isArray(b.model.fallbacks)
+        && b.model.fallbacks.length === 0 && !((((c.agents || {}).defaults || {}).model || {})
+        .fallbacks || []).length],
       ["besitzer sperrt sales__post_*", ["sales__post_suchen", "sales__post_mail_lesen",
         "sales__post_uebersicht"].every((n) => deny.includes(n))],
       ["nur MCP sales/rowboat/pm/post-besitzer", Object.keys(server).every((n) =>
@@ -317,7 +321,18 @@ besitzer.update({"id": "besitzer", "default": True, "workspace": "/home/node/.op
 werkzeuge = dict(besitzer.get("tools") or {})
 werkzeuge["deny"] = list(dict.fromkeys(list(werkzeuge.get("deny") or []) + SPERRE))
 besitzer["tools"] = werkzeuge
+# Eigenes Modell OHNE Rueckfall (wie Agent post): die Vorgabe faellt auf
+# openrouter/free zurueck - private Mailinhalte duerfen nie an ein kostenloses
+# Fremdmodell gehen. Dann lieber keine Antwort.
+primaer = ((agents.get("defaults") or {}).get("model") or {}).get("primary")
+if not primaer:
+    sys.stderr.write("ABBRUCH: agents.defaults.model.primary fehlt in der Vorlage.\n")
+    sys.exit(4)
+besitzer["model"] = {"primary": primaer, "fallbacks": []}
 neu["agents"] = {k: v for k, v in agents.items() if k != "list"}
+vorgabe = dict(neu["agents"].get("defaults") or {})
+vorgabe["model"] = {"primary": primaer, "fallbacks": []}
+neu["agents"]["defaults"] = vorgabe
 neu["agents"]["list"] = [besitzer]
 
 wa = dict((saat.get("channels") or {}).get("whatsapp") or {})

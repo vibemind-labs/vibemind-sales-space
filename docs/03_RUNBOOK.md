@@ -4920,3 +4920,132 @@ Jeder Schritt nur mit dem OK des Betreibers, Claim im WORKBOARD und im Vault:
    (`deploy/post-sitzungen-aufraeumen.sh` oder von Hand).
 9. Rueckweg: `docker tag sales-claw-sales-mcp:vorher-3b sales-claw-sales-mcp:local`, dann Schritt 4 und den
    alten Arbeitsbereich wieder einspielen. Es werden keine Daten veraendert.
+
+## Post-Assistent 3c/3d ausrollen (Besitzer-Chat im eigenen Gateway, Weg 3)
+
+Zweig `cc/post-3c-3d-besitzer` (auf 3b). Begruendung und Pruefungen:
+`docs/superpowers/specs/2026-11-24-openclaw-besitzer-pruefung.md` (E1-E3, Weg 2 verworfen,
+Negativtest Weg 3). Kurz: der Agent `main` im bisherigen Gateway `sales-claw` ist ueber HTTP
+erreichbar (Rowboat, Gehirn) und hat dort exec/read. Ein privater Zugang im selben Container waere
+damit fuer ihn offen. Darum bekommt der Besitzer-Chat einen **eigenen Container mit eigenem Env,
+eigenem Dateisystem und eigenem Token**:
+
+| Neu | Was | Erreichbar fuer |
+|---|---|---|
+| `sales-post-mcp` | `python post_besitzer_mcp.py`, drei Werkzeuge mit `BESITZER_CHAT` (Business UND Privat), Header `X-Post-Besitzer-Schluessel` (401/503) | nur Netz `sales-besitzer` |
+| `sales-besitzer-claw` | OpenClaw, Agent `besitzer`, bind loopback, kein Port, chatCompletions aus | niemand von aussen |
+| Netz `sales-besitzer`, Volumes `sales-besitzer-claw-state/-keys` | | |
+
+Beide Dienste stehen im Compose-Profil `besitzer`; ohne Profil loest Compose unveraendert auf.
+`POST_BESITZER_MCP_SCHLUESSEL` haben nur diese beiden Dienste (Test
+`test_schluessel_nur_im_besitzer_zweig`), nie `sales-claw`.
+
+**Was umzieht:** der WhatsApp-Kanal (Direktnachrichten des Besitzers) und die Cron-Jobs, die per
+WhatsApp melden, gehen vom alten in den neuen Gateway. Dort laeuft nur der Agent `besitzer`.
+`linkedin-nachlauf.sh` und `smoke.sh` (WhatsApp-Kanal, Tageslaeufe) nehmen automatisch
+`sales-besitzer-claw`, sobald er laeuft.
+
+**Was bleibt:** `sales-claw` mit `main`, `auto`, `post`, `post-pruefer`, `auftrag`, HTTP fuer
+Rowboat und Gehirn, `sales-auto`/`sales-post` wie bisher. `main` sieht weiter nur Business
+(`sales__post_*`, 3b).
+
+**Rowboat und Gehirn:** in ihren Stacks aendert sich **nichts**. Sie rufen weiter
+`sales-claw` (Agent `main`) ueber HTTP und erreichen den Besitzer-Chat weder ueber HTTP (kein Port,
+loopback, chatCompletions aus) noch ueber das Netz (`sales-post-mcp` nur in `sales-besitzer`). Die
+Probe dazu steht unten (Schritt 12).
+
+**Abweichungen vom Plan 3c/3d (Weg 3 statt Agent im selben Gateway):** kein Binding und keine
+Sperre am HTTP-Gateway noetig (eigener Gateway, nur ein Agent); keine Route `/hinweise`, kein Cron
+`post-hinweise`, keine Tabelle `post_hinweise` - die Hinweise laufen ueber den bestehenden
+Telegram-Weg (nur Business, Abschnitt "Hinweise auf dringende Business-Mails einschalten").
+
+**Vertrauensgrenze der Einrichtung:** `deploy/post-besitzer-anbinden.sh` uebernimmt vom alten
+Gateway nichts (keine Konfiguration, keine Modell-Anmeldung, keine WhatsApp-Anmeldedaten): was dort
+liegt, koennte ein Agent mit exec veraendert haben. Die Saat kommt aus `config/openclaw.json` und der
+`.env`; Modell-Anmeldung und WhatsApp-Kopplung (QR) richtet der Betreiber im neuen Gateway selbst ein.
+
+Verzeichnis `~/sales-claw`, `C="docker compose -f docker-compose.yml -f docker-compose.fenster.yml"`.
+**Jeder Schritt nur mit dem eigenen Ja des Betreibers in der Sitzung, Claim im WORKBOARD und im
+Vault; nach jedem Docker-Eingriff `sudo -n /usr/local/sbin/sperren-pruefen`.** Schritte 7-10
+brauchen den Betreiber mit Handy (QR) und seinem Claude-Abo (Token).
+
+1. **Voraussetzung:** 3b ist ausgerollt (Abschnitt oben). Stand mit 3c auf der VM ausgecheckt.
+2. **Sicherung:** `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-3c`;
+   `( umask 077; docker exec sales-claw openclaw cron list --json > ~/sicherung/cron-alt-$(date +%F).json )`
+   (enthaelt Zielnummern - bleibt auf der VM, Modus 600, nie ausgeben).
+3. **.env** (ohne Ausgabe, Modus 600 bleibt):
+   - `printf 'POST_BESITZER_MCP_SCHLUESSEL=%s\n' "$(openssl rand -hex 32)" >> ~/sales-claw/.env`
+   - `POST_BESITZER_WHATSAPP=+49...,+49...` traegt **der Betreiber selbst** im Editor ein: genau
+     seine Nummern (dieselben wie `channels.whatsapp.allowFrom` im alten Gateway). Jede Nummer
+     darin erreicht seine private Post.
+   - `ROWBOAT_URL`, `ROWBOAT_API_KEY`, `PM_TOKEN_SALES` stehen schon da (rowboat-/pm-anbinden).
+4. **Bauen:** `bash deploy/bau-gedeckelt.sh` (nie `$C build`).
+5. **Privater Zugang:** `$C --profile besitzer up -d --no-deps --no-build sales-post-mcp`, dann
+   sperren-pruefen. Pruefen: `docker inspect -f '{{.State.Health.Status}}' sales-post-mcp` = healthy
+   (401 ohne Schluessel) und Datenbank aus dem neuen Netz:
+   `docker exec sales-post-mcp python -c "import server; print(server._q('select 1 as x')[0]['x'])"` = `1`.
+   **Kommt die DB nicht:** anhalten, `$C --profile besitzer stop sales-post-mcp`, melden (das Netz
+   `sales-besitzer` braucht dann einen Weg zur DB; nicht `default` anhaengen - dann erreichte
+   `sales-claw` den Zugang).
+6. **Neuer Gateway erzeugen, nicht starten:**
+   `$C --profile besitzer up --no-start --no-deps --no-build sales-besitzer-claw`, dann
+   `bash deploy/post-besitzer-anbinden.sh --saat`. Erwartet: Schritte 1-4 ok, `MCP: pm,
+   post-besitzer, rowboat, sales`. Bricht es wegen `bootstrapMaxChars` ab: AGENTS.md ist zu lang
+   geworden (Zusatz am Ende fiele weg) - erst kuerzen oder die Grenze in der Vorlage anheben.
+7. **WhatsApp im alten Gateway ausschalten** (ab hier antwortet niemand per WhatsApp, bis Schritt 9
+   fertig ist): `docker exec sales-claw openclaw config set channels.whatsapp.enabled false`.
+   Danach `openclaw --container sales-claw channels status --json`: whatsapp nicht verbunden.
+   **Kein `channels logout`** (Abschnitt "Was in diesem Zusammenhang niemals getan wird") - die
+   alte Kopplung bleibt fuer den Rueckweg bestehen, nur ihr Kanal ist aus.
+8. **Neuen Gateway starten:** `docker start sales-besitzer-claw`, sperren-pruefen. Beim ersten
+   Start holt er das WhatsApp-Plugin aus dem Netz (wie der alte; offline startet er nicht). Warten
+   bis `docker inspect -f '{{.State.Health.Status}}' sales-besitzer-claw` = healthy.
+9. **Modell-Anmeldung** (Betreiber): auf dem Host `claude setup-token`, dann
+   `docker exec -it sales-besitzer-claw openclaw models auth paste-token --provider anthropic`
+   und das Token dort einfuegen (nie in Chats, Logs oder argv).
+10. **WhatsApp koppeln** (Betreiber, Handy): `docker exec -it sales-besitzer-claw openclaw channels
+    login --channel whatsapp`, QR scannen (Verknuepfte Geraete). Das ist eine NEUE Kopplung mit
+    eigener Sitzung - kein Kopieren der alten Session-Dateien.
+11. **Cron umziehen** (Nummer nie ausgeben):
+    ```bash
+    MELDE_AN="$(grep -E '^POST_BESITZER_WHATSAPP=' .env | cut -d= -f2 | cut -d, -f1 | tr -d '\r" ')"
+    CRON_AGENT=besitzer bash deploy/cron-saat.sh sales-besitzer-claw "$MELDE_AN"            # Probelauf
+    CRON_AGENT=besitzer bash deploy/cron-saat.sh sales-besitzer-claw "$MELDE_AN" --wirklich
+    CRON_AGENT=besitzer CRON_ORDNER=deploy/cron-besitzer bash deploy/cron-saat.sh sales-besitzer-claw "$MELDE_AN" --wirklich
+    unset MELDE_AN
+    ```
+    Danach im alten Gateway die Jobs mit Zustellung per WhatsApp abschalten, nicht loeschen
+    (Rueckweg): `docker exec sales-claw openclaw cron list`, je Job
+    `docker exec sales-claw openclaw cron disable <id>`. `docker exec sales-besitzer-claw openclaw
+    cron list` zeigt sie jetzt dort, `post-morgen` (07:30) dazu.
+12. **Pruefen:** `bash deploy/post-besitzer-anbinden.sh --pruefen` muss "Alles ok." melden
+    (WhatsApp-Kanal: alt aus, neu an). Proben:
+    - Der Betreiber schreibt per WhatsApp „Was ist heute wichtig?“. Die Antwort kommt vom Agenten
+      `besitzer` und darf Privates nennen.
+    - Rowboat/Gehirn-Weg: `docker exec sales-claw openclaw mcp probe sales --json` nennt nur
+      `sales__post_*`; `docker exec sales-claw getent hosts sales-post-mcp` findet nichts.
+      Eine Frage nach einer privaten Mail ueber den HTTP-Weg mit `main` liefert nichts Privates.
+    - `docker exec sales-claw printenv POST_BESITZER_MCP_SCHLUESSEL` gibt nichts aus (Exit 1).
+    - `bash deploy/smoke.sh` gruen.
+    - Am naechsten Morgen um 7:30 kommt die Uebersicht.
+13. **Arbeitsbereich nach jedem `update.sh`:** `update.sh` kennt den neuen Gateway nicht. Nach
+    einem Update mit geaenderter `config/workspace/AGENTS.md`:
+    `bash deploy/post-besitzer-anbinden.sh --workspace`.
+
+**Rueckweg** (umgekehrt, jeder Schritt mit Ja des Betreibers):
+1. Im neuen Gateway WhatsApp aus: `docker exec sales-besitzer-claw openclaw config set
+   channels.whatsapp.enabled false`, dann `docker stop sales-besitzer-claw`.
+2. Im alten Gateway WhatsApp an (`... config set channels.whatsapp.enabled true`) und die in
+   Schritt 11 abgeschalteten Jobs wieder einschalten (`openclaw cron enable <id>`).
+   Falls die alte Kopplung inzwischen abgelaufen ist: `channels login` am alten Gateway (QR).
+3. `$C --profile besitzer stop sales-post-mcp`; Container und Volumes bleiben fuer eine Analyse
+   liegen, loeschen nur auf ausdrueckliches Wort.
+4. `sales-claw-sales-mcp:vorher-3c` nur, wenn 3b mit zurueck soll (Abschnitt 3b).
+Daten in `post_mails` werden von 3c nicht veraendert.
+
+**Restrisiken:**
+- Der Agent `besitzer` hat weiter die schreibenden `sales__*`-Werkzeuge (Entwuerfe, Kontakte,
+  Notizen). Kopierte er auf Wunsch des Besitzers Privates dorthin, laege es in der gemeinsamen DB.
+  Der Arbeitsbereich verbietet das ausdruecklich; ein technischer Riegel waere eine Folgestufe.
+- `AGENTS.md` plus Zusatz liegt knapp unter `bootstrapMaxChars` (Stand 01.12.2026: rund 99 300
+  von 100 000 Zeichen). Die Saat bricht laut ab, statt still zu kuerzen.
