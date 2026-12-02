@@ -935,15 +935,15 @@ def test_signatur_ueberlebt_den_dekorator_und_werkzeug_ist_registriert():
 # Eine Zuordnung ergaenzt eine Nummer — sie ueberstimmt sie nicht (23.09.2026)
 # ---------------------------------------------------------------------------
 
-IVAN_NEU = "4917604069019@c.us"
-IVAN_ALT = "4917604069018@c.us"
+IVAN_NEU = "4915100000003@c.us"
+IVAN_ALT = "4915100000004@c.us"
 
 
 def test_eine_veraltete_zuordnung_macht_aus_einem_kontakt_keinen_fremden():
     """Der vom Betreiber gemeldete Fall, gemessen im laufenden Betrieb.
 
-    Am 01.09.2026 hat er gesagt: „4917604069019 gehoert zu dem Kontakt mit
-    4917604069018" — damals stand die alte Nummer am Lead. Am 22.09.2026
+    Am 01.09.2026 hat er gesagt: „4915100000003 gehoert zu dem Kontakt mit
+    4915100000004" — damals stand die alte Nummer am Lead. Am 22.09.2026
     wurde die NEUE Nummer an den Lead geschrieben; seither zeigt dieselbe
     Zuordnung auf eine Nummer, die niemand mehr hat.
 
@@ -952,10 +952,10 @@ def test_eine_veraltete_zuordnung_macht_aus_einem_kontakt_keinen_fremden():
     seiner EIGENEN, am Lead stehenden Nummer wieder in der Einordnungsliste.
     Gemessen am 23.09.2026 gegen den laufenden Dienst:
 
-        direkt              -> Ivan, +4917604069019
-        ueber lid_kanonisch -> 4917604069018@c.us -> None
+        direkt              -> Ivan, +4915100000003
+        ueber lid_kanonisch -> 4915100000004@c.us -> None
     """
-    lead = _lead("Ivan", "+4917604069019")
+    lead = _lead("Ivan", "+4915100000003")
     sammel = _sammel()
     _zuordnung(IVAN_NEU, IVAN_ALT)
     _kundenantwort(sammel, IVAN_NEU, text="Bin dabei")
@@ -977,7 +977,7 @@ def test_ignorieren_bleibt_verweigert_wenn_die_zuordnung_ins_leere_zeigt():
     `bestaetigt=True` stillgelegt werden koennen, und von seinen Nachrichten
     waere danach kein Wort mehr gespeichert worden.
     """
-    _lead("Ivan", "+4917604069019")
+    _lead("Ivan", "+4915100000003")
     sammel = _sammel()
     _zuordnung(IVAN_NEU, IVAN_ALT)
     _kundenantwort(sammel, IVAN_NEU)
