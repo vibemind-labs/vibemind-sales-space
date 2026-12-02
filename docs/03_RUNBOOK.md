@@ -3013,6 +3013,25 @@ Kundenentwürfe nur über die eigenen `SMTP_*` und bleiben ohne sie liegen.
   ```
 - Protokoll: `journalctl -u sales-whatsapp-kopplung -n 50`. Tests:
   `python3 deploy/tests/test_whatsapp_wirt.py` (ohne Docker, ohne Netz).
+- **Besitzer-Chat** (02.12.2026): Wer im Basis-Laden die Rolle `freigeben` hat,
+  sieht auf **WhatsApp** zusätzlich „Besitzer-WhatsApp verbinden“ (dieselbe
+  Hürde wie „Laden anlegen“, `_ADMIN_BASIS_PFADE`). Der Knopf legt eine Zeile
+  mit `art = 'besitzer'` an; der Wirt ruft dafür im Container
+  `<laden>-besitzer-claw` `openclaw gateway call web.login.start` und dann
+  `web.login.wait` (je 15 s, höchstens 3 Minuten) auf und schreibt den QR-Code
+  in die Zeile. Die Oberfläche bekommt weder Netz noch Token zum
+  Besitzer-Gateway; der bleibt loopback, ohne Port und in seinem Netz. Nie mit
+  `force`: ist WhatsApp dort schon verbunden, meldet die Seite nur „Verbunden“
+  und die Kopplung bleibt. Texte des WhatsApp-Plugins (sie nennen die Nummer)
+  kommen nie auf die Seite. Läuft der Gateway nicht, steht das als Fehler da.
+  Höchstens eine offene Anfrage je Art (`whatsapp_kopplung_offen_art_idx`).
+  Ausrollen: `db/provision.sql` einspielen (Spalte `art`, neuer Teilindex),
+  `sales-ui` gedeckelt bauen und neu erzeugen; der Wirt läuft aus dem
+  Checkout und hat den neuen Code nach dem Pull.
+  Bleibt eine Besitzer-Anfrage ohne Scan liegen, nachdem der Kanal vorher
+  lief, kann das Plugin ihn für den QR-Code angehalten haben: dann
+  `docker restart sales-besitzer-claw` (mit Ja des Betreibers, danach
+  sperren-pruefen).
 
 #### Nach einem fehlgeschlagenen Lauf
 
@@ -5019,7 +5038,9 @@ brauchen den Betreiber mit Handy (QR) und seinem Claude-Abo (Token).
 9. **Modell-Anmeldung** (Betreiber): auf dem Host `claude setup-token`, dann
    `docker exec -it sales-besitzer-claw openclaw models auth paste-token --provider anthropic`
    und das Token dort einfuegen (nie in Chats, Logs oder argv).
-10. **WhatsApp koppeln** (Betreiber, Handy): `docker exec -it sales-besitzer-claw openclaw channels
+10. **WhatsApp koppeln** (Betreiber, Handy): in der Oberflaeche auf **WhatsApp** den Knopf
+    „Besitzer-WhatsApp verbinden“ (Rolle `freigeben`, Abschnitt "WhatsApp verbinden — wie es
+    laeuft") oder im Terminal `docker exec -it sales-besitzer-claw openclaw channels
     login --channel whatsapp`, QR scannen (Verknuepfte Geraete). Das ist eine NEUE Kopplung mit
     eigener Sitzung - kein Kopieren der alten Session-Dateien.
 11. **Cron umziehen** (Nummer nie ausgeben):

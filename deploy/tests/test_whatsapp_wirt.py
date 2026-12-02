@@ -2,6 +2,7 @@
 
 Laeuft ohne Abhaengigkeiten:  python3 deploy/tests/test_whatsapp_wirt.py
 """
+import json
 import os
 import stat
 import sys
@@ -187,6 +188,108 @@ class Koppeln(unittest.TestCase):
         self.assertEqual(status, "fehler")
         self.assertNotIn(SCHLUESSEL, fehler)
         self.assertIn("<schluessel>", fehler)
+
+
+QR_A = "data:image/png;base64,QUJD"
+QR_B = "data:image/png;base64,REVG"
+
+
+class BesitzerWelt(FalscheWelt):
+    """Besitzer-Gateway: Antworten von web.login.start/wait als Liste."""
+
+    def __init__(self, start, warten=(), laeuft_gw=True, **kw):
+        super().__init__(anfrage="5678efgh-0000 besitzer", **kw)
+        self.start = start
+        self.warten = list(warten)
+        self.laeuft_gw = laeuft_gw
+        self.calls = []
+
+    def docker(self, *args, eingabe=None, umgebung=None):
+        if args[:1] == ("inspect",) and args[-1] == "ivan-besitzer-claw":
+            self.aufrufe.append(("docker", args))
+            if not self.laeuft_gw:
+                raise RuntimeError("docker inspect scheiterte: No such object")
+            return "true\n"
+        if args[:3] == ("exec", "ivan-besitzer-claw", "openclaw"):
+            self.aufrufe.append(("docker", args))
+            methode = args[5]
+            parameter = json.loads(args[args.index("--params") + 1])
+            self.calls.append((methode, parameter))
+            if methode == "web.login.start":
+                antwort = self.start
+            else:
+                antwort = self.warten.pop(0) if self.warten else {
+                    "connected": False, "message": "Still waiting for the QR scan."}
+            return "Hinweiszeile ohne JSON\n" + json.dumps(antwort) + "\n"
+        return super().docker(*args, eingabe=eingabe, umgebung=umgebung)
+
+
+class KoppelnBesitzer(unittest.TestCase):
+    def test_qr_dann_verbunden(self):
+        welt = BesitzerWelt({"qrDataUrl": QR_A, "message": "Scan this QR"},
+                            warten=[{"connected": False, "qrDataUrl": QR_B,
+                                     "message": "QR refreshed."},
+                                    {"connected": True, "message": "Linked!"}])
+        w.koppeln_laden(welt, laden())
+        self.assertEqual([z[:2] for z in welt.zeilen],
+                         [("qr", QR_A), ("qr", QR_B), ("verbunden", "")])
+        # Nie mit force (loeste eine bestehende Kopplung), wait kennt den letzten Code.
+        self.assertNotIn("force", welt.calls[0][1])
+        self.assertEqual(welt.calls[1][1]["currentQrDataUrl"], QR_A)
+        self.assertEqual(welt.calls[2][1]["currentQrDataUrl"], QR_B)
+        # Kein OpenWA, kein Webhook, kein Compose fuer den Besitzer.
+        self.assertFalse([a for a in welt.aufrufe if a[0] in ("openwa", "bash", "compose")])
+
+    def test_schon_verbunden_ohne_nummer(self):
+        welt = BesitzerWelt({"message": "WhatsApp is already linked (+4915100000001). "
+                                        "Say relink if you want a fresh QR."})
+        w.koppeln_laden(welt, laden())
+        self.assertEqual(welt.zeilen, [("verbunden", "", "")])
+        self.assertEqual(len(welt.calls), 1)
+
+    def test_ohne_scan_laeuft_es_ab(self):
+        welt = BesitzerWelt({"qrDataUrl": QR_A})
+        w.koppeln_laden(welt, laden())
+        self.assertEqual(welt.zeilen[-1], ("abgelaufen", "", w.ABGELAUFEN_TEXT))
+        # Das Fenster ist begrenzt: 3 Minuten in Schritten von 15 s.
+        self.assertEqual(len(welt.calls), 1 + w.KOPPEL_FENSTER_S * 1000 // w.BESITZER_WARTE_MS)
+
+    def test_beendetes_login_bricht_frueh_ab(self):
+        welt = BesitzerWelt({"qrDataUrl": QR_A},
+                            warten=[{"connected": False, "message": "The login QR expired."}])
+        w.koppeln_laden(welt, laden())
+        self.assertEqual(welt.zeilen[-1][0], "abgelaufen")
+        self.assertEqual(len(welt.calls), 2)
+
+    def test_kein_qr_wird_fehler_ohne_nummer(self):
+        welt = BesitzerWelt({"message": "WhatsApp login failed: 4915100000001@s.whatsapp.net "
+                                        "+49 151 00000001"})
+        w.koppeln_laden(welt, laden())
+        status, qr, fehler = welt.zeilen[-1]
+        self.assertEqual((status, qr), ("fehler", ""))
+        self.assertNotIn("00000001", fehler)
+        self.assertIn("<kennung>", fehler)
+
+    def test_kaputter_qr_wird_nicht_geschrieben(self):
+        welt = BesitzerWelt({"qrDataUrl": 'data:image/png;base64,AA" onerror="x'})
+        w.koppeln_laden(welt, laden())
+        self.assertEqual(welt.zeilen[-1][0], "fehler")
+        self.assertFalse([z for z in welt.zeilen if z[0] == "qr"])
+
+    def test_gateway_laeuft_nicht(self):
+        welt = BesitzerWelt({"qrDataUrl": QR_A}, laeuft_gw=False)
+        w.koppeln_laden(welt, laden())
+        self.assertEqual(welt.zeilen[-1][0], "fehler")
+        self.assertIn("Besitzer-Gateway", welt.zeilen[-1][2])
+        self.assertEqual(welt.calls, [])
+
+    def test_alte_anfrage_ohne_art_bleibt_openwa(self):
+        """Vor dem provision.sql-Lauf liefert die Abfrage nur die id."""
+        self.assertEqual(w.offene_anfrage(FalscheWelt(anfrage="abcd-1"), laden()),
+                         ("abcd-1", "openwa"))
+        welt = FalscheWelt()
+        w.offene_anfrage(welt, laden())
+        self.assertIn("to_jsonb(k)->>'art'", welt.aufrufe[0][1])
 
 
 class EnvDatei(unittest.TestCase):

@@ -59,8 +59,9 @@ def test_tabelle_hat_die_erwarteten_spalten():
         "select column_name from information_schema.columns "
         "where table_schema = 'sales_test' and table_name = 'whatsapp_kopplung' "
         "order by ordinal_position")]
+    # `art` (02.12.2026) haengt provision.sql per alter table hinten an.
     assert spalten == ["id", "status", "qr", "fehler", "erstellt_am",
-                       "aktualisiert_am"]
+                       "aktualisiert_am", "art"]
 
 
 def test_status_kennt_nur_die_fuenf_werte():
@@ -182,3 +183,113 @@ def test_ohne_tabelle_bleibt_die_seite_heil(monkeypatch):
     antwort = _get()
     assert antwort.status_code == 200
     assert 'action="/whatsapp/verbinden"' not in antwort.text
+
+
+# --- Besitzer-Chat (02.12.2026) -----------------------------------------------
+# Eigener Gateway sales-besitzer-claw; der Wirt koppelt ihn per
+# `docker exec ... web.login.start`. Hier: Art-Spalte, Rollen-Tor, Anzeige.
+
+BESITZER = "/whatsapp/besitzer-verbinden"
+
+
+@pytest.fixture
+def scharf():
+    vorher = ui.UI_SESSION_SECRET
+    ui.UI_SESSION_SECRET = "test-geheimnis-nur-fuer-die-suite"
+    ui.ANMELDE_BREMSE.update({"fehler": 0, "gesperrt_bis": 0.0})
+    with server.pool.connection() as conn:
+        conn.execute("truncate sales_test.benutzer cascade")
+    yield
+    ui.UI_SESSION_SECRET = vorher
+    ui.ANMELDE_BREMSE.update({"fehler": 0, "gesperrt_bis": 0.0})
+
+
+def _angemeldet(rolle):
+    client = TestClient(ui.app)
+    server._q("insert into benutzer (name, rolle, passwort_hash, aktiv) values "
+              "(%s, %s, %s, true) returning name",
+              ("wa-" + rolle, rolle, ui._passwort_hashen("korrekt-pferd-9")))
+    r = client.post("/login", data={"name": "wa-" + rolle, "passwort": "korrekt-pferd-9",
+                                    "csrf": ui.CSRF_TOKEN},
+                    headers={"host": HOST_OK}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    return client
+
+
+def _besitzer_zeile(status, qr=None, fehler=None):
+    server._q("insert into whatsapp_kopplung (art, status, qr, fehler) "
+              "values ('besitzer', %s, %s, %s) returning id", (status, qr, fehler))
+
+
+def test_art_kennt_nur_openwa_und_besitzer():
+    with pytest.raises(psycopg.errors.CheckViolation):
+        server._q("insert into whatsapp_kopplung (art) values ('irgendwas') returning id")
+
+
+def test_je_art_hoechstens_eine_offene_anfrage():
+    _zeile("angefordert")
+    _besitzer_zeile("angefordert")        # andere Art: erlaubt
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        _besitzer_zeile("qr", QR)
+
+
+def test_besitzer_pfad_nur_freigeben_im_basis_laden(monkeypatch):
+    assert ui._pfad_erlaubt("freigeben", BESITZER) is True
+    assert ui._pfad_erlaubt("lesen", BESITZER) is False
+    assert ui._pfad_erlaubt("kalender", BESITZER) is False
+    assert ui._pfad_erlaubt("", BESITZER) is False
+    monkeypatch.setattr(server, "SCHEMA", "sales_ivan")
+    assert ui._pfad_erlaubt("freigeben", BESITZER) is False
+
+
+def test_ohne_anmeldung_kein_besitzer_knopf():
+    assert f'action="{BESITZER}"' not in _get().text
+
+
+def test_freigeben_sieht_den_knopf_und_legt_eine_anfrage_an(scharf):
+    client = _angemeldet("freigeben")
+    seite = client.get("/whatsapp", headers={"host": HOST_OK}).text
+    assert f'action="{BESITZER}"' in seite
+    # Der Knopf fuer die Nummer des Ladens bleibt daneben bestehen.
+    assert 'action="/whatsapp/verbinden"' in seite
+    for _ in range(2):
+        r = client.post(BESITZER, data={"csrf": ui.CSRF_TOKEN},
+                        headers={"host": HOST_OK}, follow_redirects=False)
+        assert r.status_code == 303
+    zeilen = server._q("select art, status from whatsapp_kopplung")
+    assert [(z["art"], z["status"]) for z in zeilen] == [("besitzer", "angefordert")]
+
+
+def test_lesen_sieht_keinen_knopf_und_darf_nicht(scharf):
+    client = _angemeldet("lesen")
+    seite = client.get("/whatsapp", headers={"host": HOST_OK}).text
+    assert f'action="{BESITZER}"' not in seite
+    r = client.post(BESITZER, data={"csrf": ui.CSRF_TOKEN},
+                    headers={"host": HOST_OK}, follow_redirects=False)
+    assert r.status_code == 403
+    assert server._q("select count(*) n from whatsapp_kopplung")[0]["n"] == 0
+
+
+def test_besitzer_qr_wird_angezeigt_und_laedt_neu(scharf):
+    _besitzer_zeile("qr", QR)
+    antwort = _angemeldet("freigeben").get("/whatsapp", headers={"host": HOST_OK})
+    assert f'src="{QR}"' in antwort.text
+    assert "Besitzer-Chats" in antwort.text
+    assert 'http-equiv="refresh"' in antwort.text
+    assert "data:" in _img_src(antwort)
+
+
+def test_besitzer_anfrage_stoert_die_laden_kopplung_nicht():
+    """Eine offene Besitzer-Anfrage darf den Knopf fuer die Nummer des Ladens
+    nicht verstecken (und ohne Anmeldung nicht als QR erscheinen)."""
+    _besitzer_zeile("qr", QR)
+    seite = _get().text
+    assert 'action="/whatsapp/verbinden"' in seite
+    assert QR not in seite
+
+
+def test_besitzer_fehler_bietet_den_knopf_wieder_an(scharf):
+    _besitzer_zeile("fehler", fehler="Der Besitzer-Gateway läuft nicht.")
+    seite = _angemeldet("freigeben").get("/whatsapp", headers={"host": HOST_OK}).text
+    assert "Der Besitzer-Gateway läuft nicht." in seite
+    assert f'action="{BESITZER}"' in seite

@@ -594,9 +594,16 @@ _KALENDER_ROLLE_PFADE = ("/team/kalender", "/kalender", "/static/kalender",
 # nur im eigenen Laden des Betreibers, nie in einem zweiten.
 # "/einstellungen/kanaele" (24.10.2026, Beitraege auf weitere Kanaele): der
 # Dienst sales-kanaele laeuft nur im Basis-Laden (Praezisierung 5).
+# "/whatsapp/besitzer-verbinden" (02.12.2026): koppelt WhatsApp des privaten
+# Besitzer-Chats (Gateway sales-besitzer-claw, Post-Assistent 3c) - wer dort
+# schreibt, erreicht die private Post des Besitzers. Dieselbe Huerde wie
+# "Laden anlegen"; der Knopf auf /whatsapp erscheint nur, wenn dieser Pfad
+# erlaubt ist.
+_WA_BESITZER_PFAD = "/whatsapp/besitzer-verbinden"
 _ADMIN_BASIS_PFADE = ("/team/laden-anlegen", "/team/tailscale-einladen",
                       "/marketing", "/freigaben/newsletter", "/team/struktur",
-                      "/freigaben/bewerbung", "/einstellungen/kanaele")
+                      "/freigaben/bewerbung", "/einstellungen/kanaele",
+                      _WA_BESITZER_PFAD)
 
 
 # Newsletter-Editor (29.09.2026): die abgeschottete Vorschau (sandbox, eigene
@@ -6127,6 +6134,13 @@ async def whatsapp(request):
     # WhatsApp verbinden (29.09.2026): Selbstbedienung statt Handarbeit.
     kopplung_html, kopplung_wartet = _wa_kopplung_block(sitzung[1] == "gut")
     teile.append(kopplung_html)
+    # WhatsApp des Besitzer-Chats (02.12.2026): eigener Gateway, eigene
+    # Kopplung - nur fuer die Rolle, die "Laden anlegen" sieht.
+    if _pfad_erlaubt(str(request.scope.get("benutzer_rolle") or ""),
+                     _WA_BESITZER_PFAD):
+        besitzer_html, besitzer_wartet = _wa_besitzer_block()
+        teile.append(besitzer_html)
+        kopplung_wartet = kopplung_wartet or besitzer_wartet
 
     # Der Weg vom Handy in die Datenbank — aus der Datenbank selbst
     # beantwortet (29.08.2026). Der Webhook-Endpunkt von OpenWA verlangt
@@ -6217,7 +6231,10 @@ def _wa_kopplung_block(verbunden: bool) -> tuple[str, bool]:
              f'<button class="primaer" type="submit">WhatsApp verbinden'
              f'</button></form>')
     try:
-        zeilen = server._q("select status, qr, fehler from whatsapp_kopplung "
+        # Nur Anfragen fuer die Nummer des Ladens (art 'openwa'); to_jsonb,
+        # damit die Seite auch vor dem provision.sql-Lauf mit `art` heil bleibt.
+        zeilen = server._q("select status, qr, fehler from whatsapp_kopplung k "
+                           "where coalesce(to_jsonb(k)->>'art', 'openwa') = 'openwa' "
                            "order by erstellt_am desc limit 1")
     except psycopg.errors.UndefinedTable:
         # Code ausgeliefert, db/provision.sql noch nicht eingespielt: die
@@ -6252,6 +6269,68 @@ def _wa_kopplung_block(verbunden: bool) -> tuple[str, bool]:
             '<p>Verbinde die WhatsApp-Nummer, über die dieser Laden '
             'schreibt. Du brauchst dafür nur dein Handy.</p>'
             f'{grund}{knopf}</div>'), False
+
+
+def _wa_besitzer_block() -> tuple[str, bool]:
+    """Knopf, Wartehinweis oder QR-Code fuer WhatsApp des Besitzer-Chats.
+    Dieselben Zustaende wie _wa_kopplung_block; den QR-Code schreibt der
+    Wirt (deploy/whatsapp_wirt.py, `docker exec ... web.login.start`) - die
+    Oberflaeche hat keinen Weg zum Besitzer-Gateway."""
+    titel = "<h2>WhatsApp des Besitzer-Chats</h2>"
+    knopf = (f'<form method="post" action="{_WA_BESITZER_PFAD}">'
+             f'<input type="hidden" name="csrf" value="{_e(CSRF_TOKEN)}">'
+             f'<button type="submit">Besitzer-WhatsApp verbinden</button></form>')
+    try:
+        zeilen = server._q("select status, qr, fehler from whatsapp_kopplung k "
+                           "where to_jsonb(k)->>'art' = 'besitzer' "
+                           "order by erstellt_am desc limit 1")
+    except psycopg.errors.UndefinedTable:
+        return "", False
+    z = zeilen[0] if zeilen else None
+    if z and z["status"] == "angefordert":
+        return (f'<div class="karte">{titel}<p>Wird vorbereitet … der '
+                f'QR-Code erscheint hier gleich.</p></div>'), True
+    if z and z["status"] == "qr":
+        qr = str(z["qr"] or "")
+        bild = (f'<img class="qr" src="{_e(qr)}" alt="QR-Code zum Koppeln '
+                f'des Besitzer-Chats" width="264" height="264">'
+                if _QR_MUSTER.match(qr) else
+                '<p class="meta">Der QR-Code kommt gleich …</p>')
+        return (f'<div class="karte">{titel}'
+                '<ol class="schritte"><li>WhatsApp auf dem Handy des '
+                'Besitzers öffnen.</li>'
+                '<li>Einstellungen → <b>Verknüpfte Geräte</b> → '
+                '„Gerät hinzufügen".</li>'
+                '<li>Diesen Code scannen. Er erneuert sich von selbst.</li>'
+                f'</ol>{bild}</div>'), True
+    if z and z["status"] == "verbunden":
+        return (f'<div class="karte">{titel}<p>Verbunden. Der Besitzer '
+                f'schreibt ab jetzt per WhatsApp mit seinem privaten '
+                f'Assistenten.</p></div>'), False
+    grund = ""
+    if z and z["status"] in ("abgelaufen", "fehler"):
+        text = z["fehler"] or "Das hat nicht geklappt."
+        grund = (f'<p class="warnung">{_e(text)} '
+                 f'Einfach noch einmal versuchen.</p>')
+    return (f'<div class="karte">{titel}'
+            '<p>Der private Besitzer-Chat hat eine eigene WhatsApp-Kopplung. '
+            'Nur das Handy des Besitzers koppeln: wer über diese Verbindung '
+            'schreibt, erreicht seine private Post.</p>'
+            f'{grund}{knopf}</div>'), False
+
+
+@_gesichert_seite
+async def aktion_whatsapp_besitzer_verbinden(request):
+    """Legt eine Anfrage der Art 'besitzer' an; hoechstens eine offene je
+    Art (Teilindex). Erreichbar nur ueber _pfad_erlaubt (Rolle freigeben im
+    Basis-Laden), wie die Admin-Auftraege."""
+    form = await request.form()
+    if not _csrf_ok(form):
+        return _fehlerseite(403, "Abgewiesen",
+                            "Fehlende oder falsche CSRF-Marke.")
+    server._q("insert into whatsapp_kopplung (art) values ('besitzer') "
+              "on conflict do nothing")
+    return RedirectResponse("/whatsapp", status_code=303)
 
 
 @_gesichert_seite
@@ -10416,6 +10495,7 @@ app = Starlette(routes=[
           methods=["POST"]),
     Route("/whatsapp", whatsapp),
     Route("/whatsapp/verbinden", aktion_whatsapp_verbinden, methods=["POST"]),
+    Route(_WA_BESITZER_PFAD, aktion_whatsapp_besitzer_verbinden, methods=["POST"]),
     Route("/kontakte/wiederherstellen", aktion_kontakt_wiederherstellen,
           methods=["POST"]),
     Route("/kontakte/profil-anfordern", aktion_profil_anfordern,

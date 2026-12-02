@@ -93,7 +93,9 @@ jobs:
   # portablen Compose- und Preflight-Vertraege, darunter die Wache gegen
   # einen startbaren sales-linkedin-Geist und die restart-Politik. Seit
   # 23.10.2026 dazu deploy/smoke.sh Abschnitt 15 (UI_SESSION_SECRET nur fuer
-  # Laden-Oberflaechen) — bringt seine eigenen bash-Attrappen mit.
+  # Laden-Oberflaechen) — bringt seine eigenen bash-Attrappen mit. Seit
+  # 02.12.2026 dazu deploy/tests/test_whatsapp_wirt.py (Wirt der Kopplung,
+  # ohne Docker, Netz und DB; Besitzer-Gateway per gateway call).
   host-suite:
     runs-on: ubuntu-latest
     steps:
@@ -108,4 +110,5 @@ jobs:
           python -m pytest scripts/tests/test_proxmox_compose.py
           scripts/tests/test_proxmox_preflight.py
           scripts/tests/test_smoke_ui_session_secret.py
+          deploy/tests/test_whatsapp_wirt.py
           sales-ki/tests -q --tb=short

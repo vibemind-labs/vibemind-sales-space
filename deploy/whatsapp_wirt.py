@@ -13,10 +13,21 @@
       whatsapp_kopplung), schreibt bis zu 3 Minuten lang den aktuellen
       QR-Code in dieselbe Zeile und bindet nach dem Scan den Webhook an und
       startet Posteingang und Versand.
+      Anfragen der Art 'besitzer' (02.12.2026) koppeln stattdessen den
+      WhatsApp-Kanal des Besitzer-Gateways <laden>-besitzer-claw (Post-
+      Assistent 3c): `docker exec ... openclaw gateway call web.login.start`
+      und `web.login.wait`, QR-Code ebenfalls in die Zeile.
 
 WARUM HIER UND NICHT IN DER OBERFLAECHE: OpenWA gibt den QR-Code nur einem
 Schluessel, der auch senden darf (OPERATOR). Die Oberflaeche hat bewusst
 keinen solchen (T5a) — das Freigabe-Tor ist die Datenbank.
+
+BESITZER-GATEWAY: Er bleibt loopback, ohne Port, in eigenem Netz; die
+Oberflaeche erreicht ihn nie. Nur dieser Wirt spricht ihn an, und nur ueber
+`docker exec` mit dem CLI im Container (dessen Token bleibt dort). Nie mit
+`force`: das loeste eine bestehende Kopplung. Die Texte des WhatsApp-
+Plugins kommen nie auf die Seite (sie nennen die verbundene Nummer), nur
+eigene Saetze.
 
 GEHEIMNISSE: Schluessel gehen nie ueber argv und nie in eine Ausgabe. An
 psql gehen Werte ueber die Prozessumgebung und \\getenv, an OpenWA ueber
@@ -40,6 +51,8 @@ DB_CONTAINER = "debian-supabase-db-1"
 KOPPEL_FENSTER_S = 180
 TAKT_S = 3
 ABGELAUFEN_TEXT = "Kein Scan innerhalb von 3 Minuten."
+BESITZER_WARTE_MS = 15000
+_QR_DATENURL = re.compile(r"^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$")
 
 
 # --- Umgebungsdateien ---------------------------------------------------------
@@ -89,6 +102,10 @@ class Laden:
     def compose_env(self) -> list[str]:
         # Der Basis-Laden hat keine eigene Umgebungsdatei: Compose liest .env.
         return [] if self.basis else ["--env-file", str(self.envdatei)]
+
+    @property
+    def besitzer_gateway(self) -> str:
+        return f"{self.name}-besitzer-claw"
 
     @property
     def sitzungsname(self) -> str:
@@ -259,18 +276,25 @@ def einrichten(welt: Welt, laden: Laden) -> bool:
 
 # --- koppeln -------------------------------------------------------------------
 
-def offene_anfrage(welt: Welt, laden: Laden) -> str | None:
+def offene_anfrage(welt: Welt, laden: Laden) -> tuple[str, str] | None:
+    """(id, art) der aeltesten offenen Anfrage. `art` ueber to_jsonb: so
+    laeuft der Wirt auch, solange provision.sql die Spalte noch nicht hat
+    (dann ist jede Anfrage 'openwa')."""
     try:
         roh = welt.sql(
-            "select id from :\"schema\".whatsapp_kopplung "
-            "where status in ('angefordert','qr') "
-            "order by erstellt_am limit 1;\n",
+            "select k.id || ' ' || coalesce(to_jsonb(k)->>'art', 'openwa') "
+            "from :\"schema\".whatsapp_kopplung k "
+            "where k.status in ('angefordert','qr') "
+            "order by k.erstellt_am limit 1;\n",
             {"schema": laden.schema}).strip()
     except RuntimeError as e:
         if "does not exist" in str(e):
             return None     # provision.sql noch nicht eingespielt
         raise
-    return roh or None
+    if not roh:
+        return None
+    kennung, _, art = roh.partition(" ")
+    return kennung, (art or "openwa")
 
 
 def zeile_setzen(welt: Welt, laden: Laden, anfrage: str, status: str,
@@ -318,11 +342,94 @@ def abschliessen(welt: Welt, laden: Laden, schluessel: str,
     webhook_anbinden(welt, laden, schluessel, sitzung)
 
 
-def koppeln_laden(welt: Welt, laden: Laden) -> None:
-    anfrage = offene_anfrage(welt, laden)
-    if not anfrage:
+def ohne_nummern(text: str) -> str:
+    """Telefonnummern und WhatsApp-Kennungen aus Fehlertexten."""
+    text = re.sub(r"\S+@(s\.whatsapp\.net|c\.us|lid)\b", "<kennung>", text)
+    return re.sub(r"\+?\d[\d ]{5,}\d", "<nummer>", text)
+
+
+def gateway_aufruf(welt: Welt, gateway: str, methode: str,
+                   parameter: dict) -> dict:
+    """Eine Methode des Besitzer-Gateways ueber das CLI im Container.
+    Das CLI liest Adresse und Token aus der Konfiguration DORT."""
+    roh = welt.docker("exec", gateway, "openclaw", "gateway", "call", methode,
+                      "--params", json.dumps(parameter), "--json",
+                      "--timeout", str(int(parameter.get("timeoutMs", 10000))
+                                       + 15000))
+    start = roh.find("{")
+    try:
+        antwort = json.loads(roh[start:]) if start >= 0 else None
+    except ValueError:
+        antwort = None
+    if not isinstance(antwort, dict):
+        raise RuntimeError(f"{methode} gab keine lesbare Antwort.")
+    return antwort
+
+
+def koppeln_besitzer(welt: Welt, laden: Laden, anfrage: str) -> None:
+    gw = laden.besitzer_gateway
+    try:
+        laeuft = welt.docker("inspect", "-f", "{{.State.Running}}", gw).strip()
+    except RuntimeError:
+        laeuft = "fehlt"
+    if laeuft != "true":
+        zeile_setzen(welt, laden, anfrage, "fehler",
+                     fehler="Der Besitzer-Gateway läuft nicht (Runbook, "
+                            "Post-Assistent 3c/3d).")
+        melde(f"{laden.name}: Besitzer-Gateway laeuft nicht")
         return
-    melde(f"{laden.name}: Anfrage {anfrage[:8]}")
+    # Ohne force: ist WhatsApp schon verbunden, antwortet das Plugin nur mit
+    # einem Satz und laesst die Kopplung in Ruhe.
+    start = gateway_aufruf(welt, gw, "web.login.start", {"timeoutMs": 30000})
+    qr = str(start.get("qrDataUrl") or "")
+    satz = str(start.get("message") or "")
+    if start.get("connected") or "already linked" in satz \
+            or "recovered the existing" in satz:
+        zeile_setzen(welt, laden, anfrage, "verbunden")
+        melde(f"{laden.name}: Besitzer-WhatsApp verbunden")
+        return
+    if not _QR_DATENURL.match(qr):
+        zeile_setzen(welt, laden, anfrage, "fehler",
+                     fehler="WhatsApp hat keinen QR-Code geliefert: "
+                            + ohne_nummern(satz)[:200])
+        melde(f"{laden.name}: Besitzer ohne QR-Code")
+        return
+    zeile_setzen(welt, laden, anfrage, "qr", qr=qr)
+    for _ in range(KOPPEL_FENSTER_S * 1000 // BESITZER_WARTE_MS):
+        warte = gateway_aufruf(welt, gw, "web.login.wait",
+                               {"timeoutMs": BESITZER_WARTE_MS,
+                                "currentQrDataUrl": qr})
+        if warte.get("connected"):
+            zeile_setzen(welt, laden, anfrage, "verbunden")
+            melde(f"{laden.name}: Besitzer-WhatsApp verbunden")
+            return
+        neu = str(warte.get("qrDataUrl") or "")
+        if neu != qr and _QR_DATENURL.match(neu):
+            qr = neu
+            zeile_setzen(welt, laden, anfrage, "qr", qr=qr)
+            continue
+        satz = str(warte.get("message") or "")
+        if "Still waiting" not in satz and "QR refreshed" not in satz:
+            break       # abgelaufen, ersetzt oder ohne Verbindung beendet
+    zeile_setzen(welt, laden, anfrage, "abgelaufen", fehler=ABGELAUFEN_TEXT)
+    melde(f"{laden.name}: Besitzer abgelaufen")
+
+
+def koppeln_laden(welt: Welt, laden: Laden) -> None:
+    offen = offene_anfrage(welt, laden)
+    if not offen:
+        return
+    anfrage, art = offen
+    melde(f"{laden.name}: Anfrage {anfrage[:8]} ({art})")
+    if art == "besitzer":
+        try:
+            koppeln_besitzer(welt, laden, anfrage)
+        except Exception as e:  # noqa: BLE001 — jeder Fehler landet auf der Seite
+            text = ohne_nummern(str(e))[:300]
+            zeile_setzen(welt, laden, anfrage, "fehler",
+                         fehler=f"Das Verbinden ist gescheitert: {text}")
+            melde(f"{laden.name}: FEHLER {text}")
+        return
     try:
         einrichten(welt, laden)
         werte = env_lesen(laden.envdatei)

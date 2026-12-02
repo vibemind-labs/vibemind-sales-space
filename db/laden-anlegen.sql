@@ -69,6 +69,10 @@ create table if not exists :"schema".benutzer_mails   (like sales.benutzer_mails
 
 -- WhatsApp verbinden (29.09.2026): Anfrage + QR-Code, siehe db/provision.sql.
 -- `including all` bringt CHECK und den Teilindex (eine offene Anfrage) mit.
+-- Seit 02.12.2026 auch die Spalte `art` ('openwa'/'besitzer') samt CHECK und
+-- dem Teilindex je Art - provision.sql laeuft vor diesem Skript (Basis-Laden).
+-- Laeden, deren Tabelle schon vorher bestand, ruestet provision.sql nach
+-- (Schleife ueber alle Laden-Schemas).
 create table if not exists :"schema".whatsapp_kopplung (like sales.whatsapp_kopplung including all);
 
 -- Schlussfix-Welle 24.09.2026, Befund 4: `like ... including all` kopiert

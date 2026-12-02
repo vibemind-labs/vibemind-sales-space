@@ -662,8 +662,23 @@ begin
         fehler text,
         erstellt_am timestamptz not null default now(),
         aktualisiert_am timestamptz not null default now())$t$, s);
-    execute format('create unique index if not exists whatsapp_kopplung_offen_idx '
-                   'on %I.whatsapp_kopplung ((true)) '
+    -- Art der Kopplung (02.12.2026): 'openwa' = Nummer des Ladens (wie
+    -- bisher), 'besitzer' = WhatsApp des Besitzer-Gateways <laden>-besitzer-
+    -- claw (Post-Assistent 3c). Der Wirt holt dessen QR-Code per
+    -- `docker exec ... openclaw gateway call web.login.start`; die
+    -- Oberflaeche bekommt weder Netz noch Token zum Besitzer-Gateway.
+    -- Bestehende Zeilen werden 'openwa' (Vorgabe). Hoechstens EINE offene
+    -- Anfrage je Art: der alte Teilindex ueber ((true)) wird durch einen
+    -- ueber (art) ersetzt.
+    execute format('alter table %I.whatsapp_kopplung '
+                   'add column if not exists art text not null default ''openwa''', s);
+    execute format('alter table %I.whatsapp_kopplung '
+                   'drop constraint if exists whatsapp_kopplung_art_check', s);
+    execute format($chk$alter table %I.whatsapp_kopplung add constraint whatsapp_kopplung_art_check
+      check (art in ('openwa','besitzer'))$chk$, s);
+    execute format('drop index if exists %I.whatsapp_kopplung_offen_idx', s);
+    execute format('create unique index if not exists whatsapp_kopplung_offen_art_idx '
+                   'on %I.whatsapp_kopplung (art) '
                    'where status in (''angefordert'',''qr'')', s);
     -- Rechte der Laden-Rolle hier statt nur in laden-anlegen.sql: sonst
     -- bekaemen bestehende Laeden (Ivan) die Tabelle ohne Zugriff — genau
