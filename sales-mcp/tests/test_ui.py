@@ -3394,7 +3394,7 @@ def test_nachrichtenliste_zeigt_alle_chronologisch_und_nur_eigene(
     sammel = _sammel()
     _kundenantwort(sammel, text="Erste Nachricht", absender=SOPHIE_LID)
     _kundenantwort(sammel, text="Zweite Nachricht", absender=SOPHIE_LID)
-    _kundenantwort(sammel, text="Fremder Faden", absender="4915205134135@c.us")
+    _kundenantwort(sammel, text="Fremder Faden", absender="4915100000005@c.us")
     seite = _get(f"/einordnung/nachrichten/{SOPHIE_KENNUNG}").text
     assert "Erste Nachricht" in seite and "Zweite Nachricht" in seite
     assert seite.index("Erste Nachricht") < seite.index("Zweite Nachricht")

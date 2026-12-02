@@ -6530,9 +6530,9 @@ def lead_zu_kennung(kennung):
     Betreiber gemeldet hat — „manchmal kommt Ivan zum Einordnen, obwohl er
     schon einen Kontakt hat":
 
-        Kennung             4917604069019@c.us
-        direkt           -> Ivan, +4917604069019          (sein Kontakt)
-        ueber lid_kanonisch -> 4917604069018@c.us -> None (niemand mehr)
+        Kennung             4915100000003@c.us
+        direkt           -> Ivan, +4915100000003          (sein Kontakt)
+        ueber lid_kanonisch -> 4915100000004@c.us -> None (niemand mehr)
 
     Am 01.09.2026 zeigte die Zuordnung von seiner NEUEN Nummer auf seine ALTE,
     denn damals stand die alte am Kontakt. Am 22.09.2026 wurde die neue Nummer

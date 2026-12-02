@@ -502,8 +502,8 @@ def lead_zu_nummer(chat_id: str):
     Zusage, die `eingang_einordnen` dem Betreiber woertlich gibt („Kuenftige
     Nachrichten von dieser Kennung laufen zum Kontakt mit dieser Nummer"), fuer
     jede Kennung unwahr, die selbst schon eine Nummer war. GEMESSEN am echten
-    Bestand: am 01.09.2026 ordnete der Betreiber `4917604069019` dem Kontakt
-    hinter `4917604069018@c.us` zu; bis zum 22.09.2026 landeten trotzdem 217
+    Bestand: am 01.09.2026 ordnete der Betreiber `4915100000003` dem Kontakt
+    hinter `4915100000004@c.us` zu; bis zum 22.09.2026 landeten trotzdem 217
     Nachrichten desselben Menschen am Sammelkontakt, und er kam immer wieder
     zum Einordnen. Ein Mensch mit zwei Nummern hatte in diesem System keinen
     Platz — `leads.phone` ist EINE Spalte.

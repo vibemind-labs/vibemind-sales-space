@@ -132,13 +132,13 @@ def test_bericht_zeigt_kennungen_mit_quelle_und_kontakt():
 
 def test_bericht_findet_den_widerspruch():
     """Der gefaehrliche Fall: eine LID, zwei verschiedene Rufnummern."""
-    _zuordnung("245745328336963", "4915228908100@c.us", "openwa")
+    _zuordnung("245745328336963", "4915100000006@c.us", "openwa")
     _zuordnung("245745328336963", "4917604069015@c.us", "betreiber")
     b = json.loads(server.kennungen_bericht())
     assert len(b["widersprueche"]) == 1
     w = b["widersprueche"][0]
     assert w["lid"] == "245745328336963"
-    assert w["ziele"] == ["4915228908100@c.us", "4917604069015@c.us"]
+    assert w["ziele"] == ["4915100000006@c.us", "4917604069015@c.us"]
     assert w["quellen"] == ["openwa", "betreiber"]
     # Die spaetere gewinnt — genau das macht den Fall gefaehrlich.
     assert w["gewonnen_hat"] == "4917604069015@c.us"
