@@ -111,4 +111,5 @@ jobs:
           scripts/tests/test_proxmox_preflight.py
           scripts/tests/test_smoke_ui_session_secret.py
           deploy/tests/test_whatsapp_wirt.py
+          deploy/tests/test_smoke_medien.py
           sales-ki/tests -q --tb=short

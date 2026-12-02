@@ -519,6 +519,8 @@ fi
 # 12b) Medienordner sind je Laden verschieden (23.09.2026). Gemessen am
 # laufenden Container, nicht an der Umgebungsdatei: entscheidend ist, was
 # tatsaechlich eingehaengt ist. Je Laden laeuft genau ein *-mcp.
+# Container OHNE Medienordner (event-mcp, seit 3c sales-post-mcp) zaehlen
+# nicht mit (02.12.2026): zwei leere Quellen ergaben sonst "geteilt: []".
 echo "== Medienordner sind je Laden verschieden =="
 if [ "$MODUS" = "basis" ]; then
   melde "medien je laden" "uebersprungen (--nur-basis; volle Pruefung ueber deploy/wache.sh alle 15 Minuten)"
@@ -527,7 +529,8 @@ else
   quellen="$(
     for c in $mcp_container; do
       for ziel in /media /media-erzeugt; do
-        printf '[%s]\n' "$(docker inspect "$c" --format "{{range .Mounts}}{{if eq .Destination \"$ziel\"}}{{.Source}}{{end}}{{end}}")"
+        quelle="$(docker inspect "$c" --format "{{range .Mounts}}{{if eq .Destination \"$ziel\"}}{{.Source}}{{end}}{{end}}")"
+        [ -z "$quelle" ] || printf '[%s]\n' "$quelle"
       done
     done | sort
   )"
