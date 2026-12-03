@@ -119,6 +119,13 @@ WHISPER="$(block vexa-lite-whisper)"
 echo "$WHISPER" | grep -qE 'WHISPER__MODEL:[[:space:]]*"?Systran/faster-whisper-small"?[[:space:]]*$' || fehler "Whisper-Modell nicht Systran/faster-whisper-small"
 if echo "$WHISPER" | grep -q 'curl'; then fehler "Whisper-Healthcheck nutzt curl (nicht im Image)"; fi
 echo "$WHISPER" | grep -q 'python3.* -c' || fehler "Whisper-Healthcheck ohne python3"
+# Spracherkennung regulaer auf dem GPU-Rechner: der CPU-Container ist nur noch
+# Rueckweg (Profil whisper-vm), vexa-lite wartet nicht auf ihn, und die Adresse
+# kommt aus der .env (nie fest im Repo).
+echo "$WHISPER" | grep -qE '^[[:space:]]+profiles:[[:space:]]*\["whisper-vm"\][[:space:]]*$' || fehler "vexa-lite-whisper nicht im Profil whisper-vm"
+if echo "$LITE" | grep -qE '^[[:space:]]+vexa-lite-whisper:'; then fehler "vexa-lite haengt per depends_on an vexa-lite-whisper"; fi
+echo "$LITE" | grep -qE 'TRANSCRIPTION_SERVICE_URL:[[:space:]]*"?\$\{VEXA_TRANSCRIPTION_URL:-http://vexa-lite-whisper:8000\}"?[[:space:]]*$'   || fehler "TRANSCRIPTION_SERVICE_URL nicht \${VEXA_TRANSCRIPTION_URL:-http://vexa-lite-whisper:8000}"
+grep -qE '^#VEXA_TRANSCRIPTION_URL=' "$BEISPIEL" || fehler ".env.example nennt VEXA_TRANSCRIPTION_URL nicht (auskommentiert)"
 # Tor-Dienst: einziger an sales-claw_default, mit Alias vexa-lite, schreibgeschuetzte Konfiguration.
 TOR="$(block vexa-tor)"
 echo "$TOR" | grep -qE '^[[:space:]]+salesclaw:[[:space:]]*$' || fehler "vexa-tor haengt nicht an sales-claw_default (Schluessel salesclaw)"

@@ -331,3 +331,35 @@ def test_i9_nicht_erreichbar_einmal_je_wechsel(stub, monkeypatch, caplog):
     warn = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warn) == 2
     assert SCHLUESSEL not in caplog.text
+
+
+# ---------- Spracherkennung am PC (03.12.2026) ----------
+
+def test_spracherkennung_ohne_pruef_url_keine_pruefung(monkeypatch):
+    monkeypatch.delenv("VEXA_STT_PRUEF_URL", raising=False)
+    assert vexa.spracherkennung_erreichbar() is None
+
+
+def test_spracherkennung_erreichbar_fragt_health(stub, monkeypatch):
+    monkeypatch.setenv("VEXA_STT_PRUEF_URL",
+                       f"http://127.0.0.1:{stub.server_address[1]}/")
+    assert vexa.spracherkennung_erreichbar() is True
+    methode, pfad, key, _ = stub.anfragen[0]
+    # Nur /health, und der Vexa-Schluessel geht nie an die Spracherkennung.
+    assert (methode, pfad, key) == ("GET", "/health", None)
+
+
+def test_spracherkennung_fehlerstatus_ist_nicht_erreichbar(stub, monkeypatch):
+    stub.antworten[("GET", "/health")] = (503, {})
+    monkeypatch.setenv("VEXA_STT_PRUEF_URL", f"http://127.0.0.1:{stub.server_address[1]}")
+    assert vexa.spracherkennung_erreichbar() is False
+
+
+def test_spracherkennung_aus_wirft_nicht_und_loggt_keine_adresse(monkeypatch, caplog):
+    # Port 9 (discard) ist lokal zu: Verbindung abgelehnt = PC aus.
+    adresse = "http://127.0.0.1:9"
+    monkeypatch.setenv("VEXA_STT_PRUEF_URL", adresse)
+    monkeypatch.setenv("VEXA_STT_PRUEF_TIMEOUT_S", "2")
+    with caplog.at_level(logging.WARNING, logger="vexa"):
+        assert vexa.spracherkennung_erreichbar() is False
+    assert "nicht erreichbar" in caplog.text and "127.0.0.1" not in caplog.text

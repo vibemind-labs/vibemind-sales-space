@@ -1661,3 +1661,27 @@ def test_bot_start_schliesst_keine_pause_die_zwischen_claim_und_schliessen_kommt
     monkeypatch.setattr(server, "_q", echt)
     zeilen = echt("select bis is null as offen from termin_pausen where uid = 'u1'")
     assert [z["offen"] for z in zeilen] == [True]
+
+
+# ---------- Spracherkennung am PC (03.12.2026) ----------
+
+def test_bot_ohne_spracherkennung_warnt_einmal_und_schickt_keinen_bot(fake, monkeypatch):
+    monkeypatch.setattr(vexa, "spracherkennung_erreichbar", lambda: False)
+    _akte("u1", beginn=JETZT + timedelta(seconds=30))
+    termin_takt.runde(JETZT)
+    termin_takt.runde(JETZT)                       # zweiter Takt: keine zweite Warnung
+    assert fake.anzahl("bot") == 0
+    z = _zeile("u1")
+    assert (z["status"], z["status_grund"]) == ("ohne_aufnahme", termin_takt.STT_AUS_GRUND)
+    assert z["vexa_meeting_id"] is None
+    assert TELEGRAM.count(termin_takt.STT_AUS_TEXT) == 1
+
+
+@pytest.mark.parametrize("zustand", [True, None])
+def test_bot_mit_spracherkennung_oder_ohne_pruefung_startet(fake, monkeypatch, zustand):
+    monkeypatch.setattr(vexa, "spracherkennung_erreichbar", lambda: zustand)
+    _akte("u1", beginn=JETZT + timedelta(seconds=30))
+    termin_takt.runde(JETZT)
+    assert fake.anzahl("bot") == 1
+    assert _zeile("u1")["status"] == "wartet_auf_einlass"
+    assert termin_takt.STT_AUS_TEXT not in TELEGRAM

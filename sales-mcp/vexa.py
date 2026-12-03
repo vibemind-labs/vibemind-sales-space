@@ -76,6 +76,32 @@ def konfiguriert() -> bool:
     return bool(_schluessel())
 
 
+def spracherkennung_erreichbar() -> bool | None:
+    """Ist die Spracherkennung, die vexa-lite benutzt, gerade erreichbar?
+
+    Seit 03.12.2026 laeuft sie (faster-whisper) auf der Grafikkarte des PCs,
+    nicht mehr auf der VM. Ist der PC aus, kaeme ein Bot ohne Mitschrift ins
+    Gespraech. VEXA_STT_PRUEF_URL ist die Basis-URL dieses Dienstes (aus der
+    .env, nie im Repo); leer = keine Pruefung (None), etwa solange die
+    Spracherkennung noch neben vexa-lite auf der VM laeuft.
+    Fragt GET <basis>/health (antwortet ohne geladenes Modell). Wirft nie;
+    geloggt wird nur das Ergebnis, nie die Adresse.
+    """
+    basis = os.environ.get("VEXA_STT_PRUEF_URL", "").strip().rstrip("/")
+    if not basis:
+        return None
+    try:
+        req = urllib.request.Request(basis + "/health", method="GET")
+        with urllib.request.urlopen(
+                req, timeout=_zahl("VEXA_STT_PRUEF_TIMEOUT_S", 5)) as antwort:
+            ok = antwort.status == 200
+    except Exception:  # noqa: BLE001 - jede Stoerung heisst "nicht erreichbar"
+        ok = False
+    if not ok:
+        log.warning("Spracherkennung fuer Vexa nicht erreichbar")
+    return ok
+
+
 def _zahl(name: str, standard: int) -> int:
     try:
         return int(os.environ.get(name, "") or standard)

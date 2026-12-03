@@ -176,6 +176,9 @@ def _briefing(jetzt: datetime) -> int:
 
 # ---------- 3. Bot ----------
 
+STT_AUS_GRUND = "Spracherkennung nicht erreichbar (PC aus)"
+STT_AUS_TEXT = "Mitschrift nicht möglich, PC aus. Der Termin läuft ohne Mitschrift-Bot."
+
 def _bot_starten(uid: str, link: str, jetzt: datetime) -> None:
     if termin_akte.hat_gesperrte(uid):
         termin_akte.status_wechseln(uid, ("geplant",), "ohne_aufnahme",
@@ -204,6 +207,16 @@ def _bot_starten(uid: str, link: str, jetzt: datetime) -> None:
               "where uid = %s and bis is null "
               "and von < (select bot_geschickt_am from termin_akten where uid = %s) "
               "returning id", (uid, uid))
+    # Spracherkennung am PC (03.12.2026): ist sie nicht erreichbar, kaeme der
+    # Bot ohne Mitschrift ins Gespraech. Dann kein Bot, die Akte endet ohne
+    # Aufnahme und der Betreiber bekommt EINE Telegram-Warnung (die Akte steht
+    # danach nicht mehr auf 'wartet_auf_einlass', ein zweiter Takt findet sie
+    # nicht wieder). Der Termin selbst laeuft normal weiter.
+    if vexa.spracherkennung_erreichbar() is False:
+        if termin_akte.status_wechseln(uid, ("wartet_auf_einlass",), "ohne_aufnahme",
+                                       STT_AUS_GRUND):
+            betreiber_hinweis.senden(STT_AUS_TEXT)
+        return
     try:
         m = vexa.bot_schicken(link)
     except vexa.VexaFehler:

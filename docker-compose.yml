@@ -823,6 +823,10 @@ services:
       VEXA_TIMEOUT_S: ${VEXA_TIMEOUT_S:-20}
       VEXA_LOBBY_WARTEN_MS: ${VEXA_LOBBY_WARTEN_MS:-1800000}
       VEXA_STILLE_NACH_ENDE_MIN: ${VEXA_STILLE_NACH_ENDE_MIN:-10}
+      # Vorpruefung der Spracherkennung (GPU-Rechner) vor jedem Bot: Basisadresse,
+      # geprueft wird <adresse>/health. Leer = keine Pruefung. Nicht erreichbar =
+      # kein Bot, Akte ohne_aufnahme, eine Warnung an den Betreiber.
+      VEXA_STT_PRUEF_URL: ${VEXA_STT_PRUEF_URL:-}
       OLLAMA_URL: ${OLLAMA_URL:-}
       OLLAMA_MODELL: ${OLLAMA_MODELL:-}
       OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-300}

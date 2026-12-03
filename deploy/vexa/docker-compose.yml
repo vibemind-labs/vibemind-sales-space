@@ -7,8 +7,11 @@
 # LOCAL_STT=1) — Umgebung, Volumes und Pruefungen sind von dort uebernommen.
 # Ein Container "vexa-lite" mit Prozess-Backend: die Bots laufen als
 # Kindprozesse im Container, kein Docker-Socket. Postgres und Speicher
-# (versitygw) sind Beistellcontainer, die Spracherkennung (faster-whisper,
-# CPU) ebenfalls.
+# (versitygw) sind Beistellcontainer. Die Spracherkennung (faster-whisper)
+# laeuft auf dem GPU-Rechner des Betreibers, nicht mehr auf der VM: Adresse in
+# VEXA_TRANSCRIPTION_URL (deploy/vexa/.env). Ohne die Variable gilt der alte
+# CPU-Beistellcontainer vexa-lite-whisper; der startet nur noch mit
+# --profile whisper-vm (Rueckweg, Runbook).
 #
 #   cd ~/sales-claw/deploy/vexa
 #   bash ../vexa-anbinden.sh                 # 1. Aufruf legt nur die .env an
@@ -99,7 +102,11 @@ services:
       retries: 12
       start_period: 10s
 
-  # Spracherkennung: faster-whisper auf der CPU, Modell small (Spec 5.4). Der
+  # Rueckweg-Spracherkennung (Profil whisper-vm): faster-whisper auf der CPU der
+  # VM, Modell small (Spec 5.4). Regulaer laeuft dasselbe Modell mit CUDA auf
+  # dem GPU-Rechner (VEXA_TRANSCRIPTION_URL). Starten nur mit
+  #   docker compose -f docker-compose.yml -p vexa --profile whisper-vm up -d vexa-lite-whisper
+  # und VEXA_TRANSCRIPTION_URL leer lassen bzw. entfernen. Der
   # Client schickt model=whisper-1, der Server liefert WHISPER__MODEL. Kein
   # Port; vexa-lite erreicht ihn als http://vexa-lite-whisper:8000. Das Modell
   # wird erst bei der ersten Anfrage geladen (Download von HuggingFace, danach im
@@ -111,6 +118,7 @@ services:
   vexa-lite-whisper:
     image: fedirz/faster-whisper-server:latest-cpu@sha256:760e5e43d427dc6cfbbc4731934b908b7de9c7e6d5309c6a1f0c8c923a5b6030
     container_name: vexa-lite-whisper
+    profiles: ["whisper-vm"]
     restart: unless-stopped
     environment:
       WHISPER__MODEL: Systran/faster-whisper-small
@@ -151,8 +159,8 @@ services:
         condition: service_healthy
       vexa-lite-storage-init:
         condition: service_completed_successfully
-      vexa-lite-whisper:
-        condition: service_healthy
+    # Kein depends_on auf vexa-lite-whisper mehr: die Spracherkennung liegt
+    # regulaer ausserhalb dieses Projekts (VEXA_TRANSCRIPTION_URL).
     ports:
       - "127.0.0.1:8056:8056"
     # Eindeutiger Name nur in vexa_default: Ziel von vexa-tor (nginx-tor.conf).
@@ -172,7 +180,9 @@ services:
       DB_NAME: vexa
       DB_USER: postgres
       DB_PASSWORD: ${VEXA_DB_PASSWORD:?in deploy/vexa/.env setzen}
-      TRANSCRIPTION_SERVICE_URL: http://vexa-lite-whisper:8000
+      # Basisadresse eines OpenAI-kompatiblen faster-whisper-Servers. Steht in
+      # deploy/vexa/.env, nie im Repo (private Adresse). Leer = alter Container.
+      TRANSCRIPTION_SERVICE_URL: ${VEXA_TRANSCRIPTION_URL:-http://vexa-lite-whisper:8000}
       TRANSCRIPTION_SERVICE_TOKEN: ""
       MINIO_ENDPOINT: vexa-lite-storage:9000
       MINIO_ACCESS_KEY: ${VEXA_S3_ACCESS_KEY:?in deploy/vexa/.env setzen}

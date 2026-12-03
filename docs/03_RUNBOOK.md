@@ -3922,7 +3922,7 @@ Alle Images sind per Digest gepinnt (Digests und Abfragedatum stehen im Kopf der
 |---|---|---|
 | `vexa-lite` | Gateway, Admin-API, meeting-api, Bots als Prozesse. `127.0.0.1:8056` | – |
 | `vexa-tor` | nginx, reicht nur :8056 an `vexa-lite` weiter, einziger Teilnehmer von `sales-claw_default` | – |
-| `vexa-lite-whisper` | Spracherkennung `Systran/faster-whisper-small`, CPU, kein Port | `vexa-whisper-modelle` |
+| `vexa-lite-whisper` | Nur Rückweg (Profil `whisper-vm`): Spracherkennung `Systran/faster-whisper-small`, CPU, kein Port | `vexa-whisper-modelle` |
 | `vexa-lite-postgres` | Datenbank, kein Port | `vexa-pgdata` |
 | `vexa-lite-storage` (+ `vexa-lite-storage-init`) | versitygw (S3), Bucket `vexa`, kein Port | `vexa-storagedata` |
 
@@ -3949,7 +3949,26 @@ Die `.env` in `deploy/vexa/` wird **nicht** neu erzeugt, solange das Volume `vex
 des Basis-Stacks deckt `deploy/vexa/` nicht ab) und bei Verlust entweder die alte wiederherstellen oder das Volume bewusst
 einzeln entfernen (Datenverlust, siehe Rückbau). Enthält die `.env` irgendwo das Wort `PLATZHALTER`, bricht das Skript ab.
 
-**Whisper aufwärmen** (einmal nach dem ersten Start und nach jedem Löschen von `vexa-whisper-modelle`). Das Modell wird
+**Spracherkennung auf dem GPU-Rechner (seit 03.12.2026).** Regulär läuft faster-whisper (dasselbe Modell
+`Systran/faster-whisper-small`, Abbild `fedirz/faster-whisper-server` mit CUDA) auf dem GPU-Rechner des Betreibers, nicht
+auf der VM. Die Basisadresse (ohne `/v1`) steht nur in den `.env`-Dateien, nie im Repo:
+
+- `deploy/vexa/.env`: `VEXA_TRANSCRIPTION_URL=http://<gpu-rechner>:<port>` → `TRANSCRIPTION_SERVICE_URL` von `vexa-lite`.
+  Danach nur `vexa-lite` neu erzeugen: `$VEXA_C up -d --no-deps --force-recreate vexa-lite`.
+- `~/sales-claw/.env`: `VEXA_STT_PRUEF_URL=` mit derselben Adresse. `sales-termine` fragt vor jedem Bot `<adresse>/health`
+  ab. Antwortet der Rechner nicht (aus, schläft), geht **kein** Bot ins Meeting, die Akte endet `ohne_aufnahme`
+  („Spracherkennung nicht erreichbar (PC aus)“), und der Betreiber bekommt genau eine Telegram-Warnung. Leer = keine Prüfung.
+
+**Rückweg auf die VM-CPU** (z. B. GPU-Rechner länger aus): `VEXA_TRANSCRIPTION_URL` aus `deploy/vexa/.env` entfernen,
+`VEXA_STT_PRUEF_URL` leeren, dann
+
+    $VEXA_C --profile whisper-vm up -d vexa-lite-whisper
+    $VEXA_C up -d --no-deps --force-recreate vexa-lite
+    cd ~/sales-claw && docker compose up -d --no-deps --force-recreate sales-termine
+
+Der CPU-Container braucht rund 1 GB RAM; das Volume `vexa-whisper-modelle` bleibt dafür stehen.
+
+**Whisper aufwärmen** (nur Rückweg-Container; einmal nach dem ersten Start und nach jedem Löschen von `vexa-whisper-modelle`). Das Modell wird
 erst bei der **ersten Anfrage** geladen (Download von HuggingFace, einige Minuten). Ohne Aufwärmen bekäme der erste echte
 Termin keine Mitschrift oder eine sehr späte:
 
@@ -3976,7 +3995,7 @@ die `.env` neu liest:
 
     curl -sf http://127.0.0.1:8056/health && echo gateway-ok
     docker exec vexa-lite supervisorctl status                       # alle RUNNING
-    docker exec vexa-lite-whisper python3 -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3).status)"
+    docker exec sales-termine python -c "import os,urllib.request;print(urllib.request.urlopen(os.environ['VEXA_STT_PRUEF_URL']+'/health',timeout=5).status)"   # GPU-Rechner, gibt keine Adresse aus
     docker network inspect sales-claw_default --format '{{range .Containers}}{{.Name}} {{end}}' | tr ' ' '\n' | grep -x -e vexa-tor
     docker network inspect sales-claw_default --format '{{range .Containers}}{{.Name}} {{end}}' | tr ' ' '\n' | grep -cx vexa-lite   # muss 0 sein
     docker exec sales-termine python -c "import urllib.request;print(urllib.request.urlopen('http://vexa-lite:8056/health',timeout=5).status)"
