@@ -4512,15 +4512,16 @@ async def aktion_freigeben(request):
 async def aktion_bearbeiten(request):
     """Den Text eines Entwurfs aendern — vor der Freigabe.
 
-    Geht ueber `server.entwurf_bearbeiten`, also durch dieselbe Kante wie
-    der Chat: nur `pending`, dieselben Laengengrenzen, dasselbe Protokoll
-    mit altem und neuem Text. Diese Oberflaeche baut keinen zweiten
+    Geht ueber `server.entwurf_bearbeiten_mensch`, also durch dieselbe Kante
+    wie der Chat: nur `pending`, dieselben Laengengrenzen, dasselbe Protokoll
+    mit altem und neuem Text, aber gebucht als actor='human' (hier aendert
+    der angemeldete Mensch). Diese Oberflaeche baut keinen zweiten
     Schreibweg.
     """
     form, draft_id, abbruch = await _aktions_vorspann(request)
     if abbruch:
         return abbruch
-    antwort = json.loads(server.entwurf_bearbeiten(
+    antwort = json.loads(server.entwurf_bearbeiten_mensch(
         draft_id=draft_id, text=str(form.get("text") or ""),
         betreff=str(form.get("betreff") or "")[:BETREFF_MAX],
         # cc nur, wenn das Formular das Feld hatte (E-Mail); sonst unveraendert.

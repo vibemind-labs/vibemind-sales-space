@@ -8031,6 +8031,26 @@ def entwurf_bearbeiten(draft_id: str, text: str, betreff: str = "",
     Die Aenderung wird mit ALTEM UND NEUEM TEXT protokolliert. Das ist der
     Sinn der Sache: hinterher muss nachvollziehbar sein, was der Betreiber
     freigegeben hat und was vorher dastand."""
+    return _entwurf_bearbeiten(draft_id, text, betreff, medien_datei, cc,
+                               actor="agent")
+
+
+@_gesichert
+def entwurf_bearbeiten_mensch(draft_id: str, text: str, betreff: str = "",
+                              medien_datei: str = "", cc=None) -> str:
+    """Wie entwurf_bearbeiten, aber fuer die angemeldete Oberflaeche: die
+    Aenderung steht im Protokoll als actor='human' (Aufnahme 04.12.2026: der
+    Betreiber hatte den Text selbst geaendert, gebucht war 'agent').
+    NICHT in WERKZEUGE - sonst koennte der Agent sich als Mensch buchen."""
+    return _entwurf_bearbeiten(draft_id, text, betreff, medien_datei, cc,
+                               actor="human")
+
+
+def _entwurf_bearbeiten(draft_id, text, betreff, medien_datei, cc,
+                        actor: str) -> str:
+    """Gemeinsamer Kern; `actor` ist 'agent' (Werkzeug) oder 'human' (UI)."""
+    if actor not in ("agent", "human"):
+        raise ValueError("actor muss agent oder human sein")
     zeilen = _q("select id, status, channel, recipient, body, subject, media_ref, "
                 "lead_id, cc, newsletter from drafts where id = %s", (draft_id,))
     if not zeilen:
@@ -8106,14 +8126,14 @@ def entwurf_bearbeiten(draft_id: str, text: str, betreff: str = "",
     _q("update drafts set body = %s, subject = %s, media_ref = %s, cc = %s "
        "where id = %s and status = 'pending' returning id",
        (neu, neuer_betreff, basis, neuer_cc, draft_id))
-    _q("insert into activities (lead_id, type, payload) "
-       "values (%s, 'entwurf_bearbeitet', %s) returning id",
+    _q("insert into activities (lead_id, type, payload, actor) "
+       "values (%s, 'entwurf_bearbeitet', %s, %s) returning id",
        (d["lead_id"], _json({
            "draft_id": str(draft_id), "kanal": d["channel"],
            "vorher": d["body"], "nachher": neu,
            "betreff_vorher": d["subject"], "betreff_nachher": neuer_betreff,
            "medien_vorher": d["media_ref"], "medien_nachher": basis,
-           "cc_vorher": d.get("cc"), "cc_nachher": neuer_cc})))
+           "cc_vorher": d.get("cc"), "cc_nachher": neuer_cc}), actor))
     return _json({"draft_id": draft_id, "status": "pending",
                   "zeichen": len(neu), "medien_datei": basis,
                   "hinweis": ("Geaendert. Der Entwurf wartet weiter auf "
