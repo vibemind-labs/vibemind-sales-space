@@ -19,6 +19,8 @@ und legen Kontakte OHNE Einwilligung an — beides steht unten bei ihnen und in
 recherche.py ausführlich; die Regel „Recherche-Leads werden nie automatisch
 angeschrieben" ist eine Rechtsfrage (UWG), keine Stilfrage.
 """
+import contextlib
+import contextvars
 import functools
 import logging
 import json
@@ -184,6 +186,33 @@ def _gesichert(fn):
             return _json({"fehler": f"Datenbankfehler ({e.sqlstate}): "
                                     f"{str(e).splitlines()[0][:200]}"})
     return innen
+
+
+# Wer handelt - Spalte activities.actor (Aufnahme 04.12.2026: Aenderungen des
+# angemeldeten Betreibers in der Oberflaeche standen als 'agent' im Protokoll,
+# weil die Oberflaeche dieselben Werkzeuge aufruft wie der Agent und die DB
+# dann ihre Vorgabe 'agent' einsetzt). Vorgabe bleibt 'agent'; die Oberflaeche
+# setzt 'human' fuer die Dauer einer POST-Anfrage eines angemeldeten Menschen
+# (ui._gesichert_seite). Bewusst KEIN Werkzeug-Parameter: ueber MCP kann sich
+# niemand als Mensch buchen.
+_AKTEUR: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "sales_akteur", default="agent")
+
+
+def _akteur() -> str:
+    """'agent' oder 'human' - der Wert fuer activities.actor."""
+    return _AKTEUR.get()
+
+
+@contextlib.contextmanager
+def als_mensch():
+    """Alles, was in diesem Block ins Protokoll geht, ist eine Handlung des
+    angemeldeten Menschen (actor='human'). Nur fuer die Oberflaeche."""
+    marke = _AKTEUR.set("human")
+    try:
+        yield
+    finally:
+        _AKTEUR.reset(marke)
 
 
 @_gesichert
@@ -487,10 +516,10 @@ def kontakt_aktualisieren(lead_id: str, feld: str, wert: str) -> str:
         return _json({"fehler": f"Kein Kontakt mit lead_id {lead_id}."})
     _q(f"update leads set {feld} = nullif(%s,''), updated_at = now() "
        "where id = %s returning id", (wert.strip(), lead_id))
-    _q("insert into activities (lead_id, type, payload) "
-       "values (%s, 'korrektur', %s) returning id",
+    _q("insert into activities (lead_id, type, payload, actor) "
+       "values (%s, 'korrektur', %s, %s) returning id",
        (lead_id, _json({"feld": feld, "vorher": vorhanden[0]["alt"],
-                        "wert": wert.strip()})))
+                        "wert": wert.strip()}), _akteur()))
     return _json({"gesetzt": {feld: wert.strip()}})
 
 
@@ -573,9 +602,10 @@ def _whatsapp_freigabe_setzen(lead_id: str, freigegeben: bool) -> str:
                      "durch": "betreiber"}), lead_id))
     if not zeilen:
         return _json({"fehler": f"Kein Kontakt mit lead_id {lead_id}."})
-    _q("insert into activities (lead_id, type, payload) values "
-       "(%s, 'kontakt_freigabe', %s) returning id",
-       (lead_id, _json({"kanal": "whatsapp", "freigegeben": freigegeben})))
+    _q("insert into activities (lead_id, type, payload, actor) values "
+       "(%s, 'kontakt_freigabe', %s, %s) returning id",
+       (lead_id, _json({"kanal": "whatsapp", "freigegeben": freigegeben}),
+        _akteur()))
     antwort = {"lead_id": zeilen[0]["id"], "kontakt": zeilen[0]["name"],
                "whatsapp_freigabe": freigegeben,
                "hinweis": FREIGABE_HINWEIS if freigegeben else ENTZUG_HINWEIS}
@@ -1224,9 +1254,9 @@ def kontakt_autonomie_setzen(lead_id: str, stufe: str) -> str:
        "true), updated_at = now() where id = %s returning id",
        ([AUTONOMIE_SCHLUESSEL], _json({"stufe": roh, "gesetzt_am": _jetzt()}),
         lead_id))
-    _q("insert into activities (lead_id, type, payload) "
-       "values (%s, 'autonomie', %s) returning id",
-       (lead_id, _json({"stufe": roh, "vorher": vorher})))
+    _q("insert into activities (lead_id, type, payload, actor) "
+       "values (%s, 'autonomie', %s, %s) returning id",
+       (lead_id, _json({"stufe": roh, "vorher": vorher}), _akteur()))
 
     antwort = {"kontakt": leads[0]["name"], "stufe": roh,
                "bedeutet": AUTONOMIE_TEXT[roh]}
@@ -1514,9 +1544,9 @@ def _archiv_setzen(lead_id: str, archiviert: bool) -> str:
     # Wiederherstellung ist ein EREIGNIS im append-only-Protokoll, kein
     # stiller Zustandswechsel. Wer spaeter fragt „warum steht der nicht mehr
     # in der Liste?", findet die Antwort im Verlauf des Kontakts.
-    _q("insert into activities (lead_id, type, payload) values "
-       "(%s, 'kontakt_archiviert', %s) returning id",
-       (lead_id, _json({"archiviert": archiviert})))
+    _q("insert into activities (lead_id, type, payload, actor) values "
+       "(%s, 'kontakt_archiviert', %s, %s) returning id",
+       (lead_id, _json({"archiviert": archiviert}), _akteur()))
     return _json({"lead_id": zeilen[0]["id"], "kontakt": zeilen[0]["name"],
                   "archiviert": archiviert,
                   "hinweis": (ARCHIV_HINWEIS if archiviert
@@ -1612,9 +1642,9 @@ def wiedervorlage_erledigt(lead_id: str, aktivitaets_id: str) -> str:
     if not zeilen:
         return _json({"fehler": f"Keine Wiedervorlage mit aktivitaets_id "
                                 f"{aktivitaets_id} bei lead_id {lead_id}."})
-    _q("insert into activities (lead_id, type, payload) values (%s, "
-       "'wiedervorlage_erledigt', %s) returning id",
-       (lead_id, _json({"wiedervorlage_id": str(aktivitaets_id)})))
+    _q("insert into activities (lead_id, type, payload, actor) values (%s, "
+       "'wiedervorlage_erledigt', %s, %s) returning id",
+       (lead_id, _json({"wiedervorlage_id": str(aktivitaets_id)}), _akteur()))
     return _json({"erledigt": True, "wiedervorlage_id": str(aktivitaets_id)})
 
 
@@ -1637,9 +1667,10 @@ def _wiedervorlage_anlegen(lead_id, faellig: date, notiz: str) -> str:
     """Interner Kern von wiedervorlage_setzen — auch vertrag_speichern legt
     darueber an, damit es genau EIN Insert-Muster gibt."""
     zeilen = _q(
-        "insert into activities (lead_id, type, payload) values (%s, "
-        "'wiedervorlage', %s) returning id",
-        (lead_id, _json({"faellig_am": faellig.isoformat(), "notiz": notiz})))
+        "insert into activities (lead_id, type, payload, actor) values (%s, "
+        "'wiedervorlage', %s, %s) returning id",
+        (lead_id, _json({"faellig_am": faellig.isoformat(), "notiz": notiz}),
+         _akteur()))
     return str(zeilen[0]["id"])
 
 
@@ -5905,9 +5936,9 @@ def profil_anfordern(lead_id: str) -> str:
             "Fremder — ein gemeinsames Profil darueber vermischte Menschen, "
             "die nichts miteinander zu tun haben. Erst einordnen "
             "(eingang_einordnen), dann je Kontakt. Nichts angefordert.")})
-    neu = _q("insert into activities (lead_id, type, payload) "
-             "values (%s, %s, %s) returning id",
-             (lead_id, PROFIL_ANGEFORDERT_TYP, _json({})))[0]
+    neu = _q("insert into activities (lead_id, type, payload, actor) "
+             "values (%s, %s, %s, %s) returning id",
+             (lead_id, PROFIL_ANGEFORDERT_TYP, _json({}), _akteur()))[0]
     return _json({"angefordert_fuer": leads[0]["name"],
                   "aktivitaets_id": neu["id"],
                   "hinweis": PROFIL_HINWEIS})
@@ -6643,8 +6674,9 @@ def ignorieren_aufheben(lead_id: str) -> str | None:
         lid_kennung = f"{zeile['lid']}@lid"
         if absender_ist_ignoriert(lid_kennung):
             _absender_ereignis(ABSENDER_BEACHTET, lid_kennung, lead_id)
-    _q("insert into activities (lead_id, type, payload) values (%s, 'absender_ignorieren_aufgehoben', %s) returning id",
-       (lead_id, _json({"absender": kennung})))
+    _q("insert into activities (lead_id, type, payload, actor) values "
+       "(%s, 'absender_ignorieren_aufgehoben', %s, %s) returning id",
+       (lead_id, _json({"absender": kennung}), _akteur()))
     return f"{z[0]['name']} stand auf Ignorieren – aufgehoben, neue Nachrichten sind wieder sichtbar."
 
 
@@ -7479,9 +7511,10 @@ def entwurf_ablehnen(draft_id: str) -> str:
     if not zeilen:
         return _entwurf_status_fehler(draft_id, "pending")
     z = zeilen[0]
-    _q("insert into activities (lead_id, type, payload) values (%s, 'ablehnung', %s) "
-       "returning id",
-       (z["lead_id"], _json({"draft_id": str(z["id"]), "kanal": z["channel"]})))
+    _q("insert into activities (lead_id, type, payload, actor) "
+       "values (%s, 'ablehnung', %s, %s) returning id",
+       (z["lead_id"], _json({"draft_id": str(z["id"]), "kanal": z["channel"]}),
+        _akteur()))
     return _json({"draft_id": z["id"], "status": "rejected"})
 
 
@@ -8031,26 +8064,6 @@ def entwurf_bearbeiten(draft_id: str, text: str, betreff: str = "",
     Die Aenderung wird mit ALTEM UND NEUEM TEXT protokolliert. Das ist der
     Sinn der Sache: hinterher muss nachvollziehbar sein, was der Betreiber
     freigegeben hat und was vorher dastand."""
-    return _entwurf_bearbeiten(draft_id, text, betreff, medien_datei, cc,
-                               actor="agent")
-
-
-@_gesichert
-def entwurf_bearbeiten_mensch(draft_id: str, text: str, betreff: str = "",
-                              medien_datei: str = "", cc=None) -> str:
-    """Wie entwurf_bearbeiten, aber fuer die angemeldete Oberflaeche: die
-    Aenderung steht im Protokoll als actor='human' (Aufnahme 04.12.2026: der
-    Betreiber hatte den Text selbst geaendert, gebucht war 'agent').
-    NICHT in WERKZEUGE - sonst koennte der Agent sich als Mensch buchen."""
-    return _entwurf_bearbeiten(draft_id, text, betreff, medien_datei, cc,
-                               actor="human")
-
-
-def _entwurf_bearbeiten(draft_id, text, betreff, medien_datei, cc,
-                        actor: str) -> str:
-    """Gemeinsamer Kern; `actor` ist 'agent' (Werkzeug) oder 'human' (UI)."""
-    if actor not in ("agent", "human"):
-        raise ValueError("actor muss agent oder human sein")
     zeilen = _q("select id, status, channel, recipient, body, subject, media_ref, "
                 "lead_id, cc, newsletter from drafts where id = %s", (draft_id,))
     if not zeilen:
@@ -8133,7 +8146,7 @@ def _entwurf_bearbeiten(draft_id, text, betreff, medien_datei, cc,
            "vorher": d["body"], "nachher": neu,
            "betreff_vorher": d["subject"], "betreff_nachher": neuer_betreff,
            "medien_vorher": d["media_ref"], "medien_nachher": basis,
-           "cc_vorher": d.get("cc"), "cc_nachher": neuer_cc}), actor))
+           "cc_vorher": d.get("cc"), "cc_nachher": neuer_cc}), _akteur()))
     return _json({"draft_id": draft_id, "status": "pending",
                   "zeichen": len(neu), "medien_datei": basis,
                   "hinweis": ("Geaendert. Der Entwurf wartet weiter auf "
@@ -8791,9 +8804,9 @@ def einwilligung_erfassen(lead_id: str, art: str, quelle: str,
     eintrag = {"art": art, "quelle": quelle.strip(), "durch": "betreiber"}
     if (wortlaut or "").strip():
         eintrag["wortlaut"] = wortlaut.strip()
-    _q("insert into activities (lead_id, type, payload) values "
-       "(%s, 'werbe_einwilligung', %s) returning id",
-       (lead_id, _json(eintrag)))
+    _q("insert into activities (lead_id, type, payload, actor) values "
+       "(%s, 'werbe_einwilligung', %s, %s) returning id",
+       (lead_id, _json(eintrag), _akteur()))
     return _json({"lead_id": lead_id, "kontakt": zeilen[0]["name"],
                   "consent_status": art})
 
@@ -8971,9 +8984,9 @@ def _privat_schreiben(lead_id: str, privat: bool) -> str:
                      "durch": "betreiber"}), lead_id))
     if not zeilen:
         return _json({"fehler": f"Kein Kontakt mit lead_id {lead_id}."})
-    _q("insert into activities (lead_id, type, payload) values "
-       "(%s, 'kontakt_privat', %s) returning id",
-       (lead_id, _json({"privat": privat})))
+    _q("insert into activities (lead_id, type, payload, actor) values "
+       "(%s, 'kontakt_privat', %s, %s) returning id",
+       (lead_id, _json({"privat": privat}), _akteur()))
     return _json({"lead_id": zeilen[0]["id"], "kontakt": zeilen[0]["name"],
                   "privat": privat})
 
@@ -9391,10 +9404,10 @@ def kontakt_stufe_setzen(lead_id: str, stufe: str, begruendung: str) -> str:
         return _json({"fehler": f"Kontakt steht schon auf '{stufe}'."})
     _q("update leads set status = %s, updated_at = now() where id = %s "
        "returning id", (STUFEN_DB[stufe], lead_id))
-    _q("insert into activities (lead_id, type, payload) values "
-       "(%s, 'stufenwechsel', %s) returning id",
+    _q("insert into activities (lead_id, type, payload, actor) values "
+       "(%s, 'stufenwechsel', %s, %s) returning id",
        (lead_id, _json({"von": von, "nach": stufe,
-                        "begruendung": begruendung.strip()})))
+                        "begruendung": begruendung.strip()}), _akteur()))
     return _json({"lead_id": lead_id, "von": von, "nach": stufe})
 
 

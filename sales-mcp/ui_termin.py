@@ -550,13 +550,13 @@ def _vorschlag_anwenden(akte_zeile: dict, v: dict) -> str:
             b = akte_zeile["beginn"].astimezone(_zone())
             dauer = max(1, int((akte_zeile["ende"] - akte_zeile["beginn"]).total_seconds() // 60))
             tid = str(server._q(
-                "insert into activities (lead_id, type, payload) values (%s, 'termin', %s) "
-                "returning id",
+                "insert into activities (lead_id, type, payload, actor) "
+                "values (%s, 'termin', %s, %s) returning id",
                 (lid, server._json({
                     "datum": b.date().isoformat(), "uhrzeit": f"{b:%H:%M}",
                     "dauer_minuten": dauer, "thema": akte_zeile["thema"] or "",
                     "ort": akte_zeile["link"] or "", "uid": uid,
-                    "aus_kalender": True})))[0]["id"])
+                    "aus_kalender": True}), server._akteur()))[0]["id"])
             server._q("update termin_akten set termin_activity_id = %s where uid = %s "
                       "returning uid", (tid, uid))
         if tid is None:

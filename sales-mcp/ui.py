@@ -859,6 +859,19 @@ def _gesichert_seite(fn):
         _AKTIVE_ROLLE.set(str(request.scope.get("benutzer_rolle") or ""))
         _AKTIVER_BENUTZER.set(str(request.scope.get("benutzer_name") or ""))
         _ANGEMELDET.set(bool(request.scope.get("benutzer_name")))
+        # Eine Aktion (POST) des angemeldeten Menschen bucht im Protokoll
+        # actor='human', auch wenn sie durch ein Werkzeug von server.py geht
+        # (server._AKTEUR; Aufnahme 04.12.2026). Seitenaufrufe (GET) bleiben
+        # bei der Vorgabe: was beim blossen Ansehen nachgezogen wird, hat
+        # kein Mensch entschieden.
+        # Ohne UI_SESSION_SECRET (Uebergangszustand ohne Anmeldung) kommt ein
+        # POST hier nur mit dem CSRF-Token der Seite an, also aus dem Browser
+        # eines Menschen; Dienste haben eigene Wege ohne diese Huelle
+        # (ui_auftraege_api, ui_freigabe_api).
+        mensch = (request.method == "POST"
+                  and (bool(request.scope.get("benutzer_name"))
+                       or not UI_SESSION_SECRET))
+        marke = server._AKTEUR.set("human") if mensch else None
         try:
             return await fn(request)
         except psycopg.OperationalError:
@@ -869,6 +882,9 @@ def _gesichert_seite(fn):
             # Nur der SQLSTATE — Fehlertexte der DB koennen Fremddaten tragen.
             return _fehlerseite(503, "Datenbankfehler",
                                 f"SQLSTATE {_e(e.sqlstate)}.")
+        finally:
+            if marke is not None:
+                server._AKTEUR.reset(marke)
     return innen
 
 
@@ -4512,16 +4528,15 @@ async def aktion_freigeben(request):
 async def aktion_bearbeiten(request):
     """Den Text eines Entwurfs aendern — vor der Freigabe.
 
-    Geht ueber `server.entwurf_bearbeiten_mensch`, also durch dieselbe Kante
-    wie der Chat: nur `pending`, dieselben Laengengrenzen, dasselbe Protokoll
-    mit altem und neuem Text, aber gebucht als actor='human' (hier aendert
-    der angemeldete Mensch). Diese Oberflaeche baut keinen zweiten
+    Geht ueber `server.entwurf_bearbeiten`, also durch dieselbe Kante wie
+    der Chat: nur `pending`, dieselben Laengengrenzen, dasselbe Protokoll
+    mit altem und neuem Text. Diese Oberflaeche baut keinen zweiten
     Schreibweg.
     """
     form, draft_id, abbruch = await _aktions_vorspann(request)
     if abbruch:
         return abbruch
-    antwort = json.loads(server.entwurf_bearbeiten_mensch(
+    antwort = json.loads(server.entwurf_bearbeiten(
         draft_id=draft_id, text=str(form.get("text") or ""),
         betreff=str(form.get("betreff") or "")[:BETREFF_MAX],
         # cc nur, wenn das Formular das Feld hatte (E-Mail); sonst unveraendert.

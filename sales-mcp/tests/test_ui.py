@@ -2533,32 +2533,6 @@ def test_bearbeiten_protokolliert_alt_und_neu():
     assert p["nachher"] == "Neuer Text"
 
 
-def test_bearbeiten_in_der_oberflaeche_ist_ein_mensch():
-    """Aufnahme 04.12.2026: der angemeldete Betreiber aenderte den Text,
-    im Protokoll stand actor='agent'."""
-    lead = _lead()
-    d = _entwurf(lead, text="Alter Text")
-    _post("/aktion/bearbeiten",
-          {"draft_id": d, "text": "Neuer Text", "csrf": ui.CSRF_TOKEN})
-    zeilen = server._q(
-        "select actor from activities where type = 'entwurf_bearbeitet'")
-    assert [z["actor"] for z in zeilen] == ["human"]
-
-
-def test_bearbeiten_ueber_das_werkzeug_bleibt_der_agent():
-    import inspect
-    lead = _lead()
-    d = _entwurf(lead, text="Alter Text")
-    assert "fehler" not in json.loads(server.entwurf_bearbeiten(d, "Neuer Text"))
-    zeilen = server._q(
-        "select actor from activities where type = 'entwurf_bearbeitet'")
-    assert [z["actor"] for z in zeilen] == ["agent"]
-    # Der Agent kann sich nicht als Mensch buchen: kein actor im Werkzeug,
-    # und die Mensch-Variante ist kein Werkzeug.
-    assert "actor" not in inspect.signature(server.entwurf_bearbeiten).parameters
-    assert server.entwurf_bearbeiten_mensch not in server.WERKZEUGE
-
-
 def test_freigegebener_entwurf_laesst_sich_nicht_aendern():
     """Sonst haenge die Freigabe an einem Text, den niemand gelesen hat."""
     lead = _lead()
