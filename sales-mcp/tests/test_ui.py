@@ -1548,15 +1548,14 @@ def test_bearbeiten_aendert_genau_die_erlaubten_felder_und_protokolliert():
     assert zeile["consent_status"] == "unknown"
     assert "boese" not in json.dumps(zeile["enrichment"])
     # Protokoll: je Feld eine Zeile des Werkzeugs (mit vorher/nachher) plus
-    # GENAU EINE Herkunftszeile der Oberflaeche (weg='ui'). Alle sind
-    # actor='human' - gehandelt hat der Mensch (seit 04.12.2026).
+    # GENAU EINE Herkunftszeile der Oberflaeche — actor='human', weg='ui'.
     zeilen = _aktivitaeten("korrektur")
-    assert {z["actor"] for z in zeilen} == {"human"}
-    herkunft = [z for z in zeilen if z["payload"].get("weg") == "ui"]
-    assert len(herkunft) == 1
-    assert sorted(herkunft[0]["payload"]["felder"]) == ["email", "name",
-                                                        "phone"]
-    werkzeug = [z for z in zeilen if z["payload"].get("weg") != "ui"]
+    menschlich = [z for z in zeilen if z["actor"] == "human"]
+    assert len(menschlich) == 1
+    assert menschlich[0]["payload"]["weg"] == "ui"
+    assert sorted(menschlich[0]["payload"]["felder"]) == ["email", "name",
+                                                          "phone"]
+    werkzeug = [z for z in zeilen if z["actor"] != "human"]
     assert len(werkzeug) == 3
     assert {z["payload"]["feld"] for z in werkzeug} == {"name", "phone",
                                                         "email"}
@@ -1680,13 +1679,11 @@ def test_archivieren_zweiter_post_wirkt_und_wird_protokolliert():
     assert r.status_code == 303
     assert _ist_archiviert(lead) is True
     zeilen = _aktivitaeten("kontakt_archiviert")
-    # Eine Zeile des Werkzeugs und eine Herkunftszeile der Oberflaeche,
-    # beide actor='human' (seit 04.12.2026).
+    # Eine Zeile des Werkzeugs und eine Herkunftszeile der Oberflaeche.
     assert len(zeilen) == 2
-    assert {z["actor"] for z in zeilen} == {"human"}
-    herkunft = [z for z in zeilen if z["payload"].get("weg") == "ui"]
-    assert len(herkunft) == 1
-    assert herkunft[0]["payload"] == {"archiviert": True, "weg": "ui"}
+    menschlich = [z for z in zeilen if z["actor"] == "human"]
+    assert len(menschlich) == 1
+    assert menschlich[0]["payload"] == {"archiviert": True, "weg": "ui"}
 
 
 def test_archivieren_bestaetigen_ohne_hidden_feld_wirkt_nicht():

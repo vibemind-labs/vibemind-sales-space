@@ -864,13 +864,10 @@ def _gesichert_seite(fn):
         # (server._AKTEUR; Aufnahme 04.12.2026). Seitenaufrufe (GET) bleiben
         # bei der Vorgabe: was beim blossen Ansehen nachgezogen wird, hat
         # kein Mensch entschieden.
-        # Ohne UI_SESSION_SECRET (Uebergangszustand ohne Anmeldung) kommt ein
-        # POST hier nur mit dem CSRF-Token der Seite an, also aus dem Browser
-        # eines Menschen; Dienste haben eigene Wege ohne diese Huelle
-        # (ui_auftraege_api, ui_freigabe_api).
+        # Nur mit gueltiger Anmeldung: ohne UI_SESSION_SECRET (Uebergangszustand,
+        # lokale Tests) weiss niemand, wer handelt - dann bleibt es 'agent'.
         mensch = (request.method == "POST"
-                  and (bool(request.scope.get("benutzer_name"))
-                       or not UI_SESSION_SECRET))
+                  and bool(request.scope.get("benutzer_name")))
         marke = server._AKTEUR.set("human") if mensch else None
         try:
             return await fn(request)
@@ -5710,9 +5707,10 @@ def _kontakt_loggen(lead_id, typ: str, nutzlast: dict) -> None:
     actor='human' und weg='ui'; die Detailzeilen des Werkzeugs (Feld, vorher,
     nachher) bleiben unberuehrt daneben stehen.
 
-    Seit 04.12.2026 buchen auch die Detailzeilen actor='human', weil
-    `_gesichert_seite` fuer POST-Aktionen server._AKTEUR setzt (ohne
-    Werkzeug-Argument). Die Herkunftszeile bleibt als Kennzeichen weg='ui'.
+    Seit 04.12.2026 buchen auch die Detailzeilen actor='human', wenn ein
+    Mensch angemeldet ist: `_gesichert_seite` setzt dann fuer POST-Aktionen
+    server._AKTEUR (ohne Werkzeug-Argument). Ohne Anmeldung bleiben sie
+    'agent'. Die Herkunftszeile bleibt als Kennzeichen weg='ui'.
     """
     server._q("insert into activities (lead_id, type, payload, actor) "
               "values (%s, %s, %s, 'human') returning id",
