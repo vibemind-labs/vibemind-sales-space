@@ -119,7 +119,7 @@ def test_gueltig_bereitet_nur_vor_und_legt_keinen_auftrag_an(client, buch):
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
     assert r.json() == {"status": "vorbereitet", "vorgang": AID[:8],
-                        "link": "http://laden.example:8792/marketing/werkbank#uebergaben"}
+                        "link": "http://laden.example:8792/freigaben?tab=marketing&art=uebergaben#uebergaben"}
     (gespeichert, sha), = buch.anlegen
     assert gespeichert == konzept()
     assert sha == video_konzept.block_hash(konzept())

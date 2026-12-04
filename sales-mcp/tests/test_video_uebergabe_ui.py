@@ -579,3 +579,141 @@ def test_sichtbar_machen_laesst_text_zeilenumbruch_und_tab_stehen():
     assert ui_werkbank.kuerzen_sichtbar("x" * 301) == ("x" * 300, True)
     text, gekuerzt = ui_werkbank.kuerzen_sichtbar("\u200b" * 100)               # 8 Zeichen je Platzhalter
     assert gekuerzt and text == "⟨U+200B⟩" * 37
+
+
+# --- Freigaben (Entscheid 04.12.2026): dieselben Karten unter /freigaben, Ja/Nein springt dorthin zurueck ----
+
+FREIGABEN = "/freigaben?tab=marketing&art=uebergaben"
+
+
+def test_freigaben_ohne_offene_uebergabe_kein_unterreiter(klient):
+    text = seite(klient, "/freigaben?tab=marketing")
+    assert "Video-Übergaben" not in text and 'id="uebergaben"' not in text
+
+
+def test_freigaben_zeigt_karten_mit_ruecksprung(klient):
+    vorbereiten()
+    text = seite(klient, "/freigaben?tab=marketing")
+    assert "Video-Übergaben" in text
+    s = abschnitt(klient, FREIGABEN)
+    assert "KI im Vertrieb" in s and "Ja, übergeben" in s and ">Nein<" in s
+    assert s.count('name="zurueck" value="freigaben"') == 2
+    assert 'name="zurueck"' not in abschnitt(klient)          # auf der Werkbank wie bisher ohne Feld
+
+
+def test_ja_von_freigaben_springt_zurueck_und_meldet(klient, buch):
+    vorbereiten()
+    r = post(klient, "werkbank-uebergabe-ja", {"id": kennung(), "zurueck": "freigaben"})
+    assert r.status_code == 303 and r.headers["location"].endswith("#uebergaben")
+    assert ziel(r).startswith("/freigaben?") and "art=uebergaben" in ziel(r) and "hinweis=uebergabe" in ziel(r)
+    text = seite(klient, ziel(r))
+    assert f"Übergeben: Auftrag {AID[:8]} ist angelegt." in text
+    assert zeile()["status"] == "bestaetigt" and len(buch.aufrufe) == 1
+
+
+def test_nein_von_freigaben_springt_zurueck(klient, buch):
+    vorbereiten()
+    r = post(klient, "werkbank-uebergabe-nein", {"id": kennung(), "zurueck": "freigaben"})
+    assert ziel(r).startswith("/freigaben?") and "art=uebergaben" in ziel(r)
+    assert "Die Übergabe ist verworfen." in seite(klient, ziel(r))
+    assert zeile()["status"] == "verworfen" and buch.aufrufe == []
+
+
+@pytest.mark.parametrize("fremd", ["https://fremd.example/", "/kontakte", "FREIGABEN", ""])
+def test_fremdes_ruecksprungziel_fuehrt_zur_werkbank(klient, buch, fremd):
+    vorbereiten()
+    r = post(klient, "werkbank-uebergabe-nein", {"id": kennung(), "zurueck": fremd})
+    assert ziel(r).startswith(f"{LISTE}?")
+
+
+def test_freigaben_pruefkette_gilt_unveraendert(klient, buch):
+    vorbereiten()
+    r = post(klient, "werkbank-uebergabe-ja", {"id": kennung(), "zurueck": "freigaben"}, csrf=False)
+    assert r.status_code == 403
+    r = post(klient, "werkbank-uebergabe-ja", {"id": kennung(), "zurueck": "freigaben"},
+             headers={"sec-fetch-site": "cross-site"})
+    assert r.status_code == 403
+    assert zeile()["status"] == "offen" and buch.aufrufe == []
+
+
+def test_anderer_laden_sieht_satz_statt_knoepfen(klient, buch, monkeypatch):
+    """F1: entschieden wird nur im Basis-Laden; anderswo bleiben die Karten lesbar, mit Satz statt Knoepfen."""
+    echt = ui._pfad_erlaubt
+    monkeypatch.setattr(ui, "_pfad_erlaubt",
+                        lambda rolle, pfad: False if pfad.startswith("/marketing") else echt(rolle, pfad))
+    vorbereiten()
+    s = abschnitt(klient, FREIGABEN)
+    assert ui_werkbank.UEBERGABE_NUR_BASIS in s and "KI im Vertrieb" in s
+    assert "<form" not in s and "Ja, übergeben" not in s
+    assert ja(klient).status_code == 403 and zeile()["status"] == "offen"
+    token = ui._AKTIVE_ROLLE.set("freigeben")
+    try:
+        assert ui_werkbank.anzahl_offen(ui) == 0               # wer nicht entscheiden darf, zaehlt nichts
+    finally:
+        ui._AKTIVE_ROLLE.reset(token)
+
+
+def test_lesende_anmeldung_ohne_basis_satz(leser):
+    vorbereiten()
+    s = abschnitt(leser, FREIGABEN)
+    assert ui_werkbank.UEBERGABE_NUR_BASIS not in s and "<form" not in s
+
+
+def test_freigaben_zaehler_zaehlt_uebergaben(klient):
+    vorher = ui._zaehler_abfragen().get("/freigaben", 0)
+    vorbereiten()
+    assert ui._zaehler_abfragen().get("/freigaben", 0) == vorher + 1
+
+
+def test_anzahl_offen_null_fuer_lesen_und_kalender(klient, monkeypatch):
+    vorbereiten()
+    for rolle in ("lesen", "kalender"):
+        token = ui._AKTIVE_ROLLE.set(rolle)
+        try:
+            assert ui_werkbank.anzahl_offen(ui) == 0
+        finally:
+            ui._AKTIVE_ROLLE.reset(token)
+    token = ui._AKTIVE_ROLLE.set("freigeben")
+    try:
+        assert ui_werkbank.anzahl_offen(ui) == 1
+    finally:
+        ui._AKTIVE_ROLLE.reset(token)
+
+
+# --- Lesefunktion fuer den Marketing-Reiter (db/video-uebergabe.sql) -------------------------------------
+
+def _fuer_marketing(firma: str) -> list[dict]:
+    return server._q("select * from sales_test.video_uebergaben_fuer_marketing(%s)", (firma,))
+
+
+def test_marketing_funktion_liefert_nur_eigene_offene_und_aendert_nichts():
+    vorbereiten(firma="beispielfirma", pfad="a.html")
+    vorbereiten(firma="andere-firma", pfad="b.html", thema="Fremdes Thema")
+    vorbereiten(firma=None, pfad="c.html", thema="Ohne Firma", hook="nicht zeigen")
+    vorbereiten(firma="beispielfirma", pfad="d.html", thema="Zu alt")
+    server._q("update video_uebergabe set erstellt_am = now() - interval '25 hours' "
+              "where konzept->>'thema' = 'Zu alt' returning id")
+    vorher = server._q("select id, status, erstellt_am from video_uebergabe order by id")
+    zeilen = _fuer_marketing("beispielfirma")
+    assert server._q("select id, status, erstellt_am from video_uebergabe order by id") == vorher
+    eigene = [z for z in zeilen if not z["firma_fehlt"]]
+    ohne = [z for z in zeilen if z["firma_fehlt"]]
+    assert [z["thema"] for z in eigene] == ["KI im Vertrieb"]
+    assert eigene[0]["stufen"] == 2 and eigene[0]["szenen"] == 8 and eigene[0]["minuten"] == "4"
+    assert len(ohne) == 1 and ohne[0]["thema"] is None and ohne[0]["hook"] is None
+    assert set(zeilen[0]) == {"id", "erstellt_am", "alter_s", "thema", "minuten", "stufen", "szenen", "zielgruppe",
+                              "hook", "kernaussage", "abschluss", "fehler", "schon_uebergeben", "firma_fehlt"}
+
+
+def test_marketing_funktion_kuerzt_und_ist_abgesichert():
+    vorbereiten(firma="beispielfirma", hook="h" * 900)
+    (z,) = _fuer_marketing("beispielfirma")
+    assert len(z["hook"]) == 300
+    (p,) = server._q("select prosecdef, provolatile, proconfig from pg_proc "
+                     "where proname = 'video_uebergaben_fuer_marketing' "
+                     "and pronamespace = 'sales_test'::regnamespace")
+    assert p["prosecdef"] is True and p["provolatile"] == "s"
+    assert any(c.startswith("search_path=") for c in p["proconfig"])
+    (r,) = server._q("select has_function_privilege('sales_app', "
+                     "'sales_test.video_uebergaben_fuer_marketing(text)', 'execute') as darf")
+    assert r["darf"] is False

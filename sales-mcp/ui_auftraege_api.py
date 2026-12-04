@@ -22,7 +22,6 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import ui_freigabe_api
-import ui_werkbank
 import video_konzept
 import video_uebergabe
 from konzept_lesen import js_trim
@@ -132,6 +131,6 @@ def routen(ui) -> list[Route]:
             return _fehler(409 if satz == video_uebergabe.SATZ_DOPPELT else 429, satz)
         basis = ui.UI_BASIS_URL.rstrip("/")
         return JSONResponse({"status": "vorbereitet", "vorgang": vorgang,
-                             "link": f"{basis}{ui_werkbank.BASIS}#uebergaben"})
+                             "link": f"{basis}{ui._freigaben_url('marketing', 'uebergaben')}#uebergaben"})
 
     return [Route(PFAD, video, methods=["POST"])]

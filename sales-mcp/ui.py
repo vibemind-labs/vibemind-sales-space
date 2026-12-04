@@ -238,6 +238,7 @@ import post_tresor
 import ui_post
 import ui_reels
 import ui_werkbank
+import video_uebergabe
 import struktur
 import ui_kanaele
 import ui_struktur
@@ -2308,8 +2309,17 @@ def _freigaben_zusatz() -> int:
     mails = (server._q("select count(*) as n from postfach_mails "
                        "where status = 'vorgeschlagen'")[0]["n"]
              if post_struktur.mail_verlauf_erlaubt(_AKTIVER_BENUTZER.get()) else 0)
+    # Uebergaben aus Rowboat (04.12.2026): einzeln abgesichert - faellt ihr
+    # Lesen aus, zaehlen die uebrigen Freigaben weiter. So verweist der
+    # Menuepunkt "Freigaben" auch auf wartende Uebergaben (die Gruppe
+    # Marketing ist seit Stufe D bewusst aus dem Menue).
+    try:
+        uebergaben = ui_werkbank.anzahl_offen(modul)
+    except Exception:
+        LOG.warning("Uebergaben fuer den Zaehler nicht lesbar", exc_info=True)
+        uebergaben = 0
     return (ui_freigabe_newsletter.anzahl_offen(modul)
-            + ui_freigabe_bewerbung.anzahl_offen(modul) + int(mails))
+            + ui_freigabe_bewerbung.anzahl_offen(modul) + int(mails) + uebergaben)
 
 
 def _zaehler() -> dict:
@@ -4094,6 +4104,20 @@ async def inbox(request):
             return await ui_freigabe_newsletter.abschnitt(modul, request, verlauf=False)
         marketing.append(unter("pult", "Marketing-Pult",
                                lambda: ui_freigabe_newsletter.anzahl_offen(modul), pult))
+    # Video-Uebergaben aus Rowboat (Entscheid 04.12.2026): dieselben Karten wie
+    # auf der Werkbank; ein Ja kostet Geld, darum steht es hier bei den
+    # Freigaben. Der Unter-Reiter erscheint nur, wenn etwas offen ist (oder
+    # er ausdruecklich gewaehlt ist, z. B. als Ruecksprung nach Ja/Nein).
+    try:
+        n_uebergaben = len(await run_in_threadpool(video_uebergabe.offene))
+    except Exception:
+        LOG.warning("Uebergaben auf /freigaben nicht lesbar", exc_info=True)
+        n_uebergaben = 0
+    if n_uebergaben or abfrage.get("art") == "uebergaben":
+        async def uebergaben():
+            return await ui_werkbank.freigaben_abschnitt(request)
+        marketing.append(unter("uebergaben", "Video-Übergaben",
+                               lambda: ui_werkbank.anzahl_offen(modul), uebergaben))
     reiter["marketing"] = marketing
 
     if ui_freigabe_bewerbung.sichtbar(modul):

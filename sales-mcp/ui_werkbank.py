@@ -9,7 +9,9 @@ Der Betreiber nimmt ein langes Video Szene fuer Szene am Handy ab:
 - /marketing/werkbank/{aid}/video: das fertige Video mit Abspieler, Download und Kopierfeldern.
 - /marketing/werkbank/datei/{name}: Clips und Video aus dem Erzeugt-Ordner, gestreamt, mit Range.
 - Abschnitt "Übergaben aus Rowboat" (#uebergaben) auf der Liste; POST /aktion/werkbank-uebergabe-{ja,nein}
-  (video_uebergabe.py): erst das Ja legt den Auftrag an.
+  (video_uebergabe.py): erst das Ja legt den Auftrag an. Seit 04.12.2026 stehen dieselben Karten auch auf
+  /freigaben (Reiter Marketing, "Video-Übergaben", freigaben_abschnitt); das Feld `zurueck` waehlt nur zwischen
+  Werkbank und Freigaben. Entschieden wird nur im Basis-Laden, anderswo steht UEBERGABE_NUR_BASIS.
 - POST /aktion/werkbank-{wunsch,urteil,nochmal,oeffnen,neu-schreiben,neu-bauen}: gehen an die Pult-Routen der
   Marketing-API. "Nochmal schreiben" gibt einer aufgegebenen Szene oder Gliederung einen neuen Wunsch, "Video neu
   zusammenfügen" startet nach einem gescheiterten Zusammenfuegen genau einen neuen Versuch.
@@ -94,6 +96,26 @@ HINWEISE = {"ueberholt": ("hinweis", "Diese Fassung ist überholt."),
 UEBERGABE_HINWEIS = "Was im Konzept steht, geht an das Videomodell und kann im Video landen."
 UEBERGABE_NUR_MIT_ANMELDUNG = "Bestätigen geht nur mit Anmeldung."
 UEBERGABE_DOPPELT = "Es gibt eine weitere offene Übergabe für diese Datei – bitte vergleichen."
+# Entscheid 04.12.2026 (F1): entschieden wird nur mit der Freigabe-Rolle im Basis-Laden; sonst Satz statt Knoepfe.
+UEBERGABE_NUR_BASIS = "Über Übergaben entscheidet die Freigabe-Rolle im Basis-Laden. Hier kannst du sie nur lesen."
+# Ruecksprung nach Ja/Nein: nur diese beiden Ziele, alles andere fuehrt zur Werkbank (keine freie Adresse).
+UEBERGABE_ZIELE = ("werkbank", "freigaben")
+# Abschnitt fuer /freigaben (Reiter Marketing, Unter-Reiter "Video-Übergaben"); routen() traegt ihn ein.
+_ABSCHNITT: dict = {}
+
+
+def anzahl_offen(ui) -> int:
+    """Offene Uebergaben fuer Menue-Zaehler und Freigaben - 0, wenn diese Anmeldung hier nicht entscheiden darf
+    (lesen, kalender, oder nicht der Basis-Laden). Ein Lesefehler wirft: der Aufrufer laesst dann nur die Zahl weg."""
+    rolle = ui._AKTIVE_ROLLE.get()
+    if rolle in ("lesen", "kalender") or (rolle and not ui._pfad_erlaubt(rolle, BASIS)):
+        return 0
+    return len(video_uebergabe.offene())
+
+
+async def freigaben_abschnitt(request) -> str:
+    """Die Uebergaben auf /freigaben: dieselben Karten wie auf der Werkbank, Ja/Nein springt nach /freigaben zurueck."""
+    return await _ABSCHNITT["freigaben"](request)
 KUERZEN_BEI = 300                  # Hook, Kernaussage, Abschluss: sichtbar bis hierher, der Rest unter "Alles lesen"
 UEBERGABE_GEKUERZT = "… (gekürzt, alles unter „Alles lesen“)"
 _SICHTBAR_LASSEN = "\n\r\t"           # Zeilenumbruch und Tab sind lesbar, alles andere Unsichtbare nicht
@@ -413,7 +435,7 @@ def routen(ui) -> list:
         """Text aus dem Konzept fuer die Karte: Unsichtbares als Platzhalter, dann HTML-maskiert."""
         return e(sichtbar_machen(text))
 
-    def uebergabe_karte(z: dict, darf: bool, doppelt: bool) -> str:
+    def uebergabe_karte(z: dict, darf: bool, doppelt: bool, ziel: str = "werkbank") -> str:
         k = z["konzept"] if isinstance(z.get("konzept"), dict) else {}
         stufen = [s for s in liste(k.get("stufen")) if isinstance(s, dict)]
         szenen = sum(len([sz for sz in liste(s.get("szenen")) if isinstance(sz, dict)]) for s in stufen)
@@ -461,8 +483,10 @@ def routen(ui) -> list:
             teile.append(f'<p class="warnung">{e(z["fehler"])}</p>')
         if darf:
             def knopf(aktion: str, text: str, klasse: str) -> str:
+                zurueck_feld = (f'<input type="hidden" name="zurueck" value="{e(ziel)}">'
+                                if ziel != "werkbank" else "")
                 return (f'<form class="aktion" method="post" action="/aktion/werkbank-uebergabe-{aktion}">{csrf()}'
-                        f'<input type="hidden" name="id" value="{e(kennung)}">'
+                        f'<input type="hidden" name="id" value="{e(kennung)}">{zurueck_feld}'
                         f'<button class="{klasse}">{text}</button></form>')
             teile.append(f'<div class="aktionen">{knopf("ja", "Ja, übergeben", "primaer")}'
                          f'{knopf("nein", "Nein", "gefahr")}</div>')
@@ -473,9 +497,10 @@ def routen(ui) -> list:
         return (f'<section class="block" id="uebergaben"><h2>Übergaben aus Rowboat</h2>'
                 f'<p class="warnung">{e(satz)}</p></section>')
 
-    async def uebergaben_html(request) -> str:
+    async def uebergaben_html(request, ziel: str = "werkbank") -> str:
         """Abschnitt "Übergaben aus Rowboat"; "" nur, wenn nichts offen ist. Eine fehlende Tabelle oder ein Lesefehler
-        steht als sichtbare Zeile im Abschnitt, nie als stilles Fehlen."""
+        steht als sichtbare Zeile im Abschnitt, nie als stilles Fehlen. `ziel`: wohin Ja/Nein zurueckspringen
+        (Werkbank oder /freigaben); Pruefung und Aktion sind fuer beide Stellen dieselben."""
         try:
             offene = await run_in_threadpool(video_uebergabe.offene)
         except Exception as f:                              # noqa: BLE001 - nur der Typname, nie der Text
@@ -488,10 +513,14 @@ def routen(ui) -> list:
         anmeldung = anmeldung_aktiv(request)
         darf = darf_entscheiden() and anmeldung
         pfade = [str((z["konzept"] or {}).get("pfad") or "") for z in offene if isinstance(z.get("konzept"), dict)]
-        note = ("" if ui.UI_SESSION_SECRET else
-                f'<p class="hinweis">{e(UEBERGABE_NUR_MIT_ANMELDUNG)}</p>')
+        if not ui.UI_SESSION_SECRET:
+            note = f'<p class="hinweis">{e(UEBERGABE_NUR_MIT_ANMELDUNG)}</p>'
+        elif anmeldung and darf_schreiben() and not darf_entscheiden():
+            note = f'<p class="hinweis">{e(UEBERGABE_NUR_BASIS)}</p>'
+        else:
+            note = ""
         karten = "".join(
-            uebergabe_karte(z, darf, bool(p) and pfade.count(p) > 1)
+            uebergabe_karte(z, darf, bool(p) and pfade.count(p) > 1, ziel)
             for z in offene
             for p in [str((z["konzept"] or {}).get("pfad") or "") if isinstance(z.get("konzept"), dict) else ""])
         return (f'<section class="block" id="uebergaben"><h2>Übergaben aus Rowboat '
@@ -908,9 +937,24 @@ def routen(ui) -> list:
             return None, keine_firma()
         return kennung, None
 
-    def zurueck(kennung: str, entschieden: bool = False) -> RedirectResponse:
+    async def ziel_aus(request) -> str:
+        """Ruecksprungziel aus dem Formular; nur die bekannten Ziele, sonst die Werkbank (Formular ist gecacht)."""
+        roh = str((await request.form()).get("zurueck") or "")
+        return roh if roh in UEBERGABE_ZIELE else "werkbank"
+
+    def zurueck(kennung: str, entschieden: bool = False, ziel: str = "werkbank") -> RedirectResponse:
         abfrage = {"hinweis": "uebergabe", "u": kennung, **({"e": "1"} if entschieden else {})}
+        if ziel == "freigaben":
+            return RedirectResponse(ui._freigaben_url("marketing", "uebergaben", **abfrage) + "#uebergaben",
+                                    status_code=303)
         return RedirectResponse(f"{BASIS}?{urllib.parse.urlencode(abfrage)}#uebergaben", status_code=303)
+
+    async def freigaben_html(request) -> str:
+        """Abschnitt fuer /freigaben: Ergebniszeile (nur die der Uebergabe) und die Karten."""
+        meldung = await uebergabe_meldung(request) if request.query_params.get("hinweis") == "uebergabe" else ""
+        return meldung + await uebergaben_html(request, "freigaben")
+
+    _ABSCHNITT["freigaben"] = freigaben_html
 
     def ausfall(f: Exception):
         logging.getLogger("sales-ui").error("Uebergabe-Aktion fehlgeschlagen: %s", type(f).__name__)
@@ -923,24 +967,26 @@ def routen(ui) -> list:
         kennung, abgelehnt = await uebergabe_kopf(request)
         if abgelehnt is not None:
             return abgelehnt
+        ziel = await ziel_aus(request)
         try:
             art, _wert = await run_in_threadpool(video_uebergabe.bestaetigen, kennung, ui._ui_akteur(request))
         except Exception as f:                              # noqa: BLE001 - kein Satz "nichts angelegt": Ausgang unklar
             return ausfall(f)
-        return zurueck(kennung, art == "entschieden")
+        return zurueck(kennung, art == "entschieden", ziel)
 
     @ui._gesichert_seite
     async def uebergabe_nein(request):
         kennung, abgelehnt = await uebergabe_kopf(request)
         if abgelehnt is not None:
             return abgelehnt
+        ziel = await ziel_aus(request)
         try:
             if await run_in_threadpool(video_uebergabe.verwerfen, kennung, ui._ui_akteur(request)):
-                return zurueck(kennung)
+                return zurueck(kennung, ziel=ziel)
             art, _ = await run_in_threadpool(video_uebergabe.warum_nicht, kennung)
         except Exception as f:                              # noqa: BLE001
             return ausfall(f)
-        return zurueck(kennung, art == "entschieden")
+        return zurueck(kennung, art == "entschieden", ziel)
 
     @ui._gesichert_seite
     async def wunsch_speichern(request):
