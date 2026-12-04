@@ -81,7 +81,8 @@ def test_stammdaten_in_der_oberflaeche_sind_ein_mensch():
     lead = _lead()
     r = _post("/kontakte/bearbeiten", {"lead_id": lead, "name": "Erika Neu"})
     assert r.status_code == 303
-    assert _akteure("korrektur") == ["human"]
+    # Detailzeile des Werkzeugs und Herkunftszeile der Oberflaeche (weg='ui').
+    assert _akteure("korrektur") == ["human", "human"]
 
 
 def test_autonomie_in_der_oberflaeche_ist_ein_mensch():

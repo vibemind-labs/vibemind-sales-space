@@ -5709,6 +5709,10 @@ def _kontakt_loggen(lead_id, typ: str, nutzlast: dict) -> None:
     selbst setzen koennte. Also steht daneben genau EINE Zeile mit
     actor='human' und weg='ui'; die Detailzeilen des Werkzeugs (Feld, vorher,
     nachher) bleiben unberuehrt daneben stehen.
+
+    Seit 04.12.2026 buchen auch die Detailzeilen actor='human', weil
+    `_gesichert_seite` fuer POST-Aktionen server._AKTEUR setzt (ohne
+    Werkzeug-Argument). Die Herkunftszeile bleibt als Kennzeichen weg='ui'.
     """
     server._q("insert into activities (lead_id, type, payload, actor) "
               "values (%s, %s, %s, 'human') returning id",
