@@ -60,11 +60,26 @@ def darf_entscheiden(ui) -> bool:
     return rolle == "freigeben" and server.SCHEMA in ("sales", "sales_test")
 
 
-def _ablauf(details: dict) -> str:
+def _laeuft_ab(details: dict) -> datetime | None:
     try:
         t = datetime.fromisoformat(str(details.get("laeuft_ab")).replace("Z", "+00:00"))
     except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def abgelaufen(details: dict, jetzt: datetime | None = None) -> bool:
+    """Ohne Ablaufzeit gilt ein Schritt als offen; OpenFang lehnt Veraltetes ohnehin ab."""
+    t = _laeuft_ab(details)
+    return t is not None and t <= (jetzt or datetime.now(timezone.utc))
+
+
+def _ablauf(details: dict) -> str:
+    t = _laeuft_ab(details)
+    if t is None:
         return ""
+    if abgelaufen(details):
+        return '<div class="meta">abgelaufen – OpenFang hat den Schritt nicht ausgeführt</div>'
     return f'<div class="meta">wartet bis {t.astimezone(_ZEITZONE).strftime("%H:%M")} Uhr, danach gilt Ablehnen</div>'
 
 
@@ -88,6 +103,8 @@ def karte_teile(ui, kennung: str, details: dict, wartet: bool) -> list[str]:
     teile.append('<div class="meta">Bleibt hier, geht nicht nach Rowboat.</div>')
     if wartet:
         teile.append('<div class="meta">Entscheidung unterwegs – wartet auf PC</div>')
+    elif abgelaufen(details):
+        pass  # kein Knopf; der Abholer schliesst den Eintrag, sobald OpenFang ihn nicht mehr fuehrt
     elif darf_entscheiden(ui):
         knoepfe = "".join(
             f'<form class="aktion {"gefahr" if wert == "ablehnen" else ""}" method="post" '
@@ -125,6 +142,8 @@ def routen(ui) -> list:
         if not z or z[0]["status"] != "offen" or z[0]["art"] != ART:
             return ziel("agent_veraltet")
         details = z[0]["details"] if isinstance(z[0]["details"], dict) else {}
+        if abgelaufen(details):
+            return ziel("agent_veraltet")
         von = ui._ui_akteur(request)
         try:
             nutzlast = of.entscheiden(details, entscheid, von, kennung)

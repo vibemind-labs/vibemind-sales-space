@@ -116,10 +116,10 @@ def db():
     return server
 
 
-def _schritt(ref="5b0e2c1a-0000-4000-8000-0000000000aa", weg="werkzeug"):
+def _schritt(ref="5b0e2c1a-0000-4000-8000-0000000000aa", weg="werkzeug", laeuft_ab="2099-01-01T00:00:00Z"):
     details = ({"weg": "werkzeug", "ref": ref, "agent_id": VEKTOR["anfrage"]["agent_id"],
                 "agent_name": "coder", "tool_name": "shell_exec", "zusammenfassung": SUMMARY,
-                "summary_sha256": of.summary_sha256(SUMMARY), "laeuft_ab": "2026-12-04T12:05:00Z"}
+                "summary_sha256": of.summary_sha256(SUMMARY), "laeuft_ab": laeuft_ab}
                if weg == "werkzeug" else
                {"weg": "plan", "ref": ref, "agent_id": "a1", "agent_name": "planer", "plan_id": "p-1",
                 "plan_revision": 1, "space_id": "s-1", "max_plan_cost_microusd": 2_500_000})
@@ -234,6 +234,17 @@ def test_rolle_lesen_sieht_keinen_reiter_und_darf_nicht(client_lesen, schluessel
     assert f'id="{k}"' not in r.text
     r = _entscheiden(client_lesen, k, "zustimmen")
     assert r.status_code in (303, 403)
+    assert fe.auftraege_abholen("openfang") == []
+
+
+def test_abgelaufener_schritt_hat_keinen_knopf_und_legt_nichts_an(client, schluessel):
+    k = _schritt(laeuft_ab="2020-01-01T00:00:00Z")
+    r = client.get(AGENTEN)
+    karte = r.text[r.text.index(f'id="{k}"'):]
+    karte = karte[:karte.index("</section>")]          # die einzige Karte im Abschnitt
+    assert "abgelaufen" in karte and 'name="entscheid"' not in karte
+    r = _entscheiden(client, k, "zustimmen")
+    assert "agent_veraltet" in r.headers["location"]
     assert fe.auftraege_abholen("openfang") == []
 
 
