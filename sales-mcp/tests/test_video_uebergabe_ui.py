@@ -683,7 +683,28 @@ def test_anzahl_offen_null_fuer_lesen_und_kalender(klient, monkeypatch):
 # --- Lesefunktion fuer den Marketing-Reiter (db/video-uebergabe.sql) -------------------------------------
 
 def _fuer_marketing(firma: str) -> list[dict]:
+    """Die Funktion darf nur der Eigentuemer und die Rolle marketing ausfuehren, nie sales_app
+    (siehe test_marketing_funktion_kuerzt_und_ist_abgesichert). Die CI verbindet als Eigentuemer,
+    eine Suite auf der VM als sales_app: dort werden die Aufruf-Tests uebersprungen statt rot."""
+    (r,) = server._q("select has_function_privilege(current_user, "
+                     "'sales_test.video_uebergaben_fuer_marketing(text)', 'execute') as darf")
+    if not r["darf"]:
+        pytest.skip("Lesefunktion fuer Marketing: Aufruf nur als Eigentuemer/marketing (CI), nicht als sales_app")
     return server._q("select * from sales_test.video_uebergaben_fuer_marketing(%s)", (firma,))
+
+
+def test_sales_code_ruft_die_marketing_funktion_nie_auf():
+    """sales_app darf die Funktion nicht ausfuehren. Riefe sales-ui sie je auf, waere die
+    echte Seite nach einem Neubau kaputt (permission denied), waehrend die CI als Eigentuemer
+    gruen bliebe. Darum: kein Modul ausser den Tests nennt sie."""
+    wurzel = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    treffer = []
+    for name in sorted(os.listdir(wurzel)):
+        if name.endswith(".py"):
+            with open(os.path.join(wurzel, name), encoding="utf-8") as datei:
+                if "video_uebergaben_fuer_marketing" in datei.read():
+                    treffer.append(name)
+    assert treffer == []
 
 
 def test_marketing_funktion_liefert_nur_eigene_offene_und_aendert_nichts():
@@ -706,9 +727,7 @@ def test_marketing_funktion_liefert_nur_eigene_offene_und_aendert_nichts():
 
 
 def test_marketing_funktion_kuerzt_und_ist_abgesichert():
-    vorbereiten(firma="beispielfirma", hook="h" * 900)
-    (z,) = _fuer_marketing("beispielfirma")
-    assert len(z["hook"]) == 300
+    # Erst die Absicherung (laeuft unter jeder Rolle), dann der Aufruf (nur Eigentuemer).
     (p,) = server._q("select prosecdef, provolatile, proconfig from pg_proc "
                      "where proname = 'video_uebergaben_fuer_marketing' "
                      "and pronamespace = 'sales_test'::regnamespace")
@@ -717,3 +736,6 @@ def test_marketing_funktion_kuerzt_und_ist_abgesichert():
     (r,) = server._q("select has_function_privilege('sales_app', "
                      "'sales_test.video_uebergaben_fuer_marketing(text)', 'execute') as darf")
     assert r["darf"] is False
+    vorbereiten(firma="beispielfirma", hook="h" * 900)
+    (z,) = _fuer_marketing("beispielfirma")
+    assert len(z["hook"]) == 300
