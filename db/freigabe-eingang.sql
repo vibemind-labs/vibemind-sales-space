@@ -56,6 +56,19 @@ alter table :"schema".freigabe_eintraege
 -- Post-Assistent 3a (21.11.2026): neue Herkunft post, neue Art post_anweisung (Mail mit
 -- vermuteter Anweisung wartet auf Freigabe). Die CHECKs oben sind schon um beide Werte erweitert.
 
+-- OpenFang-Freigabe (04.12.2026): neue Herkunft openfang, neue Art agent_schritt (ein Agent
+-- will ein Werkzeug ausfuehren oder einen Plan starten; nur ein Mensch entscheidet).
+alter table :"schema".freigabe_eintraege
+  drop constraint if exists freigabe_eintraege_herkunft_check,
+  add constraint freigabe_eintraege_herkunft_check check (herkunft in
+    ('debugger-claw','selbstbild','werkstatt','sales','marketing','marketing-video','post',
+     'openfang'));
+alter table :"schema".freigabe_eintraege
+  drop constraint if exists freigabe_eintraege_art_check,
+  add constraint freigabe_eintraege_art_check check (art in
+    ('debugger_pr','selbstbild_rueckfrage','kursfreigabe','entwurf','marketing_video','post_anweisung',
+     'agent_schritt'));
+
 create unique index if not exists freigabe_eintraege_offen_je_quelle
   on :"schema".freigabe_eintraege (herkunft, quelle_ref) where status = 'offen';
 create index if not exists freigabe_eintraege_status_erstellt
@@ -81,6 +94,17 @@ create table if not exists :"schema".freigabe_auftraege (
   erledigt_am timestamptz
 );
 
+-- OpenFang-Freigabe (04.12.2026): Auftragsart openfang_entscheidung (unterschriebene
+-- Entscheidung), Abholer openfang. Wiederholbar, je ein Statement.
+alter table :"schema".freigabe_auftraege
+  drop constraint if exists freigabe_auftraege_art_check,
+  add constraint freigabe_auftraege_art_check check (art in
+    ('selbstbild_label','kurs_freigabe_zeigen','openfang_entscheidung'));
+alter table :"schema".freigabe_auftraege
+  drop constraint if exists freigabe_auftraege_abholer_check,
+  add constraint freigabe_auftraege_abholer_check check (abholer in
+    ('selbstbild','werkstatt','openfang'));
+
 create index if not exists freigabe_auftraege_abholer_status
   on :"schema".freigabe_auftraege (abholer, status, erstellt_am);
 -- Je Eintrag hoechstens EIN Auftrag offen oder laufend (auch bei zwei
@@ -103,7 +127,7 @@ create table if not exists :"schema".freigabe_schluessel (
 alter table :"schema".freigabe_schluessel
   drop constraint if exists freigabe_schluessel_herkunft_check,
   add constraint freigabe_schluessel_herkunft_check check (herkunft in
-    ('debugger-claw','selbstbild','werkstatt','rowboat'));
+    ('debugger-claw','selbstbild','werkstatt','rowboat','openfang'));
 
 -- Rechte: sales_app liest, legt an und aendert, loescht nie. In sales_test
 -- zusaetzlich truncate (die Fixtures raeumen auf). Der Blankett-Grant im

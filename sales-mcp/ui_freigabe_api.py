@@ -23,7 +23,7 @@ PRAEFIX = "/api/freigaben/"
 MAX_RUMPF = 8 * 1024
 # Nur diese Herkuenfte duerfen an die Freigabe-Endpunkte. Der Schluessel `rowboat` gehoert der Auftragsannahme
 # (ui_auftraege_api) und kommt hier nie durch - auch nicht in Aufrufen, die heute ins Leere laufen.
-FREIGABE_HERKUENFTE = ("debugger-claw", "selbstbild", "werkstatt")
+FREIGABE_HERKUENFTE = ("debugger-claw", "selbstbild", "werkstatt", "openfang")
 LOG = logging.getLogger("sales-ui")
 
 
