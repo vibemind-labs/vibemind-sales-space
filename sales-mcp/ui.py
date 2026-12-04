@@ -2316,7 +2316,7 @@ def _freigaben_zusatz() -> int:
     try:
         uebergaben = ui_werkbank.anzahl_offen(modul)
     except Exception:
-        LOG.warning("Uebergaben fuer den Zaehler nicht lesbar", exc_info=True)
+        LOG.warning("Übergaben für den Zähler nicht lesbar", exc_info=True)
         uebergaben = 0
     return (ui_freigabe_newsletter.anzahl_offen(modul)
             + ui_freigabe_bewerbung.anzahl_offen(modul) + int(mails) + uebergaben)
