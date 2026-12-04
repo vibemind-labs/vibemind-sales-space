@@ -27,6 +27,7 @@ import freigabe_eingang as fe
 import post_anweisung
 import post_struktur
 import server
+import ui_freigabe_agenten
 
 LOG = logging.getLogger("sales-ui")
 
@@ -44,6 +45,7 @@ _ART_NAME = {
     "entwurf": "Entwürfe",
     "marketing_video": "Videos",
     "post_anweisung": "Mails mit Anweisung an eine KI",
+    "agent_schritt": "Agenten-Schritte",
 }
 # Wo die Arten auf /freigaben stehen (Freigaben in Reitern, Betreiber 09.11.2026):
 # (art, Reiter, Unter-Reiter oder None, Name). Kurse bekommen einen eigenen Reiter,
@@ -52,10 +54,12 @@ REITER = (("debugger_pr", "technik", "debugger", "Debugger-PRs"),
           ("selbstbild_rueckfrage", "technik", "rueckfragen", "Rückfragen"),
           ("kursfreigabe", "kurse", None, "Kursfreigaben"),
           ("marketing_video", "marketing", "video", "Videos"),
-          ("post_anweisung", "nachrichten", "anweisung", "Mails mit Anweisung an eine KI"))
+          ("post_anweisung", "nachrichten", "anweisung", "Mails mit Anweisung an eine KI"),
+          ("agent_schritt", "technik", "agenten", "Agenten-Schritte"))
 # Arten, die nur der Besitzer der Post sieht und entscheidet (Ein Container = ein Nutzer):
-# der Unter-Reiter fehlt fuer alle anderen, die Route weist sie ab.
-NUR_BESITZER = ("post_anweisung",)
+# der Unter-Reiter fehlt fuer alle anderen, die Route weist sie ab. Agenten-Schritte
+# (OpenFang-Freigabe) sehen der Besitzer und Admins (ui_freigabe_agenten.darf_entscheiden).
+NUR_BESITZER = ("post_anweisung", "agent_schritt")
 _ZIEL = {art: (reiter, unter) for art, reiter, unter, _ in REITER}
 _LABEL_KNOEPFE = (("antwort:weg", "kann weg"), ("antwort:bleibt", "soll bleiben"),
                   ("antwort:benutzt", "wird benutzt"))
@@ -76,6 +80,7 @@ _HINWEISE = {
                                       "Nichts wurde geändert."),
     "nicht_besitzer": ("warnung", "Über diese Mail entscheidet nur der Besitzer der Post. "
                                   "Nichts wurde geändert."),
+    **ui_freigabe_agenten.HINWEISE,
 }
 
 try:
@@ -136,6 +141,8 @@ def sichtbar(ui, art: str) -> bool:
     den Besitzer der Post mit einer Rolle, die entscheiden darf."""
     if art not in NUR_BESITZER:
         return True
+    if art == ui_freigabe_agenten.ART:
+        return ui_freigabe_agenten.darf_entscheiden(ui)
     return ui._AKTIVE_ROLLE.get() not in ("lesen", "kalender") and besitzer_ist(ui)
 
 
@@ -172,6 +179,13 @@ def _karte(ui, e: dict, auftrag: dict | None, darf: bool) -> str:
     details = e["details"] if isinstance(e.get("details"), dict) else {}
     teile = [f'<div class="karte" id="{kennung}">',
              f'<div><b>{e_(herkunft)}</b> · {e_(e["titel"])}</div>']
+    if art == ui_freigabe_agenten.ART:
+        if auftrag and auftrag["status"] == "fehler":
+            teile.append(f'<div class="fehler">fehlgeschlagen: {e_(auftrag["fehler"] or "ohne Angabe")}</div>')
+        wartet = bool(auftrag and auftrag["status"] in ("offen", "laeuft"))
+        teile += ui_freigabe_agenten.karte_teile(ui, kennung, details, wartet)
+        teile.append("</div>")
+        return "".join(teile)
     if e.get("link"):
         text = ("auf GitHub ansehen" if art == "debugger_pr"
                 else "Ansehen und herunterladen" if art == "marketing_video"
@@ -358,7 +372,8 @@ def routen(ui) -> list:
         e = offener(kennung)
         if e is not None and e["art"] == "entwurf":  # Entwuerfe nur ueber ihre Entwurfskarte
             return ziel("abgewiesen")
-        if e is not None and e["art"] == "post_anweisung":  # nur freigeben oder gesperrt lassen
+        if e is not None and e["art"] in ("post_anweisung", ui_freigabe_agenten.ART):
+            # nur freigeben/gesperrt lassen bzw. zustimmen/ablehnen
             return ziel("abgewiesen", e["art"])
         ok = fe.schliessen_kennung(kennung, "verworfen", ui._ui_akteur(request))
         return ziel("verworfen" if ok else "geschlossen", e["art"] if e else None)
@@ -397,4 +412,5 @@ def routen(ui) -> list:
             Route("/aktion/eingang-video-freigeben", video_freigeben, methods=["POST"]),
             Route("/aktion/eingang-verwerfen", verwerfen, methods=["POST"]),
             Route("/aktion/eingang-stufe2", stufe2, methods=["POST"]),
-            Route("/freigaben/post-anweisung", anweisung, methods=["POST"])]
+            Route("/freigaben/post-anweisung", anweisung, methods=["POST"]),
+            *ui_freigabe_agenten.routen(ui)]

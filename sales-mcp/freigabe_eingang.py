@@ -26,6 +26,9 @@ ART_JE_HERKUNFT = {
     # Post-Assistent 3a: Mail mit Anweisung an eine KI. Entsteht nur in sales-post
     # (post_anweisung.py), darum keine Herkunft der Freigabe-API und kein Schluessel.
     "post": "post_anweisung",
+    # OpenFang-Freigabe (04.12.2026): ein Agent will ein Werkzeug ausfuehren oder einen
+    # Plan starten. Der Abholer am PC traegt ein; entscheiden darf nur ein Mensch.
+    "openfang": "agent_schritt",
 }
 HERKUNFT_ANZEIGE = {
     "debugger-claw": "Debugger-Claw",
@@ -35,9 +38,11 @@ HERKUNFT_ANZEIGE = {
     "marketing": "Marketing",
     "marketing-video": "Marketing-Video",
     "post": "Post",
+    "openfang": "OpenFang",
 }
-# Arten, die der Freigabe-Bote nie nach Rowboat spiegelt: private Post bleibt auf /freigaben.
-NICHT_NACH_ROWBOAT = ("post_anweisung",)
+# Arten, die der Freigabe-Bote nie nach Rowboat spiegelt: private Post bleibt auf /freigaben,
+# Agenten-Schritte auch (Entscheidung 04.12.2026: nicht nach Rowboat spiegeln).
+NICHT_NACH_ROWBOAT = ("post_anweisung", "agent_schritt")
 # Stufe 2 (Annehmen fuehrt etwas aus) bleibt gesperrt, solange 5.5 nicht geloest ist.
 STUFE2_ENTSPERRT = False
 EINSTELLUNG_STUFE2 = "freigabe_stufe2"
@@ -49,8 +54,9 @@ HERZSCHLAG_STILL_MINUTEN = 10
 _ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
 _SCHLIESS_STATUS = ("erledigt", "verworfen", "ausgefuehrt")
 _STAND_REIHE = ("ungesichtet", "vorgeschlagen", "angenommen", "abgehakt")
-_AUFTRAG_ABHOLER = {"selbstbild_label": "selbstbild", "kurs_freigabe_zeigen": "werkstatt"}
-_SCHLUESSEL_HERKUENFTE = ("debugger-claw", "selbstbild", "werkstatt", "rowboat")
+_AUFTRAG_ABHOLER = {"selbstbild_label": "selbstbild", "kurs_freigabe_zeigen": "werkstatt",
+                    "openfang_entscheidung": "openfang"}
+_SCHLUESSEL_HERKUENFTE = ("debugger-claw", "selbstbild", "werkstatt", "rowboat", "openfang")
 _DETAILS_MAX_BYTES = 2048
 _TITEL_MAX = 200
 _HAENGT_MINUTEN = 10
@@ -190,7 +196,10 @@ def aufgeraeumt(kennung) -> None:
 
 
 _AUFTRAG_ENTRYART = {"selbstbild_label": "selbstbild_rueckfrage",
-                     "kurs_freigabe_zeigen": "kursfreigabe"}
+                     "kurs_freigabe_zeigen": "kursfreigabe",
+                     "openfang_entscheidung": "agent_schritt"}
+_OPENFANG_TEXT_MAX = 4096
+_SIGNATUR_RE = re.compile(r"^[0-9a-f]{128}$")
 _LABELS = ("antwort:weg", "antwort:bleibt", "antwort:benutzt")
 _KENNUNG_RE = re.compile(r"^fg-[a-z2-7]{10}$")
 
@@ -211,6 +220,13 @@ def _nutzlast_pruefen(art, nutzlast):
               and isinstance(nutzlast["nummer"], int)
               and not isinstance(nutzlast["nummer"], bool)
               and nutzlast["label"] in _LABELS)
+    elif art == "openfang_entscheidung":
+        # Unterschriebene Entscheidung (openfang_freigabe.unterschreiben); der Abholer
+        # reicht sie unveraendert an OpenFang weiter, der prueft die Unterschrift.
+        ok = (set(nutzlast) == {"entscheidung", "schluessel_id", "signatur"}
+              and all(isinstance(nutzlast[k], str) and nutzlast[k] for k in nutzlast)
+              and len(nutzlast["entscheidung"].encode("utf-8")) <= _OPENFANG_TEXT_MAX
+              and bool(_SIGNATUR_RE.match(nutzlast["signatur"])))
     else:
         ok = (set(nutzlast) == {"course_id"}
               and isinstance(nutzlast["course_id"], str) and nutzlast["course_id"])
@@ -274,7 +290,7 @@ def auftrag_ergebnis(auftrag_id, abholer, ok: bool, fehler: str | None) -> bool:
     if not z:
         return False
     if ok:
-        if z[0]["art"] == "selbstbild_label":
+        if z[0]["art"] in ("selbstbild_label", "openfang_entscheidung"):
             server._q("update freigabe_eintraege set status = 'ausgefuehrt', "
                       "geschlossen_am = now(), geschlossen_von = %s "
                       "where id = %s and status = 'offen' returning id",

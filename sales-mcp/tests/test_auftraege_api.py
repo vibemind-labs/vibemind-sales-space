@@ -456,7 +456,8 @@ def test_rowboat_schluessel_kommt_an_keinen_freigabe_endpunkt(client, buch, meth
 def test_freigabe_herkuenfte_enthalten_rowboat_nicht():
     import ui_freigabe_api
     assert "rowboat" not in ui_freigabe_api.FREIGABE_HERKUENFTE
-    assert set(ui_freigabe_api.FREIGABE_HERKUENFTE) == {"debugger-claw", "selbstbild", "werkstatt"}
+    assert set(ui_freigabe_api.FREIGABE_HERKUENFTE) == {"debugger-claw", "selbstbild", "werkstatt",
+                                                         "openfang"}
 
 
 def test_ohne_sitzung_erreichbar_aber_nur_post(client, buch):
