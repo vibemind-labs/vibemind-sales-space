@@ -1,0 +1,335 @@
+"""Lesewege fuer die Abrechnung: db/abrechnung-bruecke.sql (Pipeline Teil B, Aufgabe 2, 07.12.2026).
+
+Zwei SECURITY-DEFINER-Funktionen, die nur die Rolle `abrechnung_dienst` ausfuehren darf:
+`lead_fuer_abrechnung(p_lead_id uuid)` und `mails_fuer_abrechnung(p_lead_id uuid, p_tage integer)`.
+Ihre Signaturen sind ein Vertrag mit der Abrechnung (vibemind-os), darum stehen sie hier woertlich.
+
+Zwei Teile:
+  * Ohne Datenbank: Tests, die nur den Text des Skripts lesen. Sie laufen ueberall.
+  * Mit Datenbank: NUR mit SALES_TEST_ABRECHNUNG_BRUECKE=1, die ausschliesslich
+    .github/workflows/tests.yml setzt (dort ist das Skript auf sales_test eingespielt). Ohne
+    die Variable werden diese Tests uebersprungen. Ist sie gesetzt und fehlt die Funktion, ist
+    das ein Fehler, kein Ueberspringen. Die Tests legen eigene Zeilen in sales_test.leads und
+    sales_test.post_mails an und loeschen danach nur diese.
+"""
+import json
+import os
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import psycopg
+import pytest
+
+os.environ["SALES_DB_SCHEMA"] = "sales_test"
+
+SCHALTER = "SALES_TEST_ABRECHNUNG_BRUECKE"
+# Muss zur CI-Zeile passen: psql ... -v schema=sales_test -v besitzer=felix -f db/abrechnung-bruecke.sql
+BESITZER = "felix"
+SKRIPT = Path(__file__).resolve().parents[2] / "db" / "abrechnung-bruecke.sql"
+LEAD = "sales_test.lead_fuer_abrechnung(uuid)"
+MAILS = "sales_test.mails_fuer_abrechnung(uuid,integer)"
+ROLLE_FEHLT = ("abrechnung-bruecke: Rolle abrechnung_dienst fehlt, zuerst die Abrechnung einspielen "
+               "(db/001_abrechnung.sql).")
+BESITZER_FEHLT = "abrechnung-bruecke: -v besitzer=<Post-Besitzer> fehlt."
+
+
+def _skript() -> str:
+    return SKRIPT.read_text(encoding="utf-8")
+
+
+def _ohne_kommentare(text: str) -> str:
+    return "\n".join(zeile for zeile in text.splitlines() if not zeile.lstrip().startswith("--"))
+
+
+# --- Ohne Datenbank: der Text des Skripts ------------------------------------------------------------
+
+def test_bricht_ohne_rolle_und_ohne_besitzer_ab_bevor_es_etwas_anlegt():
+    text = _ohne_kommentare(_skript())
+    erste_funktion = text.lower().index("create or replace function")
+    assert ROLLE_FEHLT in text and BESITZER_FEHLT in text
+    assert text.index(ROLLE_FEHLT) < erste_funktion
+    assert text.index(BESITZER_FEHLT) < erste_funktion
+    # Der Pruefblock steht in der Transaktion, also vor dem ersten Anlegen und nach begin.
+    zeilen = [z.strip().lower() for z in text.splitlines()]
+    assert zeilen.index("begin;") < min(i for i, z in enumerate(zeilen) if "create or replace function" in z)
+
+
+def test_genau_zwei_funktionen_und_eine_transaktion():
+    text = _ohne_kommentare(_skript()).lower()
+    assert text.count("create or replace function") == 2
+    assert re.findall(r"create or replace function %1\$i\.(\w+)\(", text) == [
+        "lead_fuer_abrechnung", "mails_fuer_abrechnung"]
+    zeilen = [z.strip() for z in text.splitlines()]
+    assert zeilen.count("begin;") == 1 and zeilen.count("commit;") == 1
+    assert zeilen.index("begin;") < zeilen.index("commit;")
+    # Nach dem commit legt das Skript nichts mehr an.
+    assert "create" not in "\n".join(zeilen[zeilen.index("commit;"):])
+
+
+def test_security_definer_mit_festem_search_path():
+    text = _ohne_kommentare(_skript()).lower()
+    assert text.count("security definer") == 2
+    assert text.count("language sql stable security definer") == 2
+    assert text.count("set search_path = pg_catalog, pg_temp") == 2
+    assert "security invoker" not in text
+
+
+def test_sales_code_ruft_die_abrechnung_funktionen_nie_auf():
+    """sales_app darf die Funktionen nicht ausfuehren. Riefe sales-mcp oder sales-ui sie je auf,
+    waere die echte Seite kaputt (permission denied), waehrend die CI als Eigentuemer gruen
+    bliebe. Darum: kein Modul ausser den Tests nennt sie."""
+    wurzel = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    treffer = []
+    for name in sorted(os.listdir(wurzel)):
+        if name.endswith(".py"):
+            with open(os.path.join(wurzel, name), encoding="utf-8") as datei:
+                inhalt = datei.read()
+                if "lead_fuer_abrechnung" in inhalt or "mails_fuer_abrechnung" in inhalt:
+                    treffer.append(name)
+    assert treffer == []
+
+
+# --- Mit Datenbank ------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def q():
+    if os.environ.get(SCHALTER) != "1":
+        pytest.skip(f"nur in der CI: {SCHALTER}=1 setzt allein der Workflow")
+    import server
+    if server.SCHEMA != "sales_test":
+        pytest.skip("nur gegen das Test-Schema sales_test")
+    (r,) = server._q("select to_regprocedure(%s) is not null as lead, to_regprocedure(%s) is not null as mails",
+                     (LEAD, MAILS))
+    if not (r["lead"] and r["mails"]):
+        pytest.fail(f"{SCHALTER}=1, aber db/abrechnung-bruecke.sql ist auf sales_test nicht eingespielt")
+    return server._q
+
+
+class Zeilen:
+    """Legt Leads und Mails an und merkt sich ihre Kennungen, damit nur sie wieder weg kommen."""
+
+    def __init__(self, q):
+        self.q = q
+        self.leads: list[str] = []
+        self.mails: list[str] = []
+
+    def lead(self, name="Kundin Probe", email=None, company=None, status="new", enrichment=None) -> str:
+        (z,) = self.q("insert into sales_test.leads (name, email, company, status, enrichment) "
+                      "values (%s, %s, %s, %s, %s::jsonb) returning id",
+                      (name, email, company, status, json.dumps(enrichment or {})))
+        self.leads.append(z["id"])
+        return str(z["id"])
+
+    def mail(self, von, betreff="Anfrage", stunden=1.0, datum=True, text="Guten Tag, kurze Frage.",
+             besitzer=BESITZER, bereich="business", sensibel=False, richtung="eingang", status="eingeordnet",
+             geprueft=True, enthaelt_anweisung=False, anweisung_entscheid=None, gesehen_stunden=None) -> str:
+        jetzt = datetime.now(timezone.utc)
+        wann = jetzt - timedelta(hours=stunden) if datum else None
+        gesehen = jetzt - timedelta(hours=gesehen_stunden) if gesehen_stunden is not None else jetzt
+        if richtung == "gesendet":
+            status = "gesendet"       # Check post_mails_richtung_status
+        (z,) = self.q(
+            "insert into sales_test.post_mails (imap_uid, message_id, besitzer, von, betreff, datum, text, "
+            "bereich, sensibel, richtung, status, geprueft_am, enthaelt_anweisung, anweisung_entscheid, "
+            "gesehen_am) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning id",
+            (uuid.uuid4().int % 2_000_000_000, f"<{uuid.uuid4()}@kundin.test>", besitzer, von, betreff, wann,
+             text, bereich, sensibel, richtung, status, jetzt if geprueft else None, enthaelt_anweisung,
+             anweisung_entscheid, gesehen))
+        self.mails.append(z["id"])
+        return str(z["id"])
+
+
+@pytest.fixture
+def zeilen(q):
+    z = Zeilen(q)
+    yield z
+    if z.mails:
+        q("delete from sales_test.post_mails where id = any(%s)", (z.mails,))
+    if z.leads:
+        q("delete from sales_test.leads where id = any(%s)", (z.leads,))
+
+
+def _darf(q, signatur: str) -> None:
+    """Ausfuehren duerfen der Eigentuemer (CI) und abrechnung_dienst, nie sales_app. Laeuft die Suite
+    als sales_app (VM), werden die Aufruf-Tests uebersprungen statt rot (Muster _fuer_marketing)."""
+    (r,) = q("select has_function_privilege(current_user, %s, 'execute') as darf", (signatur,))
+    if not r["darf"]:
+        pytest.skip("Lesefunktion fuer die Abrechnung: Aufruf nur als Eigentuemer/abrechnung_dienst")
+
+
+def _lead(q, lead_id) -> list[dict]:
+    _darf(q, LEAD)
+    return q("select * from sales_test.lead_fuer_abrechnung(%s::uuid)", (str(lead_id),))
+
+
+def _mails(q, lead_id, tage) -> list[dict]:
+    _darf(q, MAILS)
+    return q("select * from sales_test.mails_fuer_abrechnung(%s::uuid, %s::integer)", (str(lead_id), tage))
+
+
+def test_signaturen(q):
+    erwartet = {
+        LEAD: ("TABLE(name text, firma text, mail text, bereiche text[], stufe text)", "p_lead_id uuid"),
+        MAILS: ("TABLE(betreff text, datum timestamp with time zone, anfang text)",
+                "p_lead_id uuid, p_tage integer"),
+    }
+    for signatur, (ergebnis, argumente) in erwartet.items():
+        (r,) = q("select pg_get_function_result(%s::regprocedure) as erg, "
+                 "pg_get_function_identity_arguments(%s::regprocedure) as arg", (signatur, signatur))
+        assert (r["erg"], r["arg"]) == (ergebnis, argumente)
+
+
+def test_abgesichert(q):
+    for signatur in (LEAD, MAILS):
+        (p,) = q("select prosecdef, provolatile, proconfig, proacl is not null as hat_acl, "
+                 "(select count(*) from aclexplode(proacl) a where a.grantee = 0) as public "
+                 "from pg_proc where oid = %s::regprocedure", (signatur,))
+        assert p["prosecdef"] is True and p["provolatile"] == "s"
+        assert p["proconfig"] == ["search_path=pg_catalog, pg_temp"]
+        # Ohne eigene ACL haette PUBLIC das Standardrecht EXECUTE.
+        assert p["hat_acl"] is True and p["public"] == 0
+        (r,) = q("select has_function_privilege('abrechnung_dienst', %s, 'EXECUTE') as dienst, "
+                 "has_function_privilege('sales_app', %s, 'EXECUTE') as app", (signatur, signatur))
+        assert r["dienst"] is True and r["app"] is False
+    (r,) = q("select has_schema_privilege('abrechnung_dienst', 'sales_test', 'USAGE') as schema, "
+             "has_table_privilege('abrechnung_dienst', 'sales_test.leads', 'SELECT') as leads, "
+             "has_table_privilege('abrechnung_dienst', 'sales_test.post_mails', 'SELECT') as mails")
+    assert (r["schema"], r["leads"], r["mails"]) == (True, False, False)
+
+
+def test_lead_liefert_nur_die_fuenf_felder(q, zeilen):
+    a = zeilen.lead(name="N" * 300, email="Kundin@Beispiel.test", company="Beispiel Werkstatt GmbH",
+                    status="won", enrichment={"bereiche": ["it", 3, "bav"], "firma": {"name": "Nicht diese"}})
+    (z,) = _lead(q, a)
+    assert set(z) == {"name", "firma", "mail", "bereiche", "stufe"}
+    assert z["name"] == "N" * 200 and z["firma"] == "Beispiel Werkstatt GmbH"
+    assert z["mail"] == "Kundin@Beispiel.test" and z["bereiche"] == ["it", "bav"] and z["stufe"] == "won"
+
+    # Ohne company: Firma aus enrichment.firma.name (getrimmt); ohne Mail: leerer Text.
+    b = zeilen.lead(name="Erika Probe", company="  ", enrichment={"firma": {"name": " Probe Atelier "}})
+    (z,) = _lead(q, b)
+    assert (z["firma"], z["mail"], z["bereiche"], z["stufe"]) == ("Probe Atelier", "", [], "new")
+
+    # enrichment.firma kein Objekt, bereiche kein Array: leere Werte statt Fehler.
+    c = zeilen.lead(name="Ohne Firma", email="ohne@firma.test",
+                    enrichment={"firma": "Text statt Objekt", "bereiche": "it"})
+    (z,) = _lead(q, c)
+    assert (z["firma"], z["bereiche"]) == ("", [])
+
+    d = zeilen.lead(name="Lange Firma", company="F" * 250, email="x" * 400 + "@lang.test")
+    (z,) = _lead(q, d)
+    assert len(z["firma"]) == 200 and len(z["mail"]) == 320
+
+
+def test_lead_unbekannt_und_loeschantrag_leer(q, zeilen):
+    assert _lead(q, uuid.uuid4()) == []
+    weg = zeilen.lead(name="Geloescht Bitte", email="weg@kundin.test",
+                      enrichment={"_loeschantrag": {"am": "2026-12-01"}})
+    assert _lead(q, weg) == []
+    privat = zeilen.lead(name="Privat Probe", email="privat@kundin.test", enrichment={"_privat": True})
+    assert len(_lead(q, privat)) == 1
+
+
+def test_mails_nur_eingang_business_nicht_sensibel_des_besitzers(q, zeilen):
+    absender = "Erika Probe <erika@kundin.test>"
+    lead = zeilen.lead(name="Erika Probe", email="Erika@Kundin.test")
+    zeilen.mail(absender, betreff="passt")
+    zeilen.mail(absender, betreff="sensibel", sensibel=True)
+    zeilen.mail(absender, betreff="privat", bereich="privat")
+    zeilen.mail(absender, betreff="fremder besitzer", besitzer="anderer-besitzer")
+    zeilen.mail(absender, betreff="gesendet", richtung="gesendet")
+    zeilen.mail("Jemand Anders <jemand@anders.test>", betreff="anderer absender")
+    zeilen.mail(absender, betreff="zu alt", stunden=31 * 24)
+    zeilen.mail(absender, betreff="geloescht", status="geloescht")
+    mails = _mails(q, lead, 30)
+    assert [m["betreff"] for m in mails] == ["passt"]
+    assert set(mails[0]) == {"betreff", "datum", "anfang"}
+    assert mails[0]["anfang"] == "Guten Tag, kurze Frage."
+
+
+def test_mails_anfang_nur_wenn_lesbar(q, zeilen):
+    adresse = "lesbar@kundin.test"
+    lead = zeilen.lead(name="Lesbar Probe", email=adresse)
+    zeilen.mail(adresse, betreff="lang", text="t" * 900)
+    zeilen.mail(adresse, betreff="ungeprueft", geprueft=False)
+    zeilen.mail(adresse, betreff="anweisung", enthaelt_anweisung=True)
+    zeilen.mail(adresse, betreff="anweisung freigegeben", enthaelt_anweisung=True,
+                anweisung_entscheid="freigegeben")
+    zeilen.mail(adresse, betreff="anweisung gesperrt", enthaelt_anweisung=True, anweisung_entscheid="gesperrt")
+    zeilen.mail(adresse, betreff="gesperrt ohne anweisung", anweisung_entscheid="gesperrt")
+    zeilen.mail(adresse, betreff="pruefung ohne ergebnis", enthaelt_anweisung=None)
+    zeilen.mail(adresse, betreff="B" * 400)
+    anfang = {m["betreff"]: m["anfang"] for m in _mails(q, lead, 30)}
+    assert len(anfang["lang"]) == 500
+    assert anfang["ungeprueft"] is None and anfang["anweisung"] is None
+    assert anfang["anweisung freigegeben"] == "Guten Tag, kurze Frage."
+    assert anfang["anweisung gesperrt"] is None and anfang["gesperrt ohne anweisung"] is None
+    assert anfang["pruefung ohne ergebnis"] is None
+    assert "B" * 300 in anfang and "B" * 400 not in anfang
+
+
+def test_mails_tage_gekappt_und_hoechstens_20(q, zeilen):
+    viele = "viele@kundin.test"
+    lead = zeilen.lead(name="Viele Mails", email=viele)
+    for i in range(25):
+        zeilen.mail(viele, betreff=f"Mail {i:02d}", stunden=i + 1)
+    mails = _mails(q, lead, 30)
+    assert [m["betreff"] for m in mails] == [f"Mail {i:02d}" for i in range(20)]
+    assert [m["datum"] for m in mails] == sorted((m["datum"] for m in mails), reverse=True)
+
+    fenster = "fenster@kundin.test"
+    lead = zeilen.lead(name="Fenster Probe", email=fenster)
+    for tage in (0.5, 1.5, 20, 40, 300, 400):
+        zeilen.mail(fenster, betreff=f"vor {tage} Tagen", stunden=tage * 24)
+    # Ohne Datum zaehlt gesehen_am.
+    zeilen.mail(fenster, betreff="ohne datum", datum=False, gesehen_stunden=2 * 24)
+
+    def betreffe(tage):
+        return [m["betreff"] for m in _mails(q, lead, tage)]
+
+    assert betreffe(0) == betreffe(1) == ["vor 0.5 Tagen"]
+    assert betreffe(-5) == betreffe(1)
+    assert betreffe(None) == betreffe(30) == ["vor 0.5 Tagen", "vor 1.5 Tagen", "ohne datum", "vor 20 Tagen"]
+    assert betreffe(10000) == betreffe(365) == ["vor 0.5 Tagen", "vor 1.5 Tagen", "ohne datum", "vor 20 Tagen",
+                                                "vor 40 Tagen", "vor 300 Tagen"]
+    (ohne,) = [m for m in _mails(q, lead, None) if m["betreff"] == "ohne datum"]
+    assert ohne["datum"] is not None
+
+
+def test_mails_bei_loeschantrag_leer(q, zeilen):
+    adresse = "loeschen@kundin.test"
+    lead = zeilen.lead(name="Loeschen Bitte", email=adresse, enrichment={"_loeschantrag": {"am": "2026-12-01"}})
+    zeilen.mail(adresse, betreff="haette gepasst")
+    assert _mails(q, lead, 30) == []
+
+
+def test_mails_bei_leerer_lead_mail_leer(q, zeilen):
+    # Ein leerer Absender traefe sonst eine leere Lead-Mail.
+    for email in (None, "", "  "):
+        lead = zeilen.lead(name="Ohne Mail", email=email)
+        zeilen.mail("", betreff="leerer absender")
+        zeilen.mail("<>", betreff="leere klammern")
+        assert _mails(q, lead, 30) == []
+
+
+def test_als_abrechnung_dienst_aufrufbar_aber_keine_tabellen(q, zeilen):
+    import server
+    (r,) = q("select pg_has_role(current_user, 'abrechnung_dienst', 'MEMBER') as darf")
+    if not r["darf"]:
+        pytest.skip("current_user darf die Rolle abrechnung_dienst nicht annehmen (Suite als sales_app)")
+    adresse = "dienst@kundin.test"
+    lead = zeilen.lead(name="Dienst Probe", email=adresse, status="won")
+    zeilen.mail(adresse, betreff="fuer den dienst")
+    with server.pool.connection() as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            with conn.transaction():
+                conn.execute("set local role abrechnung_dienst")
+                kontakt = conn.execute("select * from sales_test.lead_fuer_abrechnung(%s::uuid)",
+                                       (lead,)).fetchall()
+                mails = conn.execute("select * from sales_test.mails_fuer_abrechnung(%s::uuid, 30)",
+                                     (lead,)).fetchall()
+                conn.execute("select 1 from sales_test.leads")
+    assert [z["stufe"] for z in kontakt] == ["won"]
+    assert [m["betreff"] for m in mails] == ["fuer den dienst"]

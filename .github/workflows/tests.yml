@@ -12,6 +12,10 @@
 #     db/freigabe-eingang.sql gehoeren nicht zum Schema-Loop (Ruling R1) und
 #     werden deshalb getrennt auf sales_test eingespielt — ein neues Skript
 #     dieser Art muss hier dazu, sonst fehlen seinen Tests die Tabellen.
+#     db/video-uebergabe.sql und db/abrechnung-bruecke.sql ebenso, jeweils
+#     zweimal (Wiederholbarkeit). abrechnung-bruecke.sql braucht die Rolle
+#     abrechnung_dienst (kommt sonst mit der Abrechnung): erst wird geprueft,
+#     dass es ohne sie scheitert, dann legt CI sie NOLOGIN an.
 #     db/compliance-test.sql legt die Verbotsliste der Testlaeufe an; die
 #     Produktionsliste `compliance` gehoert dem Marketing-Space.
 #     Die Suite laeuft im Image, aber auf dem eingehaengten Checkout: viele
@@ -72,6 +76,21 @@ jobs:
             psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
               -v schema=sales_test -f db/video-uebergabe.sql
           done
+          # Lesewege fuer die Abrechnung (Pipeline Teil B). Ohne die Rolle abrechnung_dienst
+          # (sie kommt mit der Abrechnung) muss das Skript scheitern, bevor es etwas anlegt.
+          if psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+              -v schema=sales_test -v besitzer=felix -f db/abrechnung-bruecke.sql; then
+            echo "abrechnung-bruecke haette ohne Rolle scheitern muessen"
+            exit 1
+          fi
+          psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+            -c "do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'abrechnung_dienst') then create role abrechnung_dienst nologin; end if; end \$\$;"
+          # Zweimal: die Wiederholbarkeit wird bei jedem Lauf bewiesen. besitzer=felix muss zu
+          # BESITZER in tests/test_abrechnung_bruecke_sql.py passen.
+          for lauf in 1 2; do
+            psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+              -v schema=sales_test -v besitzer=felix -f db/abrechnung-bruecke.sql
+          done
       - name: Image bauen
         run: docker build -t sales-mcp-ci ./sales-mcp
       - name: Suite
@@ -81,6 +100,7 @@ jobs:
           -e SALES_DB_SCHEMA=sales_test
           -e SALES_DB_URL="postgresql://postgres:ci@localhost:5432/postgres"
           -e SALES_TEST_AUFTRAG_STANDIN=1
+          -e SALES_TEST_ABRECHNUNG_BRUECKE=1
           sales-mcp-ci
           python -m pytest tests/ -q --tb=short -p no:cacheprovider
 

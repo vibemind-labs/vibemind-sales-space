@@ -453,6 +453,26 @@ keine Tabellenrechte auf `marketing.*` (`verify_041_042.sql` prueft das).
   Klassifikation gesetzt wird (`inbound_classification_audit`) — der Trigger
   feuert also nur auf Klassifikationen, die jemand verantwortet.
 
+**Lesewege fuer die Abrechnung (Pipeline Teil B, 07.12.2026).** Andersherum
+liest die Abrechnung (vibemind-os, eigene Rolle `abrechnung_dienst`) aus Sales,
+ebenfalls nur ueber zwei `SECURITY DEFINER`-Funktionen aus
+`db/abrechnung-bruecke.sql`: `lead_fuer_abrechnung(p_lead_id uuid)` liefert
+Name, Firma, Mail, Bereiche und Stufe eines Kontakts,
+`mails_fuer_abrechnung(p_lead_id uuid, p_tage integer)` hoechstens 20
+eingegangene Business-Mails des Post-Besitzers von dessen Adresse (nie sensible,
+private, fremde, gesendete oder geloeschte; Text nur, wenn der Sales-Agent ihn
+lesen duerfte, sonst `NULL`). Ein Kontakt mit Loeschantrag liefert in beiden
+nichts. Ausfuehren darf sie nur `abrechnung_dienst` (dazu `USAGE` auf das
+Schema, keine Tabellenrechte), nicht PUBLIC, nicht `sales_app`, nicht die
+Supabase-Rollen; sales-mcp ruft sie nie auf. Reihenfolge: zuerst die
+Abrechnung (`db/001_abrechnung.sql` in vibemind-os legt die Rolle an), dann
+dieses Skript als `supabase_admin` je Schema mit `-v schema=... -v
+besitzer=<Post-Besitzer>`. Ohne Rolle oder ohne Besitzer bricht es ab, bevor es
+etwas anlegt; es ist eine Transaktion und wiederholbar. Einen eigenen Rueckweg
+als Datei gibt es nicht: zuruecknehmen heisst `revoke execute` auf beide
+Funktionen und `revoke usage on schema` von `abrechnung_dienst`. Stand
+07.12.2026: NICHT eingespielt, das tut der Betreiber nach eigenem Ja.
+
 ### Architektur-Lehre: der functools.wraps-Vorfall
 
 Ein Bug, der die gesamte Werkzeuganbindung lahmlegte, ohne dass Verbindung oder
