@@ -224,6 +224,12 @@ def test_abgesichert(q):
         assert p["proconfig"] == ["search_path=pg_catalog, pg_temp"]
         # Ohne eigene ACL haette PUBLIC das Standardrecht EXECUTE.
         assert p["hat_acl"] is True and p["public"] == 0
+        # Genau zwei Berechtigte: der Eigentuemer und abrechnung_dienst, sonst niemand.
+        (g,) = q("select array_agg(distinct case when a.grantee = 0 then 'PUBLIC' "
+                 "else a.grantee::regrole::text end) as rollen, p.proowner::regrole::text as eigentuemer "
+                 "from pg_proc p, aclexplode(p.proacl) a where p.oid = %s::regprocedure "
+                 "group by p.proowner", (signatur,))
+        assert set(g["rollen"]) == {g["eigentuemer"], "abrechnung_dienst"}
         (r,) = q("select has_function_privilege('abrechnung_dienst', %s, 'EXECUTE') as dienst, "
                  "has_function_privilege('sales_app', %s, 'EXECUTE') as app", (signatur, signatur))
         assert r["dienst"] is True and r["app"] is False
@@ -388,11 +394,18 @@ def test_mails_bei_privatem_lead_leer(q, zeilen):
     assert _mails(q, lead, 30) == []
 
 
+def _bloecke() -> list[str]:
+    """Die do-Bloecke des Skripts: [Pruefungen vor dem Anlegen, Funktionen und Rechte]."""
+    bloecke = re.findall(r"^do \$\$\r?\n.*?^end \$\$;", _skript(), re.S | re.M)
+    assert len(bloecke) == 2 and "create or replace function" in bloecke[1]
+    return bloecke
+
+
 def _pruefblock() -> str:
     """Der erste do-Block des Skripts: die Pruefungen vor dem Anlegen."""
-    treffer = re.search(r"^do \$\$\r?\n.*?^end \$\$;", _skript(), re.S | re.M)
-    assert treffer and "raise exception" in treffer.group(0)
-    return treffer.group(0)
+    block = _bloecke()[0]
+    assert "raise exception" in block and "create or replace function" not in block
+    return block
 
 
 def _pruefen(schema: str, besitzer: str):
@@ -424,6 +437,41 @@ def test_pruefblock_lehnt_unsaubere_eingaben_ab(q):
         assert _pruefen(schema, BESITZER) == schema_falsch
     assert _pruefen("sales_gibtsnicht", BESITZER) == (
         "abrechnung-bruecke: sales_gibtsnicht.leads fehlt, zuerst db/provision.sql einspielen.")
+
+
+def test_fremdes_recht_aus_default_privileges_bricht_ab(q):
+    """Ein `alter default privileges ... grant execute on functions` fuer eine andere Rolle
+    ueberlebte das revoke der bekannten Rollen. Das Skript bricht dann ab und nennt die Rolle.
+    Alles (Rolle, Schema, Default-Privileg) entsteht in EINER Transaktion, die zurueckgerollt
+    wird: nichts davon bleibt fuer andere Tests liegen."""
+    import server
+    (r,) = q("select (select rolsuper or rolcreaterole from pg_roles where rolname = current_user) "
+             "and has_database_privilege(current_database(), 'CREATE') as darf")
+    if not r["darf"]:
+        pytest.skip("braucht Rechte fuer create role/create schema (CI als Eigentuemer, nicht sales_app)")
+    rolle, schema = "abr_test_fremd", "abr_test_fremd_schema"
+    pruefen, anlegen = _bloecke()
+    meldung = None
+    with server.pool.connection() as conn:
+        try:
+            with conn.transaction(force_rollback=True):
+                conn.execute(f"create role {rolle} nologin")
+                conn.execute(f"create schema {schema}")
+                conn.execute(f"create table {schema}.leads (like sales_test.leads including defaults)")
+                conn.execute(f"create table {schema}.post_mails (like sales_test.post_mails including defaults)")
+                conn.execute(f"alter default privileges in schema {schema} grant execute on functions to {rolle}")
+                conn.execute("select set_config('bruecke.schema', %s, true), "
+                             "set_config('bruecke.besitzer', %s, true)", (schema, BESITZER))
+                conn.execute(pruefen)
+                conn.execute(anlegen)
+        except psycopg.errors.RaiseException as fehler:
+            meldung = fehler.diag.message_primary
+    assert meldung == (f"abrechnung-bruecke: {schema}.lead_fuer_abrechnung(uuid) hat ein unerwartetes Recht "
+                       f"fuer die Rolle {rolle} (Default-Privileges?), nichts eingespielt.")
+    (z,) = q("select to_regrole(%s) is null as rolle_weg, to_regnamespace(%s) is null as schema_weg, "
+             "not exists (select 1 from pg_default_acl d join pg_namespace n on n.oid = d.defaclnamespace "
+             "where n.nspname = %s) as default_weg", (rolle, schema, schema))
+    assert (z["rolle_weg"], z["schema_weg"], z["default_weg"]) == (True, True, True)
 
 
 def test_mails_bei_leerer_lead_mail_leer(q, zeilen):

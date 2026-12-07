@@ -465,17 +465,22 @@ lesen duerfte, sonst `NULL`). Die Adresse gilt nur nach der strengen Regel
 `post_erledigt.absender_streng_sql`: ein unklarer Absender (mehrere Adressen,
 die Kontaktadresse nur im Anzeigenamen, Gruppen, Kommentare) gehoert zu keinem
 Kontakt. Ein Kontakt mit Loeschantrag oder als privat markiert (wie
-`server._privat_sql`) liefert in beiden nichts; ein archivierter liefert weiter. Ausfuehren darf sie nur `abrechnung_dienst` (dazu `USAGE` auf das
-Schema, keine Tabellenrechte), nicht PUBLIC, nicht `sales_app`, nicht die
-Supabase-Rollen; sales-mcp ruft sie nie auf. Reihenfolge: zuerst die
-Abrechnung (`db/001_abrechnung.sql` in vibemind-os legt die Rolle an), dann
-dieses Skript als `supabase_admin` je Schema mit `-v schema=... -v
-besitzer=<Post-Besitzer>`. Ohne Rolle, ohne Besitzer, mit unzulaessigen Zeichen
-in Besitzer (nur `A-Za-z0-9._@+-`) oder Schema (nur `[a-z_][a-z0-9_]*`) bricht es
-ab, bevor es etwas anlegt; es ist eine Transaktion und wiederholbar. Einen eigenen Rueckweg
-als Datei gibt es nicht: zuruecknehmen heisst `revoke execute` auf beide
-Funktionen und `revoke usage on schema` von `abrechnung_dienst`. Stand
-07.12.2026: NICHT eingespielt, das tut der Betreiber nach eigenem Ja.
+`server._privat_sql`) liefert in beiden nichts; ein archivierter liefert weiter.
+
+Ausfuehren darf sie nur `abrechnung_dienst` (dazu `USAGE` auf das Schema, keine
+Tabellenrechte), nicht PUBLIC, nicht `sales_app`, nicht die Supabase-Rollen;
+sales-mcp ruft sie nie auf. Traegt eine der Funktionen danach noch ein Recht
+fuer eine andere Rolle (etwa aus `alter default privileges ... on functions`),
+bricht das Skript mit dem Namen dieser Rolle ab und nimmt alles zurueck.
+Reihenfolge: zuerst die Abrechnung (`db/001_abrechnung.sql` in vibemind-os legt
+die Rolle an), dann dieses Skript als `supabase_admin` je Schema mit
+`-v schema=... -v besitzer=<Post-Besitzer>`. Ohne Rolle, ohne Besitzer, mit
+unzulaessigen Zeichen im Besitzer (nur `A-Za-z0-9._@+-`) oder im Schema (nur
+`[a-z_][a-z0-9_]*`) bricht es ab, bevor es etwas anlegt; es ist eine
+Transaktion und wiederholbar. Einen eigenen Rueckweg als Datei gibt es nicht:
+zuruecknehmen heisst `revoke execute` auf beide Funktionen und
+`revoke usage on schema` von `abrechnung_dienst`. Stand 07.12.2026: NICHT
+eingespielt, das tut der Betreiber nach eigenem Ja.
 
 ### Architektur-Lehre: der functools.wraps-Vorfall
 

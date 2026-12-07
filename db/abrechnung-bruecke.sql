@@ -91,6 +91,8 @@ declare
   b text := btrim(current_setting('bruecke.besitzer'));
   f text;
   r text;
+  fremd_funktion text;
+  fremd_rolle text;
 begin
   -- Ein Kontakt: nur diese fuenf Felder, gekuerzt. Firma aus company, sonst aus
   -- enrichment.firma.name (nur wenn firma ein Objekt ist). Bereiche nur die Texte aus
@@ -182,6 +184,23 @@ begin
     execute format('grant execute on function %I.%s to abrechnung_dienst', s, f);
   end loop;
   execute format('grant usage on schema %I to abrechnung_dienst', s);
+
+  -- Fail closed: Das revoke oben nennt nur bekannte Rollen. Ein Recht fuer eine andere Rolle
+  -- (etwa aus `alter default privileges ... grant execute on functions`) bliebe sonst still
+  -- stehen. Ausser dem Eigentuemer und abrechnung_dienst darf niemand eines haben; sonst
+  -- bricht das Skript ab und die Transaktion nimmt alles zurueck.
+  select p.oid::regprocedure::text,
+         case when a.grantee = 0 then 'PUBLIC' else a.grantee::regrole::text end
+    into fremd_funktion, fremd_rolle
+    from pg_proc p, aclexplode(p.proacl) a
+   where p.oid = any (array[format('%I.lead_fuer_abrechnung(uuid)', s)::regprocedure::oid,
+                            format('%I.mails_fuer_abrechnung(uuid, integer)', s)::regprocedure::oid])
+     and a.grantee not in (p.proowner, 'abrechnung_dienst'::regrole::oid)
+   order by 1, 2
+   limit 1;
+  if fremd_rolle is not null then
+    raise exception 'abrechnung-bruecke: % hat ein unerwartetes Recht fuer die Rolle % (Default-Privileges?), nichts eingespielt.', fremd_funktion, fremd_rolle;
+  end if;
 end $$;
 
 commit;

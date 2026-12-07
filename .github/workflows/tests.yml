@@ -78,11 +78,17 @@ jobs:
           done
           # Lesewege fuer die Abrechnung (Pipeline Teil B). Ohne die Rolle abrechnung_dienst
           # (sie kommt mit der Abrechnung) muss das Skript scheitern, bevor es etwas anlegt.
-          if psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
-              -v schema=sales_test -v besitzer=felix -f db/abrechnung-bruecke.sql; then
+          # Und zwar an der Rolle, nicht an irgendetwas anderem (Ausgabe wird mitgelesen).
+          if ohne_rolle=$(psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+              -v schema=sales_test -v besitzer=felix -f db/abrechnung-bruecke.sql 2>&1); then
             echo "abrechnung-bruecke haette ohne Rolle scheitern muessen"
             exit 1
           fi
+          echo "$ohne_rolle"
+          case "$ohne_rolle" in
+            *"Rolle abrechnung_dienst fehlt"*) ;;
+            *) echo "abrechnung-bruecke scheiterte ohne Rolle, aber nicht an der Rolle"; exit 1 ;;
+          esac
           psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
             -c "do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'abrechnung_dienst') then create role abrechnung_dienst nologin; end if; end \$\$;"
           # Zweimal: die Wiederholbarkeit wird bei jedem Lauf bewiesen. besitzer=felix muss zu
