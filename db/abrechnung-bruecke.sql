@@ -25,9 +25,17 @@
 -- Leseregeln der Mails wie beim Sales-Agenten (post_struktur.sichtbar_sql, AGENT_LESBAR_SQL):
 -- nur eingegangene, nicht sensible Business-Mails des Post-Besitzers, nie geloeschte, Text nur,
 -- wenn die Mail geprueft ist und keine Anweisung an eine KI enthaelt (oder der Besitzer sie
--- freigegeben hat). Die Mail gehoert zum Kontakt ueber die Absenderadresse = leads.email
--- (post_erledigt.absender_sql, wie die Kontaktseite). Ein Kontakt mit Loeschantrag
--- (enrichment._loeschantrag als Objekt) liefert in beiden Funktionen nichts.
+-- freigegeben hat). Die Mail gehoert zum Kontakt ueber die Absenderadresse = leads.email, und
+-- zwar nach der STRENGEN Regel (post_erledigt.absender_streng_sql): ein unklarer Absender
+-- (mehrere Adressen, eine Adresse im Anzeigenamen vor der echten, Gruppen, Kommentare) ergibt
+-- NULL und gehoert zu keinem Kontakt. Die lockere Regel der Kontaktseite (absender_sql) liesse
+-- sich mit einem Anzeigenamen faelschen.
+-- Ein Kontakt mit Loeschantrag (enrichment._loeschantrag als Objekt) oder als privat markiert
+-- (server._privat_sql, fail closed) liefert in beiden Funktionen nichts. Archivierte Kontakte
+-- liefern sie weiter: ein spaeterer Kunde kann archiviert sein.
+--
+-- Eingaben: `schema` nur [a-z_][a-z0-9_]*, `besitzer` (ohne Leerzeichen am Rand) nur
+-- [A-Za-z0-9._@+-]+. Alles andere bricht ab, bevor etwas angelegt wird.
 --
 -- psql ersetzt :"schema" nicht innerhalb von $$-Bloecken. Darum stehen Schemaname und Besitzer
 -- in Sitzungsvariablen (set_config), Muster db/kalender-verbinden.sql.
@@ -47,14 +55,20 @@ begin;
 do $$
 declare
   s text := current_setting('bruecke.schema');
-  b text := current_setting('bruecke.besitzer');
+  b text := btrim(current_setting('bruecke.besitzer'));
   n int;
 begin
   if not exists (select 1 from pg_roles where rolname = 'abrechnung_dienst') then
     raise exception 'abrechnung-bruecke: Rolle abrechnung_dienst fehlt, zuerst die Abrechnung einspielen (db/001_abrechnung.sql).';
   end if;
-  if btrim(b) = '' then
+  if b = '' then
     raise exception 'abrechnung-bruecke: -v besitzer=<Post-Besitzer> fehlt.';
+  end if;
+  if b !~ '^[A-Za-z0-9._@+-]+$' then
+    raise exception 'abrechnung-bruecke: -v besitzer= enthaelt unzulaessige Zeichen (erlaubt: A-Z a-z 0-9 . _ @ + -).';
+  end if;
+  if s !~ '^[a-z_][a-z0-9_]*$' then
+    raise exception 'abrechnung-bruecke: -v schema= ist kein zulaessiger Schemaname (erlaubt: a-z 0-9 _, nicht mit einer Ziffer vorn).';
   end if;
   if to_regclass(format('%I.leads', s)) is null then
     raise exception 'abrechnung-bruecke: %.leads fehlt, zuerst db/provision.sql einspielen.', s;
@@ -74,7 +88,7 @@ end $$;
 do $$
 declare
   s text := current_setting('bruecke.schema');
-  b text := current_setting('bruecke.besitzer');
+  b text := btrim(current_setting('bruecke.besitzer'));
   f text;
   r text;
 begin
@@ -104,6 +118,9 @@ begin
       from %1$I.leads l
       where l.id = p_lead_id
         and jsonb_typeof(l.enrichment->'_loeschantrag') is distinct from 'object'
+        -- privat wie server._privat_sql (fail closed: jedes Objekt, ausser privat = false)
+        and not (coalesce(jsonb_typeof(l.enrichment->'_privat'), '') = 'object'
+                 and coalesce(l.enrichment->'_privat'->>'privat', '') <> 'false')
     $g$
   $f$, s);
 
@@ -124,10 +141,22 @@ begin
                              or m.anweisung_entscheid = 'freigegeben')) is true
                   then left(m.text, 500) end
       from %1$I.leads l
-      join %1$I.post_mails m
-        on lower(coalesce(substring(m.von from '<([^>]+)>'), trim(m.von))) = lower(l.email)
+      join (
+        -- Absender streng wie post_erledigt.absender_streng_sql('m'): Unklares ergibt NULL.
+        select m.*,
+               (case when m.von ~ '^[^<>]*<\s*[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\s*>\s*$'
+                and coalesce(regexp_replace(substring(m.von from '^([^<>]*)<'),
+                    '"([^"\\]|\\.)*"', '', 'g'), '') !~ '[@,;:()\\"]'
+                then lower(substring(m.von from '<\s*([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)\s*>\s*$'))
+                when btrim(m.von) ~ '^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$'
+                then lower(btrim(m.von)) end) as bruecke_absender
+          from %1$I.post_mails m
+      ) m on m.bruecke_absender is not null and m.bruecke_absender = lower(l.email)
       where l.id = p_lead_id
         and jsonb_typeof(l.enrichment->'_loeschantrag') is distinct from 'object'
+        -- privat wie server._privat_sql (fail closed: jedes Objekt, ausser privat = false)
+        and not (coalesce(jsonb_typeof(l.enrichment->'_privat'), '') = 'object'
+                 and coalesce(l.enrichment->'_privat'->>'privat', '') <> 'false')
         and btrim(coalesce(l.email, '')) <> ''
         and m.richtung = 'eingang'
         and m.bereich = 'business'

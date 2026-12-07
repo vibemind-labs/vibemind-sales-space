@@ -76,10 +76,44 @@ def test_security_definer_mit_festem_search_path():
     assert "security invoker" not in text
 
 
+def _normal(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_lesbarkeit_wie_beim_sales_agenten():
+    """Drift-Waechter: Aendert Sales seine Leseregel (post_struktur.AGENT_LESBAR_SQL), muss das
+    Skript nachziehen. Verglichen wird mit vereinheitlichtem Leerraum."""
+    import post_struktur
+    assert _normal(post_struktur.AGENT_LESBAR_SQL) in _normal(_skript())
+
+
+def test_absender_streng_wie_in_sales():
+    """Drift-Waechter fuer den Adressvergleich: das Skript nutzt die strenge Regel
+    post_erledigt.absender_streng_sql('m') woertlich, nie die lockere absender_sql."""
+    import post_erledigt
+    text = _normal(_ohne_kommentare(_skript()))
+    assert _normal(post_erledigt.absender_streng_sql("m")) in text
+    assert _normal(post_erledigt.absender_sql("m")) not in text
+
+
+def test_eingaben_werden_vor_dem_anlegen_geprueft():
+    text = _ohne_kommentare(_skript())
+    erste_funktion = text.lower().index("create or replace function")
+    for muster in ("b !~ '^[A-Za-z0-9._@+-]+$'", "s !~ '^[a-z_][a-z0-9_]*$'",
+                   "b text := btrim(current_setting('bruecke.besitzer'))"):
+        assert muster in text and text.index(muster) < erste_funktion
+    # Auch der Block, der die Funktionen anlegt, nimmt den getrimmten Besitzer.
+    assert text.count("b text := btrim(current_setting('bruecke.besitzer'))") == 2
+    assert "current_setting('bruecke.besitzer')" not in text.replace(
+        "btrim(current_setting('bruecke.besitzer'))", "")
+
+
 def test_sales_code_ruft_die_abrechnung_funktionen_nie_auf():
     """sales_app darf die Funktionen nicht ausfuehren. Riefe sales-mcp oder sales-ui sie je auf,
     waere die echte Seite kaputt (permission denied), waehrend die CI als Eigentuemer gruen
-    bliebe. Darum: kein Modul ausser den Tests nennt sie."""
+    bliebe. Geprueft werden alle .py-Dateien direkt im Ordner sales-mcp/ (nicht rekursiv, also
+    ohne tests/ und andere Unterordner): keine nennt lead_fuer_abrechnung oder
+    mails_fuer_abrechnung."""
     wurzel = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     treffer = []
     for name in sorted(os.listdir(wurzel)):
@@ -228,8 +262,32 @@ def test_lead_unbekannt_und_loeschantrag_leer(q, zeilen):
     weg = zeilen.lead(name="Geloescht Bitte", email="weg@kundin.test",
                       enrichment={"_loeschantrag": {"am": "2026-12-01"}})
     assert _lead(q, weg) == []
-    privat = zeilen.lead(name="Privat Probe", email="privat@kundin.test", enrichment={"_privat": True})
-    assert len(_lead(q, privat)) == 1
+    # Privat schliesst wie in Sales (server._privat): jedes Objekt, auch ein leeres, ausser privat = false.
+    for vermerk in ({"privat": True, "am": "2026-12-01"}, {}):
+        privat = zeilen.lead(name="Privat Probe", email="privat@kundin.test", enrichment={"_privat": vermerk})
+        assert _lead(q, privat) == []
+    entzogen = zeilen.lead(name="Nicht mehr privat", email="entzogen@kundin.test",
+                           enrichment={"_privat": {"privat": False}})
+    assert len(_lead(q, entzogen)) == 1
+
+
+def test_archivierter_lead_liefert_weiter(q, zeilen):
+    """Archiviert heisst in Sales nur: aus den Listen genommen (server.kontakt_archivieren). Ein
+    spaeterer Kunde kann archiviert sein, die Abrechnung sieht ihn weiter."""
+    adresse = "archiv@kundin.test"
+    lead = zeilen.lead(name="Archiv Probe", email=adresse, status="won",
+                       enrichment={"archiviert": {"archiviert": True, "at": "2026-12-01T10:00:00+00:00"}})
+    zeilen.mail(adresse, betreff="aus dem archiv")
+    assert [z["stufe"] for z in _lead(q, lead)] == ["won"]
+    assert [m["betreff"] for m in _mails(q, lead, 30)] == ["aus dem archiv"]
+
+
+def test_privat_regel_wie_in_sales(q):
+    """Drift-Waechter: das Skript nutzt server._privat_sql('l.enrichment') sinngleich, in
+    beiden Funktionen."""
+    import server
+    text = _normal(_ohne_kommentare(_skript()))
+    assert text.count("and not " + _normal(server._privat_sql("l.enrichment"))) == 2
 
 
 def test_mails_nur_eingang_business_nicht_sensibel_des_besitzers(q, zeilen):
@@ -298,11 +356,74 @@ def test_mails_tage_gekappt_und_hoechstens_20(q, zeilen):
     assert ohne["datum"] is not None
 
 
+def test_mails_unklarer_absender_gehoert_zu_keinem_kontakt(q, zeilen):
+    """Strenger Absender (post_erledigt.absender_streng_sql): wer die Lead-Adresse nur in den
+    Anzeigenamen oder in eine Adressliste schreibt, wird ihr nicht zugeordnet."""
+    adresse = "erika@kundin.test"
+    lead = zeilen.lead(name="Erika Probe", email="Erika@Kundin.test")
+    zeilen.mail("Erika Probe <erika@kundin.test>", betreff="echt")
+    zeilen.mail("erika@kundin.test", betreff="blosse adresse")
+    zeilen.mail("erika@kundin.test <taeter@boese.test>", betreff="adresse im anzeigenamen")
+    zeilen.mail('"erika@kundin.test" <taeter@boese.test>', betreff="zitierter anzeigename")
+    zeilen.mail("Erika <erika@kundin.test>, Taeter <taeter@boese.test>", betreff="zwei adressen")
+    zeilen.mail("Taeter <taeter@boese.test>, Erika <erika@kundin.test>", betreff="zwei adressen umgekehrt")
+    zeilen.mail("Taeter <erika@kundin.test> <taeter@boese.test>", betreff="zwei klammern")
+    zeilen.mail("Gruppe: erika@kundin.test;", betreff="gruppe")
+    zeilen.mail("Erika (erika@kundin.test) <taeter@boese.test>", betreff="kommentar")
+    zeilen.mail(f"{adresse} taeter@boese.test", betreff="leerzeichenliste")
+    assert sorted(m["betreff"] for m in _mails(q, lead, 30)) == ["blosse adresse", "echt"]
+
+
 def test_mails_bei_loeschantrag_leer(q, zeilen):
     adresse = "loeschen@kundin.test"
     lead = zeilen.lead(name="Loeschen Bitte", email=adresse, enrichment={"_loeschantrag": {"am": "2026-12-01"}})
     zeilen.mail(adresse, betreff="haette gepasst")
     assert _mails(q, lead, 30) == []
+
+
+def test_mails_bei_privatem_lead_leer(q, zeilen):
+    adresse = "privatmail@kundin.test"
+    lead = zeilen.lead(name="Privat Mail", email=adresse, enrichment={"_privat": {"privat": True}})
+    zeilen.mail(adresse, betreff="haette gepasst")
+    assert _mails(q, lead, 30) == []
+
+
+def _pruefblock() -> str:
+    """Der erste do-Block des Skripts: die Pruefungen vor dem Anlegen."""
+    treffer = re.search(r"^do \$\$\r?\n.*?^end \$\$;", _skript(), re.S | re.M)
+    assert treffer and "raise exception" in treffer.group(0)
+    return treffer.group(0)
+
+
+def _pruefen(schema: str, besitzer: str):
+    """Fuehrt den Pruefblock mit diesen Eingaben aus (lokale Einstellungen, Transaktion wird
+    zurueckgerollt). Gibt die Fehlermeldung zurueck oder None."""
+    import server
+    with server.pool.connection() as conn:
+        try:
+            with conn.transaction(force_rollback=True):
+                conn.execute("select set_config('bruecke.schema', %s, true), "
+                             "set_config('bruecke.besitzer', %s, true)", (schema, besitzer))
+                conn.execute(_pruefblock())
+        except psycopg.errors.RaiseException as fehler:
+            return fehler.diag.message_primary
+    return None
+
+
+def test_pruefblock_lehnt_unsaubere_eingaben_ab(q):
+    assert _pruefen("sales_test", BESITZER) is None
+    assert _pruefen("sales_test", f"  {BESITZER}  ") is None          # Rand wird abgeschnitten
+    assert _pruefen("sales_test", "   ") == BESITZER_FEHLT
+    besitzer_falsch = ("abrechnung-bruecke: -v besitzer= enthaelt unzulaessige Zeichen "
+                       "(erlaubt: A-Z a-z 0-9 . _ @ + -).")
+    for besitzer in ("felix' or ''='", "fe lix", "felix;", "fälix", "fe\nlix", "felix\n"):
+        assert _pruefen("sales_test", besitzer) == besitzer_falsch
+    schema_falsch = ("abrechnung-bruecke: -v schema= ist kein zulaessiger Schemaname "
+                     "(erlaubt: a-z 0-9 _, nicht mit einer Ziffer vorn).")
+    for schema in ("Sales_test", "sales_test; drop", 'sales"test', "1sales", "sales-test", ""):
+        assert _pruefen(schema, BESITZER) == schema_falsch
+    assert _pruefen("sales_gibtsnicht", BESITZER) == (
+        "abrechnung-bruecke: sales_gibtsnicht.leads fehlt, zuerst db/provision.sql einspielen.")
 
 
 def test_mails_bei_leerer_lead_mail_leer(q, zeilen):
