@@ -57,7 +57,7 @@ def _kennungen(wert) -> list:
     return gefunden
 
 
-def nummer_aus_kopf(in_reply_to: str, references) -> str | None:
+def nummer_aus_kopf(in_reply_to: str, references: list[str] | str) -> str | None:
     """Angebotsnummer aus In-Reply-To, sonst aus References (Liste oder Kopftext), sonst None."""
     if isinstance(references, (list, tuple)):
         refs = [k for r in references for k in _kennungen(r)]

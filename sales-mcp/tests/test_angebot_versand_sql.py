@@ -37,6 +37,23 @@ def test_skript_ist_nicht_eingespielt_markiert_und_wiederholbar():
     assert "revoke all on %i.angebot_mails from sales_app" in ohne_kommentar
 
 
+def test_skript_laeuft_in_einer_transaktion():
+    """Ein Abbruch (etwa im Rechte-Block) laesst nichts Halbes stehen: Tabelle ohne Rechte gaebe es nicht."""
+    zeilen = [z.strip() for z in re.sub(r"--[^\n]*", "", SKRIPT.read_text(encoding="utf-8")).splitlines()
+              if z.strip()]
+    anfang, ende = zeilen.index("begin;"), zeilen.index("commit;")
+    assert zeilen[-1] == "commit;"
+    rumpf = "\n".join(zeilen[anfang:ende])
+    for teil in ("create table if not exists", "create index if not exists", "revoke all", "grant %s"):
+        assert teil in rumpf, teil
+
+
+def test_fremdschluessel_regeln_im_text():
+    text = SKRIPT.read_text(encoding="utf-8")
+    assert re.search(r"lead_id uuid not null references :\"schema\"\.leads\(id\) on delete cascade,", text)
+    assert re.search(r"draft_id uuid primary key references :\"schema\"\.drafts\(id\),", text)
+
+
 def test_ci_spielt_skript_zweimal_ein():
     text = WORKFLOW.read_text(encoding="utf-8")
     schleife = re.search(
@@ -139,6 +156,20 @@ def test_unbekannter_kontakt_scheitert_am_fk(leer):
     lead = _lead()
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         _eintragen(_draft(lead), str(uuid.uuid4()))
+
+
+def test_loeschen_des_kontakts_entfernt_die_zuordnung_und_laesst_den_entwurf(leer):
+    """DSGVO-Loeschantrag Schritt 2 (docs/06_DSGVO.md): `delete from leads` muss durchgehen."""
+    (r,) = server._q("select has_table_privilege(current_user, 'sales_test.leads', 'DELETE') as darf")
+    if not r["darf"]:
+        pytest.skip("Loeschen eines Kontakts nur als Eigentuemer (CI), nicht als sales_app")
+    lead = _lead()
+    draft = _draft(lead)
+    _eintragen(draft, lead)
+    server._q("delete from sales_test.leads where id = %s returning id", (lead,))
+    assert server._q("select draft_id from sales_test.angebot_mails") == []
+    (entwurf,) = server._q("select id, lead_id from sales_test.drafts where id = %s", (draft,))
+    assert entwurf["lead_id"] is None                       # drafts.lead_id: on delete set null
 
 
 def test_rechte_von_sales_app():

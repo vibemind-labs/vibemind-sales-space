@@ -17,13 +17,22 @@
 --
 -- Rechte: sales_app liest und legt an, sonst nichts. Eine Zuordnung wird nie umgebogen oder
 -- geloescht; in sales_test zusaetzlich truncate (die Testsuite leert per `truncate drafts cascade`).
+--
+-- Fremdschluessel: lead_id mit `on delete cascade` wie jeder FK auf leads (DSGVO-Loeschantrag,
+-- docs/06_DSGVO.md Schritt 2: `delete from leads` muss durchgehen; ohne Kontakt ist die Zuordnung
+-- sinnlos). draft_id ohne Regel: Entwuerfe werden nie geloescht (drafts.lead_id ist `set null`).
+--
+-- Alles in EINER Transaktion: bricht ein Teil ab (etwa der Rechte-Block, weil sales_app fehlt),
+-- bleibt nichts Halbes stehen - keine Tabelle, die sales_app nicht lesen darf.
 \set ON_ERROR_STOP on
 
-select set_config('angebot_versand.schema', :'schema', false);
+begin;
+
+select set_config('angebot_versand.schema', :'schema', true);
 
 create table if not exists :"schema".angebot_mails (
   draft_id uuid primary key references :"schema".drafts(id),
-  lead_id uuid not null references :"schema".leads(id),
+  lead_id uuid not null references :"schema".leads(id) on delete cascade,
   angebot_id text not null check (angebot_id ~ '^[0-9a-f]{32}$'),
   angebotsnummer text not null check (angebotsnummer ~ '^AN-[0-9]{4}-[0-9]{4,9}$'),
   datei text not null check (datei ~ '^Angebot-AN-[0-9]{4}-[0-9]{4,9}(-[0-9]{1,3})?\.pdf$'),
@@ -48,3 +57,5 @@ begin
   execute format('revoke all on %I.angebot_mails from sales_app', s);
   execute format('grant %s on %I.angebot_mails to sales_app', rechte, s);
 end $$;
+
+commit;

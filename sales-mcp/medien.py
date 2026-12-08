@@ -38,6 +38,7 @@ Konstanten unten:
 """
 import os
 import re
+import uuid
 
 # Ueberschreibbar fuer die Testsuite (die Tests biegen das Modulattribut auf ein
 # tmp-Verzeichnis um) und fuer einen abweichenden Mount. Im Betrieb ist es der
@@ -353,7 +354,10 @@ def werkbankname_verdaechtig(name: str) -> bool:
 # nicht in Listen/Picker, als Name reserviert, als Anhang nur mit `angebot_erlaubt=True` - das schaltet
 # allein sales-mail, wenn angebot_mails Datei und Entwurf zusammenfuehrt. Ansehen (`pruefe`) geht.
 # [0-9] statt \d (sonst zaehlten Unicode-Ziffern), fullmatch (sonst ginge ein Zeilenumbruch am Ende durch).
-ANGEBOT_MUSTER = re.compile(r"Angebot-AN-[0-9]{4}-[0-9]{4,9}(?:-[0-9]{1,3})?\.pdf")
+# Gross/Klein egal: auf einem Dateisystem ohne diesen Unterschied (Windows-Bind-Mount) ist
+# `angebot-an-2026-0001.PDF` dieselbe Datei und darf die Sperre nicht umgehen. re.ASCII, damit nur
+# ASCII-Buchstaben falten. Die Zuordnung in sales-mail vergleicht dagegen exakt mit angebot_mails.datei.
+ANGEBOT_MUSTER = re.compile(r"Angebot-AN-[0-9]{4}-[0-9]{4,9}(?:-[0-9]{1,3})?\.pdf", re.IGNORECASE | re.ASCII)
 _ANGEBOTSNUMMER = re.compile(r"AN-[0-9]{4}-[0-9]{4,9}")
 # Wie mail_dispatch.ANHANG_MAX_BYTES (Test haelt beide gleich): groesser ginge es per Mail nicht hinaus.
 ANGEBOT_PDF_MAX = 8 * 1024 * 1024
@@ -498,10 +502,14 @@ def angebot_ablegen(nummer: str, pdf: bytes) -> str:
     """Den Druck eines Angebots als Angebot-<Nummer>.pdf in den Erzeugt-Ordner legen -> endgueltiger Name.
 
     Nummer nach dem Muster der Abrechnung, Inhalt beginnt mit %PDF und ist hoechstens ANGEBOT_PDF_MAX
-    Bytes gross; sonst ValueError, bevor etwas geschrieben wird. Ein vorhandener Name wird nie
-    ueberschrieben (`ablegen`: -2, -3, ...). Waere der Name danach kein Angebots-PDF mehr (ueber -999),
-    waere die Datei weder verborgen noch gesperrt: dann wird sie wieder entfernt (ValueError).
-    OSError aus dem Schreiben geht weiter.
+    Bytes gross; sonst ValueError, bevor etwas geschrieben wird.
+
+    Der Name (Angebot-<Nummer>.pdf, dann -2 ... -999) ist in KEINEM der beiden Ordner belegt: `pfad`
+    und `pruefe` lesen den Menschen-Ordner zuerst, eine dort liegende Datei gleichen Namens ginge sonst
+    statt des Drucks hinaus. Angelegt wird exklusiv (Muster ui.medien_ablegen(ersetzen=False)): erst eine
+    versteckte Zwischendatei, dann per Hardlink unter den Namen, der scheitert, wenn es ihn schon gibt.
+    Ohne Hardlinks (manche Binds) per open(..., "xb"). Zwei gleichzeitige Aufrufe ueberschreiben sich
+    so nie. Ist bis -999 nichts frei: ValueError. OSError aus dem Schreiben geht weiter.
     """
     if not isinstance(nummer, str) or not _ANGEBOTSNUMMER.fullmatch(nummer):
         raise ValueError("Angebotsnummer hat nicht die Form AN-JJJJ-NNNN.")
@@ -509,15 +517,40 @@ def angebot_ablegen(nummer: str, pdf: bytes) -> str:
         raise ValueError("Der Inhalt ist kein PDF.")
     if len(pdf) > ANGEBOT_PDF_MAX:
         raise ValueError(f"Das PDF ist groesser als {ANGEBOT_PDF_MAX // 1048576} MB.")
+    inhalt = bytes(pdf)
     ordner = erzeugt_wurzel()
-    name = ablegen(f"Angebot-{nummer}.pdf", bytes(pdf), ordner)
-    if not angebot_pdf(name):
+    os.makedirs(ordner, exist_ok=True)
+    zwischen = os.path.join(ordner, f".angebot-{uuid.uuid4().hex}.teil")
+    try:
+        with open(zwischen, "xb") as datei:
+            datei.write(inhalt)
+        for laufnummer in range(1, 1000):
+            name = f"Angebot-{nummer}.pdf" if laufnummer == 1 else f"Angebot-{nummer}-{laufnummer}.pdf"
+            if any(os.path.lexists(os.path.join(o, name)) for o in wurzeln()):
+                continue
+            ziel = os.path.join(ordner, name)
+            try:
+                try:
+                    os.link(zwischen, ziel)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    raus = open(ziel, "xb")
+                    try:
+                        with raus:
+                            raus.write(inhalt)
+                    except BaseException:
+                        os.unlink(ziel)     # nichts Halbes unter einem gueltigen Namen
+                        raise
+            except FileExistsError:
+                continue                    # ein gleichzeitiger Aufruf war schneller
+            return name
+        raise ValueError("Zu viele Angebots-PDFs mit dieser Nummer.")
+    finally:
         try:
-            os.unlink(os.path.join(ordner, name))
+            os.unlink(zwischen)
         except OSError:
             pass
-        raise ValueError("Zu viele Angebots-PDFs mit dieser Nummer.")
-    return name
 
 
 def aus_chat_eingang_lesen(datei: str):

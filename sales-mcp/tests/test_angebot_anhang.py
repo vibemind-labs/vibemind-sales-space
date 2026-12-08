@@ -61,7 +61,9 @@ def test_angebots_pdf_ist_verborgen_und_gesperrt():
     ("Angebot-AN-2026-0001-999.pdf", True),
     ("Angebot-AN-2026-0001-1000.pdf", False),
     ("Angebot-AN-2026-001.pdf", False),
-    ("angebot-AN-2026-0001.pdf", False),
+    ("angebot-AN-2026-0001.pdf", True),           # Gross/Klein egal: Windows-Bind-Mount
+    ("angebot-an-2026-0001.PDF", True),
+    ("ANGEBOT-AN-2026-0001-2.Pdf", True),
     ("Angebot-AN-2026-0001.pdf\n", False),
     ("Angebot-AN-２０２６-0001.pdf", False),
     ("Angebot.pdf", False),
@@ -69,6 +71,12 @@ def test_angebots_pdf_ist_verborgen_und_gesperrt():
 ])
 def test_muster_des_angebots_pdfs(name, erwartet):
     assert medien.angebot_pdf(name) is erwartet
+
+
+def test_typangabe_von_nummer_aus_kopf():
+    import inspect
+    assert str(inspect.signature(angebot_versand.nummer_aus_kopf).parameters["references"].annotation) in (
+        "list[str] | str", "'list[str] | str'")
 
 
 def test_angebot_ablegen():
@@ -88,6 +96,59 @@ def test_angebot_ablegen():
     assert medien.ANGEBOT_PDF_MAX == mail_dispatch.ANHANG_MAX_BYTES == 8 * 1024 * 1024
     # nichts Halbes liegen geblieben
     assert sorted(os.listdir(medien.erzeugt_wurzel())) == sorted([NAME, "Angebot-AN-2026-0001-2.pdf"])
+
+
+def test_andere_schreibweise_ist_ebenso_verborgen_und_gesperrt():
+    """Auf einem Dateisystem ohne Gross/Klein-Unterschied (Windows-Bind-Mount) ist das dieselbe Datei."""
+    name = "angebot-an-2026-0001.PDF"
+    _ins_erzeugt(name)
+    assert medien.verborgen(name) is True
+    assert medien.pruefe_anhang(name) == (None, medien.ANGEBOT_PDF_GESPERRT)
+    assert medien.pruefe_neuen_namen(name)[0] is None
+    assert name not in [n for n, _ in medien.liste()]
+
+
+def test_angebot_ablegen_meidet_den_menschen_ordner():
+    """pfad()/pruefe() lesen den Menschen-Ordner zuerst: dort belegte Namen nie vergeben."""
+    menschen = medien.wurzel()
+    with open(os.path.join(menschen, NAME), "wb") as f:
+        f.write(b"%PDF alt")
+    with open(os.path.join(menschen, "Angebot-AN-2026-0001-2.pdf"), "wb") as f:
+        f.write(b"%PDF alt2")
+    assert medien.angebot_ablegen("AN-2026-0001", PDF) == "Angebot-AN-2026-0001-3.pdf"
+    with open(os.path.join(menschen, NAME), "rb") as f:
+        assert f.read() == b"%PDF alt"
+    assert medien.lies("Angebot-AN-2026-0001-3.pdf") == PDF
+
+
+@pytest.mark.parametrize("ohne_hardlink", [False, True])
+def test_angebot_ablegen_gleichzeitig_ueberschreibt_nie(monkeypatch, ohne_hardlink):
+    if ohne_hardlink:
+        def kein_link(*_a, **_kw):
+            raise PermissionError("kein Hardlink auf diesem Dateisystem")
+        monkeypatch.setattr(medien.os, "link", kein_link)
+    anzahl = 12
+    start = threading.Barrier(anzahl)
+    namen, fehler = [None] * anzahl, []
+
+    def ablegen(i):
+        try:
+            start.wait()
+            namen[i] = medien.angebot_ablegen("AN-2026-0001", b"%PDF-" + str(i).encode())
+        except Exception as e:                      # noqa: BLE001
+            fehler.append(e)
+
+    faeden = [threading.Thread(target=ablegen, args=(i,)) for i in range(anzahl)]
+    for f in faeden:
+        f.start()
+    for f in faeden:
+        f.join()
+    assert fehler == []
+    assert len(set(namen)) == anzahl
+    for i, name in enumerate(namen):
+        assert medien.lies(name) == b"%PDF-" + str(i).encode()
+    # keine Zwischendateien liegen geblieben
+    assert sorted(os.listdir(medien.erzeugt_wurzel())) == sorted(namen)
 
 
 def test_message_id_und_erkennung():
@@ -281,6 +342,20 @@ def test_angebots_pdf_an_fremdem_entwurf_geht_nicht(versand, zuordnung):
     zeile = _zeile(draft)
     assert zeile["status"] == "failed"
     assert medien.ANGEBOT_PDF_GESPERRT in zeile["error"]
+    assert ATTRAPPE.mails == []
+
+
+def test_zuordnung_vergleicht_den_namen_exakt(versand):
+    """Andere Schreibweise am Entwurf als in angebot_mails: gesperrt, nichts geht hinaus."""
+    _ins_erzeugt("angebot-an-2026-0001.PDF")
+    lead = _lead()
+    draft = _draft(lead, medien_ref="angebot-an-2026-0001.PDF")
+    _zuordnen(draft, lead)                       # datei = Angebot-AN-2026-0001.pdf
+
+    mail_dispatch.verarbeite_draft(draft)
+
+    zeile = _zeile(draft)
+    assert zeile["status"] == "failed" and medien.ANGEBOT_PDF_GESPERRT in zeile["error"]
     assert ATTRAPPE.mails == []
 
 
