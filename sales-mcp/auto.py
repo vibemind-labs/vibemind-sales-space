@@ -420,10 +420,16 @@ def _anspruch_und_entwurf(kandidat, ergebnis) -> str:
         # Wache 2: steht die Kontakt-Freigabe noch? (Entzug zwischen Auswahl
         # und Antwort — der Dispatcher pruefte spaeter ohnehin, aber ein
         # Entwurf nach dem Entzug soll gar nicht erst entstehen.)
-        lead = conn.execute("select enrichment, phone from leads where id = %s",
+        # `for share`: der Klick „Vertrag unterschrieben“ (ui_angebote.gewonnen_buchen) sperrt die
+        # Zeile `for update` - so liest diese Wache den Status nach dessen Commit.
+        lead = conn.execute("select enrichment, phone, status from leads where id = %s for share",
                             (kandidat["lead_id"],)).fetchone()
         if lead is None or not server._whatsapp_freigegeben(lead["enrichment"]):
             return "freigabe_entzogen"
+        # Wache 3 (Pipeline Teil E): inzwischen gewonnen? Nach dem Vertrag keine Auto-Antwort,
+        # auch wenn der Kontakt bei der Auswahl (kandidaten) noch offen war.
+        if lead["status"] == "won":
+            return "nach_vertrag"
 
         anspruch = {"auf_nachricht_vom": str(kandidat["created_at"]),
                     "message_id": (kandidat["payload"] or {}).get("message_id")}

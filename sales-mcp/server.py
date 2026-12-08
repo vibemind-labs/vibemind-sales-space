@@ -204,6 +204,28 @@ def _akteur() -> str:
     return _AKTEUR.get()
 
 
+# Ruhe-Regel nach dem Vertrag (Pipeline Teil E, Fixrunde 1 von Aufgabe 6). Gilt in
+# `entwurf_erstellen` fuer jeden Agent-Weg. `_ohne_ruhe()` schaltet sie nur fuer
+# Wege ab, die keine Gespraechsantwort des Agenten sind und auf die pm-claw
+# nicht antwortet: Marketing-Einzelauftraege (versandauftrag_uebernehmen) und
+# die Zustimmungsfrage (zustimmung_anfragen). UWG-Tor, Verbotsliste,
+# Loeschantrag, privat und Freigabe gelten dort unveraendert. Bewusst KEIN
+# Werkzeug-Parameter (wie _AKTEUR): ueber MCP schaltet sie niemand ab. Ein
+# Kontextwert statt eines inneren Helfers, weil diese Wege `entwurf_erstellen`
+# selbst aufrufen muessen (test_versandauftrag: alle Tore in entwurf_erstellen).
+_RUHE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "sales_ruhe_nach_vertrag", default=True)
+
+
+@contextlib.contextmanager
+def _ohne_ruhe():
+    marke = _RUHE.set(False)
+    try:
+        yield
+    finally:
+        _RUHE.reset(marke)
+
+
 @contextlib.contextmanager
 def als_mensch():
     """Alles, was in diesem Block ins Protokoll geht, ist eine Handlung des
@@ -906,7 +928,9 @@ def zustimmung_anfragen(lead_id: str, text: str = "") -> str:
             f"haetten wir es vergessen. Zuruecknehmen geht mit "
             f"zustimmung_widerrufen.")})
     frage = " ".join(str(text or "").split()) or ZUSTIMMUNG_FRAGE
-    roh = entwurf_erstellen(lead_id, "whatsapp", frage)
+    # Ohne Ruhe-Regel: die Zustimmungsfrage ist keine Gespraechsantwort; pm-claw liest kein WhatsApp.
+    with _ohne_ruhe():
+        roh = entwurf_erstellen(lead_id, "whatsapp", frage)
     antwort = json.loads(roh)
     if "fehler" in antwort:
         return roh
@@ -2745,7 +2769,7 @@ def entwurf_erstellen(lead_id: str, kanal: str, text: str,
     Nach einem Vertrag (Kontakt auf 'won') entsteht keine E-Mail mehr, auch
     nicht mit `auftrag_betreiber` - die Mails fuehrt dann pm-claw; andere
     Kanaele nur mit `auftrag_betreiber=True`."""
-    if _akteur() != "human":
+    if _RUHE.get() and _akteur() != "human":
         # Ruhe-Regel (Pipeline Teil E, Entscheidung 10) nur fuer Agent-Wege: die Oberflaeche
         # (z. B. die Newsletter-Frage am Kontakt) ruft dieses Werkzeug als Mensch und bleibt frei.
         import angebot_versand
@@ -9454,6 +9478,10 @@ def _stufe_lesen(status) -> str:
     return DB_STUFEN.get(str(status), str(status))
 
 
+STUFE_NACH_VERTRAG = ("Für diesen Kontakt gibt es einen Vertrag. Die Stufe ändert nur ein Mensch "
+                      "in der Oberfläche.")
+
+
 @_gesichert
 def kontakt_stufe_setzen(lead_id: str, stufe: str, begruendung: str) -> str:
     """Bewegt einen Kontakt in der Vertriebs-Pipeline.
@@ -9465,6 +9493,9 @@ def kontakt_stufe_setzen(lead_id: str, stufe: str, begruendung: str) -> str:
     Gespraechsverlauf vor (Termin vereinbart -> termin), aber erfinde
     keine Abschluesse: `gewonnen`/`verloren` nur, wenn der Verlauf es
     woertlich hergibt oder der Betreiber es sagt.
+
+    Steht der Kontakt mit einem unterschriebenen Vertrag auf `gewonnen`,
+    setzt ihn nur ein Mensch in der Oberflaeche zurueck.
     """
     if stufe not in PIPELINE_STUFEN:
         return _json({"fehler": (
@@ -9480,6 +9511,12 @@ def kontakt_stufe_setzen(lead_id: str, stufe: str, begruendung: str) -> str:
     von = _stufe_lesen(zeilen[0]["status"])
     if von == stufe:
         return _json({"fehler": f"Kontakt steht schon auf '{stufe}'."})
+    if zeilen[0]["status"] == "won" and _akteur() != "human":
+        # Pipeline Teil E (Fixrunde 1): an `won` haengt die Ruhe-Regel. Mit einem Vertrag setzt
+        # nur ein Mensch in der Oberflaeche zurueck - sonst hebelte ein Werkzeugaufruf sie aus.
+        import angebot_versand
+        if angebot_versand.mit_vertrag(lead_id):
+            return _json({"fehler": STUFE_NACH_VERTRAG})
     _q("update leads set status = %s, updated_at = now() where id = %s "
        "returning id", (STUFEN_DB[stufe], lead_id))
     _q("insert into activities (lead_id, type, payload, actor) values "
@@ -10512,8 +10549,11 @@ def versandauftrag_uebernehmen(auftrag_id: str) -> str:
             f"Solange unklar ist, wer gemeint ist, entsteht kein Entwurf."))
 
     lead_id = str(treffer[0]["id"])
-    out = json.loads(entwurf_erstellen(lead_id, kanal, text, betreff=betreff,
-                                       medien_datei=datei))
+    # Ohne Ruhe-Regel (Fixrunde 1, Aufgabe 6): ein Marketing-Auftrag ist keine Gespraechsantwort
+    # des Agenten; auch gewonnene Kunden bleiben fuer Marketing erreichbar. Alle anderen Tore gelten.
+    with _ohne_ruhe():
+        out = json.loads(entwurf_erstellen(lead_id, kanal, text, betreff=betreff,
+                                           medien_datei=datei))
     if "fehler" in out:
         return _auftrag_absagen(auftrag_id, out["fehler"])
 

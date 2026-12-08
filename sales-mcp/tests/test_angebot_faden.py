@@ -453,3 +453,114 @@ def test_aktivitaet_loggen_bucht_keinen_vertrag(typ):
 def test_aktivitaet_loggen_sonst_unveraendert():
     lead = _lead("meeting")
     assert json.loads(server.aktivitaet_loggen(lead, "notiz", "Rueckruf vereinbart")) == {"geloggt": True}
+
+
+# --- Fixrunde 1 ----------------------------------------------------------------------------------
+
+def test_werkzeug_entwurf_erstellen_ohne_ruhe_parameter():
+    import inspect
+    parameter = inspect.signature(server.entwurf_erstellen).parameters
+    assert "ruhe" not in parameter and "angebot" not in parameter
+
+
+def _versandauftrag(monkeypatch, kanal, empfaenger):
+    """Marketing-Einzelauftrag; die SECURITY-DEFINER-Funktionen von Marketing sind ersetzt."""
+    auftrag = {"id": "a-probe-1", "kanal": kanal, "empfaenger": empfaenger,
+               "betreff": "Neues aus dem Laden", "nachricht": "Hallo, kurz zu unserem Herbst.",
+               "medien_datei": "", "kampagne": "Herbst", "quelle": "probe", "seit": "2026-12-01"}
+    erledigt = []
+    monkeypatch.setattr(server, "_auftrag_holen", lambda auftrag_id: auftrag)
+    monkeypatch.setattr(server.lead_fluss, "versandauftrag_erledigen",
+                        lambda q, a, status, draft, grund: erledigt.append((status, grund)) or True)
+    return erledigt
+
+
+@pytest.mark.parametrize("kanal", ["email", "whatsapp"])
+def test_marketing_auftrag_an_won_kontakt(monkeypatch, kanal):
+    """Fixrunde 1, I1: ein Marketing-Auftrag ist keine Gespraechsantwort - auch ein gewonnener
+    Kunde mit Vertrag bekommt den Entwurf (zur Freigabe)."""
+    lead = _lead("won", enrichment={"whatsapp_freigabe": {"freigegeben": True}})
+    _vertrag(lead, N1)
+    telefon = server._q("select phone from leads where id = %s", (lead,))[0]["phone"]
+    erledigt = _versandauftrag(monkeypatch, kanal, MAIL_ADRESSE if kanal == "email" else telefon)
+    a = json.loads(server.versandauftrag_uebernehmen("a-probe-1"))
+    assert "draft_id" in a, (a, erledigt)
+    assert erledigt and erledigt[0][0] == "angenommen"
+    (d,) = _entwuerfe(lead)
+    assert str(d["id"]) == str(a["draft_id"]) and d["status"] == "pending"
+    # Das Werkzeug selbst bleibt fuer den Agenten gesperrt.
+    assert json.loads(server.entwurf_erstellen(lead, "email", "Hallo", betreff="x")) == {
+        "fehler": angebot_versand.NACH_VERTRAG_MAIL}
+
+
+def test_marketing_auftrag_bleibt_am_tor_haengen(monkeypatch):
+    """Nur die Ruhe-Regel faellt weg: die Verbotsliste greift weiter."""
+    lead = _lead("won")
+    import sperrliste
+    assert sperrliste.SCHEMA == "compliance_test"
+    sperrliste.sperren(server._q, email=MAIL_ADRESSE, quelle="sales:loeschantrag", grund="Probe")
+    erledigt = _versandauftrag(monkeypatch, "email", MAIL_ADRESSE)
+    a = json.loads(server.versandauftrag_uebernehmen("a-probe-1"))
+    assert a.get("abgelehnt") is True and erledigt[0][0] == "abgelehnt"
+    assert _entwuerfe(lead) == []
+
+
+def test_zustimmung_anfragen_bei_won():
+    lead = _lead("won", enrichment={"whatsapp_freigabe": {"freigegeben": True}})
+    _vertrag(lead, N1)
+    a = json.loads(server.zustimmung_anfragen(lead))
+    assert "fehler" not in a, a
+    assert len(_entwuerfe(lead)) == 1
+
+
+def _stufe(lead):
+    return server._q("select status from leads where id = %s", (lead,))[0]["status"]
+
+
+def test_agent_setzt_won_mit_vertrag_nicht_zurueck():
+    lead = _lead("won")
+    _vertrag(lead, N1)
+    for stufe in ("termin", "verloren", "kontaktiert"):
+        a = json.loads(server.kontakt_stufe_setzen(lead, stufe, "Kundin hat neue Fragen"))
+        assert a == {"fehler": "Für diesen Kontakt gibt es einen Vertrag. Die Stufe ändert nur ein "
+                               "Mensch in der Oberfläche."}, stufe
+    assert server.STUFE_NACH_VERTRAG == a["fehler"]
+    assert _stufe(lead) == "won"
+    assert server._q("select count(*) n from activities where lead_id = %s and type = 'stufenwechsel'",
+                     (lead,))[0]["n"] == 0
+    # Die Oberflaeche (angemeldeter Mensch) bleibt frei.
+    with server.als_mensch():
+        a = json.loads(server.kontakt_stufe_setzen(lead, "termin", "Vertrag storniert"))
+    assert a.get("nach") == "termin" and _stufe(lead) == "meeting"
+
+
+def test_won_von_hand_bleibt_beweglich():
+    lead = _lead("won")
+    a = json.loads(server.kontakt_stufe_setzen(lead, "termin", "Doch noch kein Abschluss"))
+    assert a.get("nach") == "termin" and _stufe(lead) == "meeting"
+
+
+def test_stufen_abgleich_rueckt_won_nicht_zurueck():
+    lead = _lead("won")
+    _vertrag(lead, N1)
+    _kundennachricht(lead)
+    server.stufen_abgleichen()
+    assert _stufe(lead) == "won"
+
+
+def test_auto_prueft_status_unter_der_sperre(monkeypatch):
+    """Fixrunde 1, M3: wird der Kontakt zwischen Auswahl und Anspruch gewonnen, entsteht nichts."""
+    monkeypatch.setattr(auto, "SAMMELFENSTER_S", 0)
+    lead = _lead("meeting", enrichment={"whatsapp_freigabe": {"freigegeben": True}})
+    assert "fehler" not in json.loads(server.kontakt_autonomie_setzen(lead, "auto"))
+    _kundennachricht(lead)
+
+    def _antwort(kandidat):
+        server._q("update leads set status = 'won' where id = %s returning id", (lead,))
+        return {"antwort": "Gern, bis bald.", "stopp_wunsch": False, "beraterin_noetig": False}
+
+    monkeypatch.setattr(auto, "antwort_erzeugen", _antwort)
+    assert auto.eine_runde() == {"nach_vertrag": 1}
+    assert server._q("select count(*) n from drafts where lead_id = %s", (lead,))[0]["n"] == 0
+    assert server._q("select count(*) n from activities where lead_id = %s and type = 'auto_antwort'",
+                     (lead,))[0]["n"] == 0
