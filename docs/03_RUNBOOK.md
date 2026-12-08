@@ -5128,3 +5128,68 @@ Daten in `post_mails` werden von 3c nicht veraendert.
   bei abweichender Version ab statt zu ueberschreiben. Eigene Stufe, wenn es soweit ist.
 - `AGENTS.md` plus Zusatz liegt knapp unter `bootstrapMaxChars` (Stand 01.12.2026: rund 99 300
   von 100 000 Zeichen). Die Saat bricht laut ab, statt still zu kuerzen.
+
+## Angebot per Mail (Pipeline Teil E)
+
+Sales entwirft aus einem gesendeten Angebot der Abrechnung eine Mail mit dem Angebot als PDF im Anhang
+(Entwurf in `/freigaben`, Versand nur nach Freigabe). Antwortet der Kunde, erkennt Sales den Faden an der
+Message-ID `<angebot.<Nummer>.<draft-id>@...>`; pm-claw ordnet solche Mails nicht zu. Fragen zur Umsetzung
+gibt Sales nach einem Vertrag mit `hinweis_weitergeben` (Rolle `sales`) an pm-claw weiter. Neu in diesem
+Repo: Tabelle `<laden-schema>.angebot_mails` (`db/angebot-versand.sql`), das dritte pm-Werkzeug
+`hinweis_weitergeben` im `toolFilter` von `config/openclaw.json` und die Anhangs-Pruefung in `sales-mail`.
+
+**Voraussetzung:** Teil D ist ausgerollt: der Sales-Schluessel der Abrechnung, die Spalte `angebotsnummer`
+in pm-claw und der Reiter Angebote. Ohne das gibt der Druck-Weg der Abrechnung `401`.
+
+**Reihenfolge ueber alle Repos.** Jeder Schritt nur mit dem **eigenen Ja des Betreibers** in der Sitzung,
+Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen oder Ausgaben; Platzhalter:
+`<vm>` (Rechner von sales-claw), `<laden-schema>` (Schema eines Ladens, fuer den ersten Laden `sales`),
+`<angebot-id>`, `<lead>`. Verzeichnis `~/sales-claw`.
+
+1. **Abrechnung** (Repo vibemind-os): Code uebertragen, Abbild bauen, Container neu erzeugen, Rauchprobe.
+   Die Schritte stehen in `spaces/abrechnung/deploy/ausrollen.md`, Abschnitt „Teil E: Druck fuer Sales“, mit
+   eigenem Ja je Schritt. Erwartet: `GET /v1/sales/angebote/<angebot-id>/druck?kontakt_ref=<lead>` mit dem
+   Sales-Schluessel gibt `200` bei einem gesendeten Angebot; ohne Schluessel `401`, mit der Anmeldung eines
+   Menschen `403`.
+2. **pm-claw:** `pm-mcp` und `pm-mail` neu bauen und starten (kein `provision.sql` in diesem Teil). **Dieser
+   Schritt steht vor allem von sales-claw:** `hinweis_weitergeben` (Rolle `sales`) muss in pm-mcp laufen,
+   bevor der Stand dieses Teils in sales-claw ankommt. Fehlt das Werkzeug dort, meldet
+   `deploy/pm-anbinden.sh` `FEHL` und `deploy/smoke.sh` Punkt 4b ROT; ein erneuter Lauf hilft nicht, solange
+   pm-claw das Werkzeug nicht hat. Enthaelt der pm-claw-Stand schon den Teil F oder Aufgaben 2 und 3
+   dieses Teils, geht er in einem Zug mit aus; ohne den sales-claw-Teil ist das harmlos
+   (`hinweis_weitergeben` ruft dann noch niemand, Angebotsfaeden gibt es noch nicht).
+3. **sales-claw, Datenbank:** erst sichern, dann einspielen, als `supabase_admin`:
+   ```bash
+   ( umask 077; pg_dump --schema=sales > ~/sicherung/sales-vor-angebot-$(date +%F).sql )
+   psql -v ON_ERROR_STOP=1 -v schema=sales -f db/angebot-versand.sql
+   ```
+   Das Skript laeuft in einer Transaktion und ist idempotent (`if not exists`, Rechte wiederholbar); ein
+   zweiter Lauf aendert nichts. Fuer **jeden weiteren Laden** dasselbe mit dessen Schema:
+   `pg_dump --schema=<laden-schema>` und `-v schema=<laden-schema>`. Danach je Schema pruefen, dass
+   `<laden-schema>.angebot_mails` da ist.
+4. **sales-claw, Abbilder:** `sales-mcp`, `sales-ui`, `sales-mail`, `sales-dispatch` und `sales-auto` aus
+   demselben Stand. Vorher die Abbilder des jetzigen Stands sichern
+   (`docker tag <abbild>:local <abbild>:vorher-teil-e`, je Dienst). Bauen mit `bash deploy/bau-gedeckelt.sh`
+   (nie `$C build`). **Neustart nur in Wellen** (Betriebsregel), nicht alle Dienste zugleich;
+   `sales-ui` nur mit `bash deploy/sales-ui-neu.sh`. Nach jedem Docker-Eingriff
+   `sudo -n /usr/local/sbin/sperren-pruefen`.
+5. **Anbindung an pm-mcp:** `bash deploy/pm-anbinden.sh`. Die Probe muss **drei** Werkzeuge zeigen
+   (`aufnahme_anstossen`, `aufnahme_status`, `hinweis_weitergeben`). Zeigt sie zwei oder meldet `FEHL`:
+   Schritt 2 fehlt oder ist nicht gestartet.
+6. **Rauchprobe:** `bash deploy/smoke.sh`. Punkt 4b muss gruen sein.
+7. **Probe von Hand** (Testkontakt mit eigener Adresse, nie ein echter Kunde):
+   - Ein Testangebot an diesen Kontakt „per Mail“ anlegen.
+   - Den Entwurf in `/freigaben` ansehen (Anhang oeffnen) und freigeben.
+   - Die eingegangene Mail pruefen: Anhang `Angebot-<Nummer>.pdf`, `Message-ID` beginnt mit `<angebot.`.
+   - Darauf antworten: Sales erkennt den Faden, pm-claw ordnet die Antwort nicht zu.
+8. **App** neu starten (Reiter und Anzeige des Angebots-Entwurfs), mit eigenem Ja und zuletzt.
+
+**Rueckweg** (jeder Punkt fuer sich, mit eigenem Ja des Betreibers):
+1. Abbilder des vorigen Stands starten (`:vorher-teil-e`), wieder in Wellen, dann sperren-pruefen.
+2. `toolFilter` fuer `pm` in `config/openclaw.json` wieder auf zwei Werkzeuge (`aufnahme_anstossen`,
+   `aufnahme_status`), neu saeen, dann `bash deploy/pm-anbinden.sh`. Die Probe zeigt dann zwei Werkzeuge;
+   Punkt 4b von `smoke.sh` erwartet in diesem Stand zwei.
+3. Die Tabelle `angebot_mails` darf bleiben. Sie stoert den alten Code nicht; sie wird nur nicht mehr
+   beschrieben. Kein `drop`.
+4. Abrechnung und pm-claw zurueck: siehe `ausrollen.md` (Rueckweg „Teil E: Druck fuer Sales“) und
+   die Abbilder von pm-claw des vorigen Stands.
