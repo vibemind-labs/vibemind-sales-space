@@ -239,6 +239,11 @@ def entwurf_anlegen(lead_id: str, angebot_id: str, nummer: str, gueltig_bis: dat
 # payload {angebot_id, angebot_nummer, vertrag_id, weitergabe}. Teil E liest sie nur.
 VERTRAG_AKTIVITAET = "vertrag_unterschrieben"
 VERTRAG_NUMMER_SCHLUESSEL = "angebot_nummer"
+VERTRAG_WEITERGABE_SCHLUESSEL = "weitergabe"
+# Vertraege ohne Projekt in pm-claw (ui_angebote.WEITERGABE_ERGEBNIS): pm-claw fuehrt deren Mails
+# nicht, also bleibt Sales zustaendig (Endpruefung I1). `offen` zaehlt weiter, ebenso ein fehlendes
+# Feld und jeder andere Wert.
+WEITERGABE_OHNE_PROJEKT = frozenset({"nicht_noetig", "abgelehnt"})
 
 NACH_VERTRAG_MAIL = ("Für diesen Kontakt gibt es einen Vertrag. Mails führt jetzt pm-claw, Sales "
                      "entwirft dazu nichts. Fragen zur Umsetzung gibst du mit hinweis_weitergeben "
@@ -277,15 +282,34 @@ def faden(lead_id: str, in_reply_to: str, references: list[str], betreff: str) -
     return nummer if _hat_angebotsmail(lead_id, nummer) else None
 
 
-def mit_vertrag(lead_id: str) -> set[str]:
-    """Angebotsnummern, zu denen der Kontakt die Aktivitaet `vertrag_unterschrieben` hat."""
+def _vertraege(lead_id: str) -> list[dict]:
+    """Alle Aktivitaeten `vertrag_unterschrieben` des Kontakts -> [{nummer, weitergabe}]."""
     try:
-        zeilen = server._q("select distinct payload->>%s as nummer "
-                           "from activities where lead_id = %s and type = %s",
-                           (VERTRAG_NUMMER_SCHLUESSEL, str(lead_id), VERTRAG_AKTIVITAET))
+        return server._q("select payload->>%s as nummer, payload->>%s as weitergabe "
+                         "from activities where lead_id = %s and type = %s",
+                         (VERTRAG_NUMMER_SCHLUESSEL, VERTRAG_WEITERGABE_SCHLUESSEL, str(lead_id),
+                          VERTRAG_AKTIVITAET))
     except psycopg.errors.InvalidTextRepresentation:
-        return set()
-    return {z["nummer"] for z in zeilen if z["nummer"]}
+        return []
+
+
+def _fuehrt_pm_claw(vertrag: dict) -> bool:
+    """Zaehlt der Vertrag fuer die Ruhe-Regel? Nur `nicht_noetig` und `abgelehnt` nicht; `offen`,
+    jeder andere Wert und ein fehlendes Feld zaehlen (Endpruefung I1)."""
+    return vertrag.get("weitergabe") not in WEITERGABE_OHNE_PROJEKT
+
+
+def hat_vertrag(lead_id: str) -> bool:
+    """Gibt es zum Kontakt irgendeinen Vertrag, mit oder ohne Projekt in pm-claw?"""
+    return bool(_vertraege(lead_id))
+
+
+def mit_vertrag(lead_id: str) -> set[str]:
+    """Angebotsnummern, zu denen der Kontakt einen Vertrag hat, dessen Mails pm-claw fuehrt.
+
+    Gezaehlt wird jede Aktivitaet `vertrag_unterschrieben`, deren `weitergabe` nicht in
+    `WEITERGABE_OHNE_PROJEKT` liegt (Endpruefung I1)."""
+    return {z["nummer"] for z in _vertraege(lead_id) if z["nummer"] and _fuehrt_pm_claw(z)}
 
 
 def nach_vertrag_sperre(lead_id: str, kanal: str, faden_nummer: str | None,
@@ -293,18 +317,23 @@ def nach_vertrag_sperre(lead_id: str, kanal: str, faden_nummer: str | None,
     """Die Ruhe-Regel fuer Agent-Wege (Entscheidung 10) -> Fehlertext | None.
 
     Nur fuer Kontakte auf `won`. Eine Antwort im Faden eines Angebots ohne Vertrag bleibt frei
-    (Folgeangebot; ein Kontakt von Hand auf `won` hat zu keinem Angebot einen Vertrag). Sonst ist
-    eine Mail gesperrt, auch mit Auftrag (pm-claw fuehrt die Mails), andere Kanaele nur ohne
-    ausdruecklichen Auftrag des Betreibers."""
+    (Folgeangebot; ein Kontakt von Hand auf `won` hat zu keinem Angebot einen Vertrag). Dasselbe
+    gilt fuer den Faden eines Vertrags ohne Projekt in pm-claw (`weitergabe` nicht_noetig oder
+    abgelehnt, Endpruefung I1). Sonst ist eine Mail gesperrt, auch mit Auftrag (pm-claw fuehrt die
+    Mails), ausser alle Vertraege des Kontakts sind ohne Projekt: dann gilt fuer die Mail dasselbe
+    wie fuer andere Kanaele, gesperrt nur ohne ausdruecklichen Auftrag des Betreibers."""
     try:
         zeilen = server._q("select status from leads where id = %s", (str(lead_id),))
     except psycopg.errors.InvalidTextRepresentation:
         return None
     if not zeilen or zeilen[0].get("status") != "won":
         return None
-    if faden_nummer and faden_nummer not in mit_vertrag(lead_id):
+    vertraege = _vertraege(lead_id)
+    gezaehlt = [v for v in vertraege if _fuehrt_pm_claw(v)]
+    if faden_nummer and faden_nummer not in {v["nummer"] for v in gezaehlt if v["nummer"]}:
         return None
-    if kanal == "email":
+    # Mail gesperrt, wenn pm-claw einen Vertrag fuehrt oder es gar keinen gibt (von Hand auf won).
+    if kanal == "email" and (gezaehlt or not vertraege):
         return NACH_VERTRAG_MAIL
     if not auftrag_betreiber:
         return NACH_VERTRAG_ANDERE

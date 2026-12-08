@@ -9514,8 +9514,10 @@ def kontakt_stufe_setzen(lead_id: str, stufe: str, begruendung: str) -> str:
     if zeilen[0]["status"] == "won" and _akteur() != "human":
         # Pipeline Teil E (Fixrunde 1): an `won` haengt die Ruhe-Regel. Mit einem Vertrag setzt
         # nur ein Mensch in der Oberflaeche zurueck - sonst hebelte ein Werkzeugaufruf sie aus.
+        # Jeder Vertrag zaehlt, auch einer ohne Projekt in pm-claw (Endpruefung I1): die Stufe
+        # haengt am Vertrag, nicht daran, wer die Mails fuehrt.
         import angebot_versand
-        if angebot_versand.mit_vertrag(lead_id):
+        if angebot_versand.hat_vertrag(lead_id):
             return _json({"fehler": STUFE_NACH_VERTRAG})
     _q("update leads set status = %s, updated_at = now() where id = %s "
        "returning id", (STUFEN_DB[stufe], lead_id))

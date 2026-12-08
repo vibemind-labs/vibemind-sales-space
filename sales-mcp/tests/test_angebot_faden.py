@@ -78,13 +78,19 @@ def _mid(nummer, draft) -> str:
     return angebot_versand.message_id(nummer, draft, ABSENDER).strip("<>")
 
 
-def _vertrag(lead, nummer, vertrag_id="v-probe-1"):
-    """Die Aktivitaet in der Form von Teil D (ui_angebote.gewonnen_buchen)."""
+_OHNE_FELD = object()
+
+
+def _vertrag(lead, nummer, vertrag_id="v-probe-1", weitergabe="gemeldet"):
+    """Die Aktivitaet in der Form von Teil D (ui_angebote.gewonnen_buchen). `_OHNE_FELD` laesst
+    `weitergabe` ganz weg."""
+    payload = {"angebot_id": "f" * 32, angebot_versand.VERTRAG_NUMMER_SCHLUESSEL: nummer,
+               "vertrag_id": vertrag_id}
+    if weitergabe is not _OHNE_FELD:
+        payload["weitergabe"] = weitergabe
     server._q("insert into activities (lead_id, type, payload, actor) values (%s, %s, %s, 'human') "
               "returning id",
-              (lead, angebot_versand.VERTRAG_AKTIVITAET,
-               json.dumps({"angebot_id": "f" * 32, angebot_versand.VERTRAG_NUMMER_SCHLUESSEL: nummer,
-                           "vertrag_id": vertrag_id, "weitergabe": "gemeldet"})))
+              (lead, angebot_versand.VERTRAG_AKTIVITAET, json.dumps(payload)))
 
 
 def _postfach(monkeypatch, in_reply_to="", references=None, betreff="Frage zum Angebot",
@@ -286,6 +292,86 @@ def test_nach_vertrag_sperre():
     assert sperre(won, "whatsapp", None, False) == angebot_versand.NACH_VERTRAG_ANDERE
     assert sperre(won, "whatsapp", None, True) is None
     assert sperre(str(uuid.uuid4()), "email", None, False) is None
+
+
+# --- Endpruefung I1: Vertrag ohne Projekt in pm-claw ---------------------------------------------
+# Bei `nicht_noetig` (Kundenangebot, gehoert zu keinem Projekt) und `abgelehnt` fuehrt pm-claw die
+# Mails nicht. Sales bleibt dann zustaendig, sonst antwortet niemand.
+
+@pytest.mark.parametrize("weitergabe", ["nicht_noetig", "abgelehnt"])
+def test_vertrag_ohne_projekt_mail_im_faden(monkeypatch, weitergabe):
+    lead = _lead("won")
+    m1 = _angebotsmail(lead, N1)
+    _vertrag(lead, N1, weitergabe=weitergabe)
+    assert angebot_versand.mit_vertrag(lead) == set()
+    _postfach(monkeypatch, in_reply_to=_mid(N1, m1), references=[_mid(N1, m1)])
+    a = json.loads(server.mail_beantworten("7", "Gern beantworte ich Ihre Frage."))
+    assert "fehler" not in a, a
+    assert a["angebot"] == N1 and len(_entwuerfe(lead)) == 1
+
+
+@pytest.mark.parametrize("weitergabe", ["nicht_noetig", "abgelehnt"])
+def test_vertrag_ohne_projekt_mail_ohne_faden(monkeypatch, weitergabe):
+    lead = _lead("won")
+    _angebotsmail(lead, N1)
+    _vertrag(lead, N1, weitergabe=weitergabe)
+    _postfach(monkeypatch)
+    a = json.loads(server.mail_beantworten("7", "Danke!"))
+    assert "fehler" not in a and "angebot" not in a, a
+    assert len(_entwuerfe(lead)) == 1 and _kundenantworten(lead) == 1
+
+
+@pytest.mark.parametrize("weitergabe", ["offen", _OHNE_FELD, "erledigt"])
+def test_vertrag_mit_projekt_sperrt_weiter(monkeypatch, weitergabe):
+    """Gegenprobe: `offen`, ein fehlendes Feld und jeder andere Wert zaehlen als Vertrag."""
+    lead = _lead("won")
+    m1 = _angebotsmail(lead, N1)
+    _vertrag(lead, N1, weitergabe=weitergabe)
+    assert angebot_versand.mit_vertrag(lead) == {N1}
+    for koepfe in ({}, {"in_reply_to": _mid(N1, m1), "references": [_mid(N1, m1)]}):
+        _postfach(monkeypatch, **koepfe)
+        a = json.loads(server.mail_beantworten("7", "Danke!"))
+        assert a == {"fehler": angebot_versand.NACH_VERTRAG_MAIL}, koepfe
+    assert _entwuerfe(lead) == [] and _kundenantworten(lead) == 0
+
+
+def test_vertrag_ohne_projekt_neben_vertrag_mit_projekt():
+    """Ein zweiter Vertrag mit Projekt haelt die Mails ohne Faden bei pm-claw."""
+    sperre = angebot_versand.nach_vertrag_sperre
+    lead = _lead("won")
+    _vertrag(lead, N1, vertrag_id="v-probe-1", weitergabe="nicht_noetig")
+    _vertrag(lead, N2, vertrag_id="v-probe-2", weitergabe="offen")
+    assert angebot_versand.mit_vertrag(lead) == {N2}
+    assert sperre(lead, "email", None, True) == angebot_versand.NACH_VERTRAG_MAIL
+    assert sperre(lead, "email", N1, True) is None
+    assert sperre(lead, "email", N2, True) == angebot_versand.NACH_VERTRAG_MAIL
+
+
+def test_vertrag_ohne_projekt_sperre():
+    """Ohne Faden und ohne Projekt: Mail wie die anderen Kanaele, also nur mit Auftrag. Die
+    Ruhe-Regel fuer eigene Initiative des Agenten bleibt, nur pm-claw fuehrt die Mails nicht."""
+    sperre = angebot_versand.nach_vertrag_sperre
+    lead = _lead("won")
+    _vertrag(lead, N1, weitergabe="nicht_noetig")
+    assert sperre(lead, "email", None, True) is None
+    assert sperre(lead, "email", None, False) == angebot_versand.NACH_VERTRAG_ANDERE
+    assert sperre(lead, "email", N1, False) is None
+    assert sperre(lead, "whatsapp", None, False) == angebot_versand.NACH_VERTRAG_ANDERE
+    assert sperre(lead, "whatsapp", None, True) is None
+    # Von Hand auf won, ganz ohne Vertrag: Mail ohne Faden bleibt gesperrt (unveraendert).
+    von_hand = _lead("won", email="hand@example.org")
+    assert sperre(von_hand, "email", None, True) == angebot_versand.NACH_VERTRAG_MAIL
+
+
+@pytest.mark.parametrize("weitergabe", ["nicht_noetig", "abgelehnt"])
+def test_agent_setzt_won_auch_ohne_projekt_nicht_zurueck(weitergabe):
+    """Die Stufe haengt am Vertrag selbst, nicht an pm-claw: auch ohne Projekt setzt nur ein
+    Mensch `won` zurueck."""
+    lead = _lead("won")
+    _vertrag(lead, N1, weitergabe=weitergabe)
+    a = json.loads(server.kontakt_stufe_setzen(lead, "termin", "Kundin hat neue Fragen"))
+    assert a == {"fehler": server.STUFE_NACH_VERTRAG}
+    assert _stufe(lead) == "won"
 
 
 def test_fehlertexte_wortgleich():

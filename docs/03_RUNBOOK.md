@@ -5134,12 +5134,14 @@ Daten in `post_mails` werden von 3c nicht veraendert.
 Sales entwirft aus einem gesendeten Angebot der Abrechnung eine Mail mit dem Angebot als PDF im Anhang
 (Entwurf in `/freigaben`, Versand nur nach Freigabe). Antwortet der Kunde, erkennt Sales den Faden an der
 Message-ID `<angebot.<Nummer>.<draft-id>@...>`; pm-claw ordnet solche Mails nicht zu. Fragen zur Umsetzung
-gibt Sales nach einem Vertrag mit `hinweis_weitergeben` (Rolle `sales`) an pm-claw weiter. Neu in diesem
-Repo: Tabelle `<laden-schema>.angebot_mails` (`db/angebot-versand.sql`), das dritte pm-Werkzeug
+gibt Sales nach einem Vertrag und im Angebotsfaden mit `hinweis_weitergeben` (Rolle `sales`) an pm-claw weiter.
+Neu in diesem Repo: Tabelle `<laden-schema>.angebot_mails` (`db/angebot-versand.sql`), das dritte pm-Werkzeug
 `hinweis_weitergeben` im `toolFilter` von `config/openclaw.json` und die Anhangs-Pruefung in `sales-mail`.
 
 **Voraussetzung:** Teil D ist ausgerollt: der Sales-Schluessel der Abrechnung, die Spalte `angebotsnummer`
-in pm-claw und der Reiter Angebote. Ohne das gibt der Druck-Weg der Abrechnung `401`.
+in pm-claw und der Reiter Angebote. Ohne das gibt der Druck-Weg der Abrechnung `401`. Dazu die Anmeldung scharf
+(`UI_SESSION_SECRET` gesetzt): ohne sie sind „Angebot per Mail“ und die Vertrags-Knoepfe von Teil D gesperrt
+(`403` „Nicht angemeldet“).
 
 **Reihenfolge ueber alle Repos.** Jeder Schritt nur mit dem **eigenen Ja des Betreibers** in der Sitzung,
 Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen oder Ausgaben; Platzhalter:
@@ -5174,16 +5176,30 @@ Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen 
    (nie `$C build`). **Neustart nur in Wellen** (Betriebsregel), nicht alle Dienste zugleich;
    `sales-ui` nur mit `bash deploy/sales-ui-neu.sh`. Nach jedem Docker-Eingriff
    `sudo -n /usr/local/sbin/sperren-pruefen`.
-5. **Anbindung an pm-mcp:** `bash deploy/pm-anbinden.sh`. Die Probe muss **drei** Werkzeuge zeigen
+5. **sales-claw, Agent-Regeln** (eigenes Ja): die neue `config/workspace/AGENTS.md` ins laufende Volume kopieren,
+   wie unter „Agent-Regeln ändern (`AGENTS.md`)“. Kein Abbild und kein Skript bringt sie dorthin. Ohne diesen
+   Schritt bekommt der Agent in Schritt 6 das Werkzeug `hinweis_weitergeben`, liest aber weiter die alte Datei:
+   ohne die Regeln dazu und ohne das Verbot im Kundenchat. Vorher die laufende Datei fuer den Rueckweg sichern:
+   ```bash
+   docker compose cp sales-claw:/home/node/.openclaw/workspace/AGENTS.md ~/sicherung/AGENTS-vor-teil-e.md
+   docker compose cp config/workspace/AGENTS.md sales-claw:/home/node/.openclaw/workspace/AGENTS.md
+   docker compose exec sales-claw sh -lc 'md5sum /home/node/.openclaw/workspace/AGENTS.md'
+   md5sum config/workspace/AGENTS.md
+   ```
+   Die beiden Summen muessen gleich sein; kein Neustart von `sales-claw` noetig. `sales-besitzer-claw` bleibt in
+   diesem Teil bei zwei pm-Werkzeugen: `pm-anbinden.sh` bindet nur `sales-claw` an, und
+   `post-besitzer-anbinden.sh --saat` saet nur einen frisch erzeugten Gateway (bei einem schon gesaeten bricht es
+   ab), sein `toolFilter` bleibt also der aus seiner Saat.
+6. **Anbindung an pm-mcp:** `bash deploy/pm-anbinden.sh`. Die Probe muss **drei** Werkzeuge zeigen
    (`aufnahme_anstossen`, `aufnahme_status`, `hinweis_weitergeben`). Zeigt sie zwei oder meldet `FEHL`:
    Schritt 2 fehlt oder ist nicht gestartet.
-6. **Rauchprobe:** `bash deploy/smoke.sh`. Punkt 4b muss gruen sein.
-7. **Probe von Hand** (Testkontakt mit eigener Adresse, nie ein echter Kunde):
+7. **Rauchprobe:** `bash deploy/smoke.sh`. Punkt 4b muss gruen sein.
+8. **Probe von Hand** (Testkontakt mit eigener Adresse, nie ein echter Kunde):
    - Ein Testangebot an diesen Kontakt „per Mail“ anlegen.
    - Den Entwurf in `/freigaben` ansehen (Anhang oeffnen) und freigeben.
    - Die eingegangene Mail pruefen: Anhang `Angebot-<Nummer>.pdf`, `Message-ID` beginnt mit `<angebot.`.
    - Darauf antworten: Sales erkennt den Faden, pm-claw ordnet die Antwort nicht zu.
-8. **App** neu starten (Reiter und Anzeige des Angebots-Entwurfs), mit eigenem Ja und zuletzt.
+9. **App** neu starten („Heute“ zeigt die Fragen aus Sales), mit eigenem Ja und zuletzt.
 
 **Rueckweg** (jeder Punkt fuer sich, mit eigenem Ja des Betreibers):
 1. Abbilder des vorigen Stands starten (`docker tag sales-claw-sales-mcp:vorher-teil-e sales-claw-sales-mcp:local`, dann
@@ -5192,7 +5208,10 @@ Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen 
    `smoke.sh` Punkt 4b noch drei Werkzeuge und melden `FEHL`/ROT. Dann `toolFilter` fuer `pm` in `config/openclaw.json` wieder auf zwei Werkzeuge (`aufnahme_anstossen`,
    `aufnahme_status`), neu saeen, dann `bash deploy/pm-anbinden.sh`. Die Probe zeigt dann zwei Werkzeuge;
    Punkt 4b von `smoke.sh` erwartet in diesem Stand zwei.
-3. Die Tabelle `angebot_mails` darf bleiben. Sie stoert den alten Code nicht; sie wird nur nicht mehr
+3. Die alte `AGENTS.md` zurueck ins Volume, erst nach Punkt 2 (sonst hat der Agent das Werkzeug ohne seine
+   Regeln): `docker compose cp ~/sicherung/AGENTS-vor-teil-e.md sales-claw:/home/node/.openclaw/workspace/AGENTS.md`,
+   dann `md5sum` im Container und von der Sicherung vergleichen wie in Schritt 5.
+4. Die Tabelle `angebot_mails` darf bleiben. Sie stoert den alten Code nicht; sie wird nur nicht mehr
    beschrieben. Kein `drop`.
-4. Abrechnung und pm-claw zurueck: siehe `ausrollen.md` (Rueckweg „Teil E: Druck für Sales“) und
+5. Abrechnung und pm-claw zurueck: siehe `ausrollen.md` (Rueckweg „Teil E: Druck für Sales“) und
    die Abbilder von pm-claw des vorigen Stands.

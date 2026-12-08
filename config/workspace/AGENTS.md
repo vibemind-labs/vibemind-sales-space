@@ -1239,6 +1239,7 @@ das dem Betreiber als `offener_punkt`.
   Ein Angebot verschickt nur der Mensch über den Knopf „Angebot per Mail“.
 
 **Danach:** `neu: false` heißt, die Frage lag schon vor. Bei einem Fehler gibst du den Text dem Betreiber wieder.
+Bei `telegram: "fehler"` nennst du dem Betreiber die Frage im Chat.
 
 Andere pm-claw-Werkzeuge als diese drei gibt es für dich nicht, versuch keine.
 
