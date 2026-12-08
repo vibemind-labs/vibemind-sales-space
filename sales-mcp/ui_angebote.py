@@ -4,17 +4,40 @@ Gelesen wird ueber HTTP (`abrechnung_client`), nie aus den Tabellen der Abrechnu
 von dort kommt, ist Fremdtext und geht nur ueber `_e` in die Seite. Kein JavaScript.
 
 Die Knoepfe „Vertrag unterschrieben“ und „Kontakt auf gewonnen setzen“ sind Formulare auf die
-Wege der Aufgabe 11 (`/kontakte/angebote/vertrag`, `/kontakte/angebote/gewonnen`); sie stehen
-nur fuer Rollen da, die schreiben duerfen. Nur dieses Modul ruft `abrechnung_client`
-(tests/test_abrechnung_kein_werkzeug.py); `ui.py` fragt ueber `eingerichtet()` hier.
+Wege der Aufgabe 11; sie stehen nur fuer Rollen da, die schreiben duerfen. Nur dieses Modul ruft
+`abrechnung_client` (tests/test_abrechnung_kein_werkzeug.py); `ui.py` fragt ueber
+`eingerichtet()` hier.
+
+„Vertrag unterschrieben“ in zwei Schritten (Aufgabe 11, Entscheidungen 12 und 13):
+
+    POST /kontakte/angebote/vertrag              Schritt 1: vorausgefuellte Rechnungsdaten zeigen,
+                                                 NICHTS schreiben (weder hier noch dort)
+    POST /kontakte/angebote/vertrag-bestaetigen  Schritt 2: Angebote neu lesen, Stand pruefen,
+                                                 Vertrag in der Abrechnung eintragen, danach `won`
+    POST /kontakte/angebote/gewonnen             `won` nachholen, wenn das Angebot einen Vertrag hat
+
+Jeder Weg prueft in dieser Reihenfolge: CSRF und lead_id (`_kontakt_vorspann`, vor der ersten
+Datenbankzeile), echte Anmeldung, gleiche Herkunft, Schreibrolle. Erst dann wird die Abrechnung
+gelesen. `won` ist eine eigene Transaktion in Sales (`gewonnen_buchen`): scheitert sie, bleibt der
+Vertrag gueltig, und die Ergebnisseite bietet das Nachholen an. Sales schreibt dabei nur `leads`
+und `activities`.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
+import re
 from datetime import date, datetime
+from typing import Literal
 
+import psycopg
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import HTMLResponse
+from starlette.routing import Route
 
 import abrechnung_client
+import server
 import ui_wachen
 
 _UI = None
@@ -32,6 +55,43 @@ FEHLER_TEXT = {"nicht_verbunden": "Die Abrechnung ist nicht verbunden.",
                "unbekannt": "Die Abrechnung hat unerwartet geantwortet."}
 LEER_TEXT = "Zu diesem Kontakt gibt es in der Abrechnung noch kein Angebot."
 NUR_LESEN = ("lesen", "kalender")
+
+LOG = logging.getLogger("sales-ui")
+
+# Aufgabe 11: die Wege und ihre festen Texte.
+WEG_VERTRAG = "/kontakte/angebote/vertrag"
+WEG_BESTAETIGEN = "/kontakte/angebote/vertrag-bestaetigen"
+WEG_GEWONNEN = "/kontakte/angebote/gewonnen"
+# Die Kennung eines Angebots aus dem Formular. Verglichen wird sie nur mit der Liste der
+# Abrechnung, nie in SQL verwendet.
+ANGEBOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
+RECHNUNGSFELDER = ("rechnungsname", "anschrift", "mail", "steuernummer")
+# Mehr nimmt Schritt 2 je Feld nicht an; die Abrechnung prueft die Werte selbst.
+FELD_MAX = 500
+STAND_FELDER = ("id", "nummer", "stand", "summe_cent", "unterschreibbar", "vorschlag")
+
+NUR_MIT_ANMELDUNG = "Nur mit Anmeldung."
+NICHTS_EINGETRAGEN = "Nichts eingetragen."
+NICHT_GEFUNDEN = "Angebot nicht gefunden."
+NICHT_UNTERSCHREIBBAR = ("Dieses Angebot lässt sich nicht unterschreiben: es ist nicht angenommen "
+                         "oder hat schon einen Vertrag. Nichts eingetragen.")
+GEAENDERT = "Das Angebot hat sich seit dem Ansehen geändert. Nichts eingetragen."
+KEIN_VERTRAG = "Zu diesem Angebot gibt es keinen Vertrag."
+UNKLAR = ("Die Abrechnung hat nicht geantwortet. Ob der Vertrag eingetragen ist, ist unklar: "
+          "Reiter Angebote neu laden.")
+UNKLAR_ANTWORT = ("Die Abrechnung hat unerwartet geantwortet. Ob der Vertrag eingetragen ist, ist "
+                  "unklar: Reiter Angebote neu laden.")
+ERST_BESTAETIGEN = "Erst mit ‚Bestätigen‘ wird der Vertrag eingetragen."
+KUNDE_FEST_TEXT = "Rechnungsdaten aus dem vorhandenen Kunden"
+GEWONNEN_GESETZT = "Der Kontakt steht jetzt auf gewonnen."
+GEWONNEN_SCHON = "Der Kontakt stand schon auf gewonnen."
+GEWONNEN_GESCHEITERT = "Der Kontakt konnte nicht auf gewonnen gesetzt werden."
+WEITERGABE_ERGEBNIS = {
+    "erledigt": "Weitergabe an Aufträge: erledigt",
+    "offen": "Weitergabe an Aufträge: offen, die Abrechnung holt sie nach",
+    "abgelehnt": "Weitergabe an Aufträge: abgelehnt – bitte von Hand klären",
+    "nicht_noetig": "Weitergabe an Aufträge: nicht nötig, das Angebot gehört zu keinem Projekt",
+}
 
 
 def _ui():
@@ -145,9 +205,297 @@ async def bereich(lead: dict, request) -> str:
     return "".join(teile)
 
 
+# --- Aufgabe 11: Vertrag unterschrieben, danach gewonnen ------------------------------------
+
+def stand_von(angebot: dict) -> str:
+    """Der Lese-Stand eines Angebots (Muster `_entwurf_stand`): Schritt 2 traegt nur ein, wenn er
+    gleich dem ist, den der Mensch in Schritt 1 gesehen hat."""
+    werte = [angebot.get(k) for k in STAND_FELDER]
+    text = json.dumps(werte, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def gewonnen_buchen(lead_id: str, angebot_id: str, nummer: str, vertrag_id: str,
+                    weitergabe: str) -> Literal["gesetzt", "schon"]:
+    """Setzt den Kontakt nach dem Vertrag auf `won`, in EINER Transaktion von Sales.
+
+    Die Zeile des Kontakts wird gesperrt (`for update`), damit zwei Klicks nicht zwei
+    Stufenwechsel buchen. Die Aktivitaet `vertrag_unterschrieben` kommt hoechstens einmal je
+    `vertrag_id`, auch wenn das Nachholen mehrmals laeuft. actor ist `server._akteur()`, im POST
+    eines angemeldeten Menschen also `human`. LookupError, wenn es den Kontakt nicht gibt."""
+    akteur = server._akteur()
+    ergebnis: Literal["gesetzt", "schon"] = "schon"
+    with server.pool.connection() as conn:
+        with conn.transaction():
+            zeilen = conn.execute("select status from leads where id = %s for update",
+                                  (lead_id,)).fetchall()
+            if not zeilen:
+                raise LookupError("Kontakt nicht gefunden")
+            alt = zeilen[0]["status"]
+            if alt != "won":
+                conn.execute("update leads set status = 'won', updated_at = now() where id = %s",
+                             (lead_id,))
+                conn.execute(
+                    "insert into activities (lead_id, type, payload, actor) values "
+                    "(%s, 'stufenwechsel', %s, %s)",
+                    (lead_id, server._json({"von": server._stufe_lesen(alt), "nach": "gewonnen",
+                                            "begruendung": f"Vertrag unterschrieben (Angebot {nummer})"}),
+                     akteur))
+                ergebnis = "gesetzt"
+            schon_da = conn.execute(
+                "select 1 from activities where type = 'vertrag_unterschrieben' "
+                "and payload->>'vertrag_id' = %s limit 1", (vertrag_id,)).fetchall()
+            if not schon_da:
+                conn.execute(
+                    "insert into activities (lead_id, type, payload, actor) values "
+                    "(%s, 'vertrag_unterschrieben', %s, %s)",
+                    (lead_id, server._json({"angebot_id": angebot_id, "angebot_nummer": nummer,
+                                            "vertrag_id": vertrag_id, "weitergabe": weitergabe}),
+                     akteur))
+    return ergebnis
+
+
+def _darf_aendern(request) -> bool:
+    """Die vierte Wache: keine Leserolle. Die AnmeldeWache weist `lesen` und `kalender` schon ab;
+    der Weg prueft es trotzdem selbst."""
+    return str(request.scope.get("benutzer_rolle") or "") not in NUR_LESEN
+
+
+def _zurueck(lead_id: str) -> str:
+    ui = _ui()
+    return (f'<p><a class="knopf" href="{ui._e(ui._kontakt_ziel(lead_id, "angebote"))}">'
+            f'Zurück zum Reiter Angebote</a></p>')
+
+
+def _fehler(status: int, titel: str, text: str, lead_id: str | None = None) -> HTMLResponse:
+    """Fehlerseite; der Text wird escaped (er kann von der Abrechnung kommen). Mit `lead_id`
+    steht statt des Inbox-Links der Weg zurueck zum Reiter da."""
+    ui = _ui()
+    if lead_id is None:
+        return ui._fehlerseite(status, titel, ui._e(text))
+    return ui._seite(titel, f'<p class="fehler">{ui._e(text)}</p>{_zurueck(lead_id)}', status=status)
+
+
+async def _kopf(request):
+    """Die Wachen aller drei Wege in fester Reihenfolge -> (form, lead, angebot_id, None) oder
+    (None, None, None, Fehlerseite). Die erste Datenbankzeile kommt erst nach allen Wachen."""
+    ui = _ui()
+    form, lead_id, abgelehnt = await ui._kontakt_vorspann(request)
+    if abgelehnt is not None:
+        return None, None, None, abgelehnt
+    if not ui_wachen.anmeldung_aktiv(request):
+        return None, None, None, _fehler(403, "Nicht angemeldet",
+                                         f"{NUR_MIT_ANMELDUNG} {NICHTS_EINGETRAGEN}")
+    if not ui_wachen.gleiche_herkunft(request):
+        return None, None, None, _fehler(403, "Abgewiesen", "Die Anfrage kommt nicht von dieser "
+                                         f"Seite. {NICHTS_EINGETRAGEN}")
+    if not _darf_aendern(request):
+        return None, None, None, _fehler(403, "Nicht erlaubt", "Diese Anmeldung darf hier nichts "
+                                         f"ändern. {NICHTS_EINGETRAGEN}")
+    angebot_id = str(form.get("angebot_id") or "").strip()
+    zeilen = server._q("select id, name, email, status from leads where id = %s", (lead_id,))
+    if not zeilen:
+        return None, None, None, _fehler(404, "Unbekannter Kontakt",
+                                         f"Kein Kontakt mit lead_id {lead_id}.")
+    return form, zeilen[0], angebot_id, None
+
+
+async def _angebot_lesen(lead: dict, angebot_id: str):
+    """Liest die Angebote des Kontakts neu -> (angebot, None); (None, None), wenn es das Angebot
+    beim Kontakt nicht gibt; (None, Fehlerseite), wenn die Abrechnung nicht antwortet."""
+    try:
+        angebote = await run_in_threadpool(abrechnung_client.angebote, str(lead["id"]))
+    except abrechnung_client.AbrechnungFehler as f:
+        if f.art == "abgelehnt":
+            status = f.status if f.status in (404, 409, 422) else 409
+        else:
+            status = 502 if f.art == "unbekannt" else 503
+        text = FEHLER_TEXT.get(f.art, FEHLER_TEXT["unbekannt"])
+        return None, _fehler(status, "Abrechnung", f"{text} {NICHTS_EINGETRAGEN}", str(lead["id"]))
+    if not ANGEBOT_ID.fullmatch(angebot_id):
+        return None, None
+    for a in angebote:
+        if str(a.get("id") or "") == angebot_id:
+            return a, None
+    return None, None
+
+
+def _zeilen(text) -> str:
+    """Fremdtext mit Zeilenumbruechen: erst escaped, dann <br>."""
+    return _ui()._e(text).replace("\n", "<br>")
+
+
+def _versteckt(name: str, wert) -> str:
+    return f'<input type="hidden" name="{name}" value="{_ui()._e(wert)}">'
+
+
+def _vorschlag(a: dict) -> dict:
+    v = a.get("vorschlag")
+    return v if isinstance(v, dict) else {}
+
+
+def _bestaetigungsseite(lead: dict, a: dict) -> HTMLResponse:
+    """Schritt 1: vorausgefuellt zeigen, nichts schreiben."""
+    ui = _ui()
+    e = ui._e
+    lead_id = str(lead["id"])
+    vorschlag = _vorschlag(a)
+    projekt = a.get("projekt_ref")
+    teile = [f'<p>Angebot <b>{e(a.get("nummer"))}</b> über <b>{e(_euro(a.get("summe_cent")))}</b> '
+             f'für <b>{e(lead.get("name"))}</b>' + (f', Projekt {e(projekt)}' if projekt else "")
+             + '.</p>',
+             f'<form method="post" action="{WEG_BESTAETIGEN}" class="anlege-form">',
+             _versteckt("csrf", ui.CSRF_TOKEN), _versteckt("lead_id", lead_id),
+             _versteckt("angebot_id", a.get("id")), _versteckt("stand", stand_von(a))]
+    if vorschlag.get("kunde_steht_fest") is True:
+        daten = [_zeilen(vorschlag.get("rechnungsname")), _zeilen(vorschlag.get("anschrift"))]
+        if vorschlag.get("steuernummer"):
+            daten.append(f'Steuernummer: {e(vorschlag.get("steuernummer"))}')
+        teile.append(f'<div class="hinweis"><p>{e(KUNDE_FEST_TEXT)}:</p>'
+                     f'<p>{"<br>".join(d for d in daten if d)}</p></div>')
+    else:
+        teile += [
+            '<label><span>Rechnungsname</span><input name="rechnungsname" '
+            f'value="{e(vorschlag.get("rechnungsname"))}" maxlength="{FELD_MAX}" required></label>',
+            # Die Anschrift darf Zeilen haben. Der Umbruch direkt nach <textarea> schluckt der
+            # HTML-Parser; so bleibt eine fuehrende Leerzeile des Werts erhalten.
+            f'<label><span>Anschrift</span><textarea name="anschrift" rows="4" maxlength="{FELD_MAX}">'
+            f'\n{e(vorschlag.get("anschrift"))}</textarea></label>',
+            f'<label><span>Mail für Rechnungen</span><input name="mail" value="{e(lead.get("email"))}" '
+            f'maxlength="{FELD_MAX}"></label>',
+            '<label><span>Steuernummer</span><input name="steuernummer" '
+            f'value="{e(vorschlag.get("steuernummer"))}" maxlength="{FELD_MAX}"></label>',
+        ]
+    teile += [f'<p class="hinweis">{e(ERST_BESTAETIGEN)} Danach steht der Kontakt auf gewonnen.</p>',
+              '<button type="submit">Bestätigen</button></form>',
+              f'<p class="abbrechen"><a href="{e(ui._kontakt_ziel(lead_id, "angebote"))}">'
+              'Abbrechen</a></p>']
+    return ui._seite("Vertrag unterschrieben?", "".join(teile))
+
+
+def _ergebnisseite(titel: str, lead_id: str, angebot_id: str, ergebnis: str | None,
+                   weitergabe: str | None = None) -> HTMLResponse:
+    """Der Ausgang als Seite (200), keine Weiterleitung: er soll sichtbar bleiben. `ergebnis`
+    None heisst: `won` ist gescheitert, das Nachholen steht als Knopf da."""
+    ui = _ui()
+    e = ui._e
+    if ergebnis == "gesetzt":
+        teile = [f'<p>{e(GEWONNEN_GESETZT)}</p>']
+    elif ergebnis == "schon":
+        teile = [f'<p>{e(GEWONNEN_SCHON)}</p>']
+    else:
+        teile = [f'<div class="warnung"><p>{e(GEWONNEN_GESCHEITERT)} Der Vertrag bleibt '
+                 'eingetragen.</p>'
+                 + _knopf(WEG_GEWONNEN, lead_id, angebot_id, "Kontakt auf gewonnen setzen")
+                 + '</div>']
+    if weitergabe is not None:
+        text = WEITERGABE_ERGEBNIS.get(weitergabe, "Weitergabe an Aufträge: unbekannt")
+        klasse = "warnung" if weitergabe == "abgelehnt" else "meta"
+        teile.append(f'<p class="{klasse}">{e(text)}</p>')
+    teile.append(_zurueck(lead_id))
+    return ui._seite(titel, "".join(teile))
+
+
+def _weitergabe(*quellen) -> str:
+    """Der erste bekannte Weitergabe-Stand aus den Quellen, sonst 'unbekannt'."""
+    for w in quellen:
+        if isinstance(w, str) and w in WEITERGABE_ERGEBNIS:
+            return w
+    return "unbekannt"
+
+
+async def vertrag_pruefen(request):
+    """Schritt 1: die Rechnungsdaten vorausgefuellt zeigen. Schreibt nichts."""
+    form, lead, angebot_id, abgelehnt = await _kopf(request)
+    if abgelehnt is not None:
+        return abgelehnt
+    a, abgelehnt = await _angebot_lesen(lead, angebot_id)
+    if abgelehnt is not None:
+        return abgelehnt
+    if a is None:
+        return _fehler(404, "Nicht gefunden", NICHT_GEFUNDEN, str(lead["id"]))
+    if a.get("unterschreibbar") is not True:
+        return _fehler(409, "Nicht möglich", NICHT_UNTERSCHREIBBAR, str(lead["id"]))
+    return _bestaetigungsseite(lead, a)
+
+
+async def vertrag_bestaetigen(request):
+    """Schritt 2: neu lesen, Stand pruefen, eintragen, danach `won` in eigener Transaktion."""
+    form, lead, angebot_id, abgelehnt = await _kopf(request)
+    if abgelehnt is not None:
+        return abgelehnt
+    lead_id = str(lead["id"])
+    a, abgelehnt = await _angebot_lesen(lead, angebot_id)
+    if abgelehnt is not None:
+        return abgelehnt
+    if a is None:
+        return _fehler(404, "Nicht gefunden", NICHT_GEFUNDEN, lead_id)
+    if a.get("unterschreibbar") is not True or str(form.get("stand") or "") != stand_von(a):
+        return _fehler(409, "Geändert", GEAENDERT, lead_id)
+    rechnungsdaten = None
+    if _vorschlag(a).get("kunde_steht_fest") is not True:
+        rechnungsdaten = {k: str(form.get(k) or "").strip() for k in RECHNUNGSFELDER}
+        if any(len(v) > FELD_MAX for v in rechnungsdaten.values()):
+            return _fehler(422, "Nicht möglich",
+                           f"Jedes Feld höchstens {FELD_MAX} Zeichen. {NICHTS_EINGETRAGEN}", lead_id)
+    wer = str(request.scope["benutzer_name"])
+    try:
+        antwort = await run_in_threadpool(abrechnung_client.vertrag_unterschreiben,
+                                          angebot_id, lead_id, wer, rechnungsdaten)
+    except abrechnung_client.AbrechnungFehler as f:
+        if f.art == "abgelehnt":
+            grund = f.grund or FEHLER_TEXT["abgelehnt"]
+            return _fehler(f.status or 409, "Nicht eingetragen", f"{grund} {NICHTS_EINGETRAGEN}",
+                           lead_id)
+        if f.art == "nicht_verbunden":
+            return _fehler(503, "Nicht eingetragen",
+                           f"{FEHLER_TEXT['nicht_verbunden']} {NICHTS_EINGETRAGEN}", lead_id)
+        LOG.error("Vertrag: Ausgang unklar (%s, %s)", f.art, f.status)
+        if f.art == "nicht_erreichbar":
+            return _fehler(503, "Ausgang unklar", UNKLAR, lead_id)
+        return _fehler(502, "Ausgang unklar", UNKLAR_ANTWORT, lead_id)
+    vertrag = antwort.get("vertrag") if isinstance(antwort.get("vertrag"), dict) else {}
+    vertrag_id = vertrag.get("id")
+    if not isinstance(vertrag_id, str) or not vertrag_id:
+        LOG.error("Vertrag: Antwort ohne Kennung des Vertrags")
+        return _fehler(502, "Ausgang unklar", UNKLAR_ANTWORT, lead_id)
+    nummer = antwort.get("nummer")
+    if not isinstance(nummer, str) or not nummer:
+        nummer = str(a.get("nummer") or "")
+    weitergabe = _weitergabe(antwort.get("weitergabe"), vertrag.get("weitergabe"))
+    try:
+        ergebnis = gewonnen_buchen(lead_id, angebot_id, nummer, vertrag_id, weitergabe)
+    except (psycopg.Error, LookupError) as f:
+        # Der Vertrag gilt, nur `won` fehlt. Kein Text der Datenbank in Log oder Seite.
+        LOG.error("Vertrag eingetragen, gewonnen nicht gebucht (%s)", type(f).__name__)
+        ergebnis = None
+    return _ergebnisseite("Vertrag eingetragen", lead_id, angebot_id, ergebnis, weitergabe)
+
+
+async def gewonnen_nachholen(request):
+    """Setzt `won`, wenn das Angebot einen Vertrag hat (der Weg nach einem gescheiterten `won`).
+    Ein Datenbankfehler wird hier zur Seite von `_gesichert_seite`."""
+    form, lead, angebot_id, abgelehnt = await _kopf(request)
+    if abgelehnt is not None:
+        return abgelehnt
+    lead_id = str(lead["id"])
+    a, abgelehnt = await _angebot_lesen(lead, angebot_id)
+    if abgelehnt is not None:
+        return abgelehnt
+    vertrag = a.get("vertrag") if a is not None and isinstance(a.get("vertrag"), dict) else {}
+    vertrag_id = vertrag.get("id")
+    if not isinstance(vertrag_id, str) or not vertrag_id:
+        return _fehler(409, "Nicht möglich", KEIN_VERTRAG, lead_id)
+    ergebnis = gewonnen_buchen(lead_id, angebot_id, str(a.get("nummer") or ""), vertrag_id,
+                               _weitergabe(vertrag.get("weitergabe")))
+    return _ergebnisseite("Kontakt auf gewonnen", lead_id, angebot_id, ergebnis)
+
+
 def routen(ui) -> list:
-    """Die Wege des Reiters. Die Formular-Wege der Aufgabe 11 kommen hier dazu."""
+    """Die Formular-Wege der Aufgabe 11. Bindet das laufende ui-Modul (auch fuer die Wachen)."""
     global _UI
     _UI = ui
     ui_wachen.binden(ui)
-    return []
+    return [Route(WEG_VERTRAG, ui._gesichert_seite(vertrag_pruefen), methods=["POST"]),
+            Route(WEG_BESTAETIGEN, ui._gesichert_seite(vertrag_bestaetigen), methods=["POST"]),
+            Route(WEG_GEWONNEN, ui._gesichert_seite(gewonnen_nachholen), methods=["POST"])]

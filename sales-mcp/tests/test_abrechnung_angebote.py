@@ -528,6 +528,3 @@ def test_wachen_anmeldung_aktiv(monkeypatch):
 def test_verlauf_name_vertrag_unterschrieben():
     assert ui.VERLAUF_NAMEN["vertrag_unterschrieben"] == "&#10003; Vertrag unterschrieben"
 
-
-def test_ui_angebote_routen_noch_leer():
-    assert ui_angebote.routen(ui) == []
