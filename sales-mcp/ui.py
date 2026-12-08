@@ -217,6 +217,7 @@ import marketing_pult
 import ui_editor
 import ui_auftraege_api
 import ui_freigabe_api
+import ui_angebote
 import ui_freigabe_bewerbung
 import ui_freigabe_eingang
 import ui_freigabe_newsletter
@@ -8272,6 +8273,9 @@ KONTAKT_REITER: tuple[tuple[str, str], ...] = (
     ("ueberblick", "Überblick"),
     ("verlauf", "Verlauf"),
     ("vertraege", "Verträge & Projekte"),
+    # Pipeline Teil D: Angebote aus der Abrechnung (ueber HTTP). Der Reiter
+    # steht nur in der Leiste, wenn die Abrechnung eingerichtet ist.
+    ("angebote", "Angebote"),
     ("termine", "Termine"),
     ("recherche", "Recherche"),
     ("einstellungen", "Einstellungen"),
@@ -8724,7 +8728,11 @@ async def kontakt_detail(request):
     anreicherung = lead["enrichment"] or {}
     archiviert = server._archiviert(anreicherung)
     reiter = request.query_params.get("reiter", "")
-    if reiter not in dict(KONTAKT_REITER):
+    # Ohne eingerichtete Abrechnung gibt es den Reiter „Angebote“ nicht;
+    # ein gebastelter Link landet auf dem Überblick.
+    angebote_da = ui_angebote.eingerichtet()
+    if reiter not in dict(KONTAKT_REITER) or (
+            reiter == "angebote" and not angebote_da):
         reiter = "ueberblick"
 
     stand = _aktivitaeten_stand(lead_id)
@@ -8758,7 +8766,8 @@ async def kontakt_detail(request):
         "vertraege": len(vertraege.eintraege_aus(anreicherung)),
         "termine": len(termine)}
     teile.append(ui_muster.reiter(
-        [(k, name, zahlen.get(k)) for k, name in KONTAKT_REITER], reiter,
+        [(k, name, zahlen.get(k)) for k, name in KONTAKT_REITER
+         if k != "angebote" or angebote_da], reiter,
         lambda k: _kontakt_ziel(lead_id, k)))
 
     if reiter == "verlauf":
@@ -8767,6 +8776,8 @@ async def kontakt_detail(request):
             request.scope.get("benutzer_name")))
     elif reiter == "vertraege":
         teile.append(_vertraege_bereich(lead))
+    elif reiter == "angebote":
+        teile.append(await ui_angebote.bereich(lead, request))
     elif reiter == "termine":
         teile.append(_kontakt_termine(lead_id, termine))
     elif reiter == "recherche":
@@ -8799,6 +8810,9 @@ VERLAUF_NAMEN = {
     # angelegt wurde.
     "einladung_entworfen": "&rarr; Einladung entworfen",
     "einladung_antwort": "&larr; Antwort",
+    # Pipeline Teil D: ein Mensch hat am Reiter „Angebote“ den Vertrag
+    # eingetragen (gebucht von ui_angebote.gewonnen_buchen, Aufgabe 11).
+    "vertrag_unterschrieben": "&#10003; Vertrag unterschrieben",
 }
 # Felder, die im Verlauf NICHTS zu suchen haben: Maschinenkram, der die
 # Zeile unlesbar macht. Sie bleiben in der Datenbank, sie stehen hier nur
@@ -10577,6 +10591,8 @@ app = Starlette(routes=[
     *ui_kanaele.routen(sys.modules[__name__]),
     *ui_reels.routen(sys.modules[__name__]),
     *ui_werkbank.routen(sys.modules[__name__]),
+    # Reiter „Angebote“ am Kontakt (Pipeline Teil D): die Wege der Aufgabe 11.
+    *ui_angebote.routen(sys.modules[__name__]),
     *ui_podcast.routen(sys.modules[__name__]),
     *ui_freigabe_newsletter.routen(sys.modules[__name__]),
     *ui_portal_fenster.routen(sys.modules[__name__]),

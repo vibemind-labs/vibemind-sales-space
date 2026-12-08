@@ -66,7 +66,8 @@ def test_reiter_baustein():
 
 def test_kontakt_reiter_reihenfolge_und_ziel():
     assert [k for k, _ in ui.KONTAKT_REITER] == [
-        "ueberblick", "verlauf", "vertraege", "termine", "recherche", "einstellungen"]
+        "ueberblick", "verlauf", "vertraege", "angebote", "termine", "recherche",
+        "einstellungen"]
     lid = "11111111-1111-1111-1111-111111111111"
     assert ui._kontakt_ziel(lid) == f"/kontakte/{lid}"
     assert ui._kontakt_ziel(lid, "ueberblick", "wiedervorlage") == \

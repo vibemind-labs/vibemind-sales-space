@@ -38,6 +38,7 @@ import auftrag_buch
 import marketing_pult
 import medien
 import ui_reels
+import ui_wachen
 import video_uebergabe
 
 BASIS = "/marketing/werkbank"
@@ -248,6 +249,7 @@ def aussagen(belege) -> list[tuple[str, str]]:
 
 
 def routen(ui) -> list:
+    ui_wachen.binden(ui)
     e = ui._e
 
     def csrf() -> str:
@@ -331,69 +333,6 @@ def routen(ui) -> list:
     def darf_entscheiden() -> bool:
         rolle = ui._AKTIVE_ROLLE.get()
         return darf_schreiben() and not (rolle and not ui._pfad_erlaubt(rolle, BASIS))
-
-    def anmeldung_aktiv(request) -> bool:
-        """Bestaetigen verlangt eine ECHTE Anmeldung: ein gesetztes Sitzungsgeheimnis UND eine angemeldete Sitzung.
-        Ohne Geheimnis laeuft die Oberflaeche ohne Login; dann waere jeder, der sie erreicht, "der Betreiber"."""
-        return bool(ui.UI_SESSION_SECRET) and bool(request.scope.get("benutzer_name"))
-
-    def gleiche_herkunft(request) -> bool:
-        """Die Anfrage stammt von dieser Seite: `Sec-Fetch-Site` (wenn gesendet) muss same-origin sein, `Origin`
-        (wenn gesendet) muss GENAU eine Herkunft dieser Oberflaeche sein: Schema + Host + Port, siehe
-        `eigene_herkuenfte` (mit gesetzter UI_BASIS_URL zaehlt nur sie, auch hinter `tailscale serve` mit https). Ein
-        anderes Schema oder ein anderer Port ist fremd. `Origin: null` sagt nichts (die Seite sendet `Referrer-Policy:
-        no-referrer`, dann schickt der Browser bei einem gleichen-Ursprungs-Formular `null`): es gilt nur zusammen mit
-        `Sec-Fetch-Site: same-origin`; ohne diesen Kopf ist es von einem fremden Sandbox-Formular nicht zu unterscheiden
-        und wird abgewiesen. Fehlen beide Koepfe, gilt die Anfrage wie bei den uebrigen Aktionen der Seite (Nicht-Browser;
-        Anmeldung und CSRF-Marke gelten weiter)."""
-        kopf = request.headers
-        site = kopf.get("sec-fetch-site")
-        if site is not None and site != "same-origin":
-            return False
-        origin = kopf.get("origin")
-        if origin == "null":
-            return site == "same-origin"
-        if origin is not None:
-            if _herkunft(origin) not in eigene_herkuenfte(request):
-                return False
-        return True
-
-    def _herkunft(url: str):
-        """(Schema, Host, Port) einer Origin oder URL, Schema und Host kleingeschrieben; None, wenn unbrauchbar."""
-        try:
-            teile = urllib.parse.urlsplit(url)
-            host, port = teile.hostname, teile.port
-        except ValueError:
-            return None
-        if teile.scheme not in ("http", "https") or not host or teile.path not in ("", "/") or teile.query \
-                or teile.fragment or teile.username is not None:
-            return None
-        return teile.scheme, host.lower(), port or (443 if teile.scheme == "https" else 80)
-
-    def eigene_herkuenfte(request) -> set:
-        """Die Herkuenfte (Schema, Host, Port), die ein Ja/Nein von dieser Seite haben darf.
-        UI_BASIS_URL gesetzt (weicht vom Vorgabewert http://127.0.0.1:<Port> ab): NUR deren Herkunft, dazu die Hosts aus
-        ERLAUBTE_HOSTS mit dem Schema der Basisadresse. Nicht gesetzt: die Herkunft der Anfrage selbst (Schema, mit dem
-        sie ankommt, + Host-Kopf), dazu die Hosts aus ERLAUBTE_HOSTS mit https. Loopback-Namen zaehlen nur ueber die
-        Herkunft der Anfrage bzw. der Basisadresse, nie als https-Herkunft (die Oberflaeche dient sie nur per http)."""
-        basis = getattr(ui, "UI_BASIS_URL", "") or ""
-        gesetzt = bool(basis) and basis.rstrip("/") != f"http://127.0.0.1:{getattr(ui, 'PORT', 8791)}"
-        eigene = set()
-        if gesetzt:
-            h = _herkunft(basis)
-            schema = h[0] if h else "https"
-            if h:
-                eigene.add(h)
-        else:
-            schema = "https"
-            h = _herkunft(f"{request.url.scheme}://{request.headers.get('host', '')}")
-            if h:
-                eigene.add(h)
-        for eintrag in getattr(ui, "ERLAUBTE_HOSTS", ()):
-            h = _herkunft(f"{schema}://{eintrag}")
-            if h and h[1] not in ("127.0.0.1", "localhost"):
-                eigene.add(h)
-        return eigene
 
     def zeit_text(zeit) -> str:
         if not isinstance(zeit, datetime):
@@ -510,7 +449,7 @@ def routen(ui) -> list:
                                    else video_uebergabe.SATZ_NICHT_LESBAR)
         if not offene:
             return ""
-        anmeldung = anmeldung_aktiv(request)
+        anmeldung = ui_wachen.anmeldung_aktiv(request)
         darf = darf_entscheiden() and anmeldung
         pfade = [str((z["konzept"] or {}).get("pfad") or "") for z in offene if isinstance(z.get("konzept"), dict)]
         if not ui.UI_SESSION_SECRET:
@@ -921,9 +860,9 @@ def routen(ui) -> list:
         """Gemeinsamer Kopf von Ja und Nein: -> (id, None) oder (None, Fehlerseite). Verlangt (in dieser Reihenfolge)
         eine echte Anmeldung (Sitzungsgeheimnis + Sitzung), eine Anfrage von dieser Seite, die CSRF-Marke und das
         Schreibrecht wie bei den anderen Aktionen der Seite."""
-        if not anmeldung_aktiv(request):
+        if not ui_wachen.anmeldung_aktiv(request):
             return None, ui._fehlerseite(403, "Nicht angemeldet", UEBERGABE_NUR_MIT_ANMELDUNG + " Nichts wurde getan.")
-        if not gleiche_herkunft(request):
+        if not ui_wachen.gleiche_herkunft(request):
             return None, ui._fehlerseite(403, "Abgewiesen", "Die Anfrage kommt nicht von dieser Seite.")
         form = await request.form()
         if not ui._csrf_ok(form):
@@ -1172,7 +1111,7 @@ def routen(ui) -> list:
         offen = [nr for nr in liste(hf.get("vorbereitung")) if isinstance(nr, int) and not isinstance(nr, bool)]
         if not clips and not offen:
             return ""
-        darf = darf_entscheiden() and anmeldung_aktiv(request)
+        darf = darf_entscheiden() and ui_wachen.anmeldung_aktiv(request)
         teile = ['<h2 id="hf">Higgsfield-Übergänge</h2>',
                  '<p class="meta">Jeder Übergang kostet Credits und wird erst nach deinem Klick bestellt. Solange einer '
                  'offen ist, wird das Video nicht zusammengefügt.</p>']
@@ -1195,9 +1134,9 @@ def routen(ui) -> list:
     async def hf_kopf(request):
         """Gemeinsamer Kopf der Higgsfield-Aktionen: -> (form, aid, None) oder (None, None, Fehlerseite). Verlangt
         (in dieser Reihenfolge) echte Anmeldung, Anfrage von dieser Seite, CSRF-Marke und Schreibrecht."""
-        if not anmeldung_aktiv(request):
+        if not ui_wachen.anmeldung_aktiv(request):
             return None, None, ui._fehlerseite(403, "Nicht angemeldet", HF_NUR_MIT_ANMELDUNG + " Nichts wurde bestellt.")
-        if not gleiche_herkunft(request):
+        if not ui_wachen.gleiche_herkunft(request):
             return None, None, ui._fehlerseite(403, "Abgewiesen", "Die Anfrage kommt nicht von dieser Seite.")
         form = await request.form()
         if not ui._csrf_ok(form):

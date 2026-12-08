@@ -1240,6 +1240,16 @@ services:
       # "Bewerbungen" auf /freigaben.
       - BEWERBUNG_PULT_URL=${BEWERBUNG_PULT_URL:-}
       - BEWERBUNG_PULT_KEY=${BEWERBUNG_PULT_KEY:-}
+      # Abrechnung (Pipeline Teil D, 07.12.2026): der Reiter „Angebote“ am
+      # Kontakt liest Angebote und traegt Vertraege ueber HTTP ein. NUR im
+      # Basis-Laden setzen, nie in deploy/laeden/*.env. Adresse ueber das
+      # Tailnet (https://<tailnet-name>:8176, `tailscale serve`): die
+      # Abrechnung lauscht nur auf dem Loopback des Wirts, den dieses
+      # Bridge-Netz nicht erreicht (Entscheidung 10). Der Schluessel kommt als
+      # schreibgeschuetzte Datei (Volume unten), nie als Variable
+      # (Entscheidung 11). Leer = kein Reiter.
+      - ABRECHNUNG_URL=${ABRECHNUNG_URL:-}
+      - ABRECHNUNG_SCHLUESSEL_DATEI=/run/secrets/abrechnung-schluessel
       # Portal-Fenster (Portal-Abgabe): WebSocket-Adresse des Fensters im Container
       # bewerbung-portal (ws://bewerbung-portal:6080) und der
       # gemeinsame Schluessel (= PORTAL_FENSTER_SCHLUESSEL in der bot.env). NUR in der
@@ -1311,6 +1321,10 @@ services:
       - ${MEDIEN_ERZEUGT_ORDNER:-./media-erzeugt}:/media-erzeugt
       # Sprachnachrichten + Bilder unbekannter Absender, NUR LESEN (28.10.2026).
       - sales-sprachnachrichten:/sprachnachrichten:ro
+      # Schluessel der Abrechnung (Pipeline Teil D, Entscheidung 11): Pfad auf
+      # dem Wirt in ABRECHNUNG_SCHLUESSEL_HOST, nur im Basis-Laden. Vorgabe
+      # /dev/null = leer = „nicht verbunden“.
+      - ${ABRECHNUNG_SCHLUESSEL_HOST:-/dev/null}:/run/secrets/abrechnung-schluessel:ro
     ports:
       # Loopback IMMER. Die zweite Zeile bindet den Port zusaetzlich an die
       # Tailscale-Adresse dieses Rechners — ausdruecklich NICHT an 0.0.0.0:

@@ -1,0 +1,185 @@
+"""Lesender und meldender Client fuer die Abrechnung (Pipeline Teil D, 07.12.2026).
+
+Sales spricht die Abrechnung nur ueber HTTP an, nie ueber ihre Tabellen. Zwei Wege:
+
+    GET  /v1/sales/kontakte/{kontakt_ref}/angebote   -> {"angebote": [...]}
+    POST /v1/sales/angebote/{angebot_id}/vertrag     -> {"vertrag": {...}, "nummer", "kunde", "weitergabe"}
+
+Die Adresse steht in ABRECHNUNG_URL: https://... (der Weg ueber das Tailnet, Entscheidung 10)
+oder http://127.0.0.1:<port> (nur am selben Rechner). Der Programm-Schluessel steht in einer
+Datei, deren Pfad ABRECHNUNG_SCHLUESSEL_DATEI nennt (Entscheidung 11); sie wird bei jedem
+Aufruf neu gelesen. Der Schluessel geht als `Authorization: Bearer` mit und folgt keiner
+Umleitung. Er steht in keiner Meldung, in keiner Ausnahmekette und in keinem Log.
+
+Nur `ui_angebote` ruft diesen Client (tests/test_abrechnung_kein_werkzeug.py). Kein Werkzeug
+des Agenten erreicht ihn: einen Vertrag traegt nur ein Mensch ein.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ZEITLIMIT_S = 8
+VERTRAG_ZEITLIMIT_S = 20
+
+URL_VARIABLE = "ABRECHNUNG_URL"
+SCHLUESSEL_VARIABLE = "ABRECHNUNG_SCHLUESSEL_DATEI"
+# Mehr liest der Client aus der Schluesseldatei nicht: ein Programm-Schluessel ist kurz.
+SCHLUESSEL_MAX = 4096
+
+_ARTEN = ("nicht_verbunden", "nicht_erreichbar", "abgelehnt", "unbekannt")
+
+
+class AbrechnungFehler(Exception):
+    """Ein Aufruf der Abrechnung ist gescheitert.
+
+    art:    nicht_verbunden  - nicht eingerichtet, 401 oder 403
+            nicht_erreichbar - Netz, Zeitlimit, Abbruch im Protokoll oder 503
+            abgelehnt        - 404, 409 oder 422; `grund` ist der `fehler`-Text der Abrechnung
+            unbekannt        - alles andere (200 ohne JSON, fremde Statuscodes, ungueltige Anfrage)
+    status: der HTTP-Status, sonst None
+    grund:  der `fehler`-Text der Abrechnung, sonst leer"""
+
+    def __init__(self, art: str, status: int | None = None, grund: str = ""):
+        if art not in _ARTEN:
+            art = "unbekannt"
+        super().__init__(f"{art} ({status})" if status is not None else art)
+        self.art, self.status, self.grund = art, status, grund
+
+
+def _url() -> str | None:
+    """Die Basisadresse ohne abschliessenden Schraegstrich, oder None, wenn sie nicht zulaessig ist."""
+    roh = (os.environ.get(URL_VARIABLE) or "").strip()
+    if not roh:
+        return None
+    try:
+        teile = urllib.parse.urlsplit(roh)
+        host, port = teile.hostname, teile.port
+    except ValueError:
+        return None
+    if teile.username is not None or teile.query or teile.fragment or teile.path not in ("", "/"):
+        return None
+    if teile.scheme == "https" and host:
+        return roh.rstrip("/")
+    if teile.scheme == "http" and host == "127.0.0.1" and port is not None \
+            and teile.netloc == f"127.0.0.1:{port}":
+        return roh.rstrip("/")
+    return None
+
+
+def _schluessel() -> str | None:
+    """Der Schluessel aus der Datei, getrimmt; None, wenn es keine Datei gibt oder der Wert leer
+    ist oder etwas anderes als sichtbares ASCII enthaelt. Der Wert steht in keiner Meldung."""
+    pfad = (os.environ.get(SCHLUESSEL_VARIABLE) or "").strip()
+    if not pfad:
+        return None
+    try:
+        with open(pfad, "rb") as datei:
+            roh = datei.read(SCHLUESSEL_MAX + 1)
+    except OSError:
+        return None
+    if len(roh) > SCHLUESSEL_MAX:
+        return None
+    wert = roh.strip()
+    if not wert or any(b < 0x21 or b > 0x7E for b in wert):
+        return None
+    return wert.decode("ascii")
+
+
+def eingerichtet() -> bool:
+    """Wahr, wenn Adresse und Schluessel brauchbar sind. Ein Ja heisst nicht, dass die
+    Abrechnung erreichbar ist oder den Schluessel annimmt."""
+    return _url() is not None and _schluessel() is not None
+
+
+def _anfrage(methode: str, pfad: str, daten: dict | None, zeitlimit: float):
+    url, schluessel = _url(), _schluessel()
+    if url is None or schluessel is None:
+        raise AbrechnungFehler("nicht_verbunden")
+    koerper = json.dumps(daten).encode("utf-8") if daten is not None else None
+    try:
+        req = urllib.request.Request(f"{url}{pfad}", data=koerper, method=methode)
+        if koerper is not None:
+            req.add_header("Content-Type", "application/json")
+        req.add_header("Accept", "application/json")
+        # Der Schluessel folgt keiner Umleitung: urllib gibt normale Koepfe bei einem 30x an das
+        # neue Ziel weiter, "unredirected" Koepfe nicht (wie pult_http).
+        req.add_unredirected_header("Authorization", f"Bearer {schluessel}")
+    except ValueError:
+        # Was urllib ablehnt, traegt den Wert im Text; geworfen wird erst nach dem Block, damit
+        # weder __cause__ noch __context__ ihn mitschleppen.
+        req = None
+    if req is None:
+        raise AbrechnungFehler("unbekannt")
+    return _senden(req, zeitlimit)
+
+
+def _senden(req: urllib.request.Request, zeitlimit: float):
+    """Schickt die Anfrage. Jeder Fehler wird erst NACH dem except-Block geworfen: so haengt
+    an der AbrechnungFehler keine Ausnahme mit Anfrage, Kopf oder Antwort."""
+    fehler: AbrechnungFehler | None = None
+    try:
+        with urllib.request.urlopen(req, timeout=zeitlimit) as r:
+            inhalt = r.read()
+        try:
+            return json.loads(inhalt)
+        except ValueError:
+            # 200, aber kein JSON (etwa eine Anmeldeseite eines Proxys).
+            fehler = AbrechnungFehler("unbekannt", 200)
+    except urllib.error.HTTPError as e:
+        fehler = _http_fehler(e)
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+        fehler = AbrechnungFehler("nicht_erreichbar")
+    except ValueError:
+        # http.client lehnt Adresse oder Kopf erst beim Senden ab; der Text traegt den Wert.
+        fehler = AbrechnungFehler("unbekannt")
+    raise fehler
+
+
+def _http_fehler(e: urllib.error.HTTPError) -> AbrechnungFehler:
+    code = int(e.code)
+    try:
+        koerper = json.loads(e.read() or b"{}")
+    except (ValueError, OSError, http.client.HTTPException):
+        koerper = {}
+    grund = koerper.get("fehler", "") if isinstance(koerper, dict) else ""
+    if not isinstance(grund, str):
+        grund = ""
+    if code in (401, 403):
+        return AbrechnungFehler("nicht_verbunden", code, grund)
+    if code in (404, 409, 422):
+        return AbrechnungFehler("abgelehnt", code, grund)
+    if code == 503:
+        return AbrechnungFehler("nicht_erreichbar", code, grund)
+    return AbrechnungFehler("unbekannt", code, grund)
+
+
+def _teil(wert: str) -> str:
+    """Ein Pfadglied: alles ausser unreservierten Zeichen wird kodiert, auch "/"."""
+    return urllib.parse.quote(str(wert), safe="")
+
+
+def angebote(lead_id: str) -> list[dict]:
+    """Die Angebote mit Nummer zu einem Kontakt, neuestes zuerst (Form: Aufgabe 7)."""
+    d = _anfrage("GET", f"/v1/sales/kontakte/{_teil(lead_id)}/angebote", None, ZEITLIMIT_S)
+    liste = d.get("angebote") if isinstance(d, dict) else None
+    if not isinstance(liste, list):
+        raise AbrechnungFehler("unbekannt", 200)
+    return [a for a in liste if isinstance(a, dict)]
+
+
+def vertrag_unterschreiben(angebot_id: str, lead_id: str, wer: str,
+                           rechnungsdaten: dict[str, str] | None) -> dict:
+    """Traegt den unterschriebenen Vertrag ein. Ohne `rechnungsdaten` (der Kunde steht schon fest)
+    gehen nur `kontakt_ref` und `wer` mit."""
+    rumpf: dict = dict(rechnungsdaten or {})
+    rumpf["kontakt_ref"] = lead_id
+    rumpf["wer"] = wer
+    d = _anfrage("POST", f"/v1/sales/angebote/{_teil(angebot_id)}/vertrag", rumpf, VERTRAG_ZEITLIMIT_S)
+    if not isinstance(d, dict):
+        raise AbrechnungFehler("unbekannt", 200)
+    return d
