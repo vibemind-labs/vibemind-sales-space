@@ -4,6 +4,8 @@ Sales spricht die Abrechnung nur ueber HTTP an, nie ueber ihre Tabellen. Zwei We
 
     GET  /v1/sales/kontakte/{kontakt_ref}/angebote   -> {"angebote": [...]}
     POST /v1/sales/angebote/{angebot_id}/vertrag     -> {"vertrag": {...}, "nummer", "kunde", "weitergabe"}
+    GET  /v1/sales/angebote/{angebot_id}/druck?kontakt_ref=<lead_id>  -> das Angebotsblatt als HTML
+                                                     (Pipeline Teil E, „Angebot per Mail“)
 
 Die Adresse steht in ABRECHNUNG_URL: https://... (der Weg ueber das Tailnet, Entscheidung 10)
 oder http://127.0.0.1:<port> (nur am selben Rechner). Der Programm-Schluessel steht in einer
@@ -31,6 +33,8 @@ URL_VARIABLE = "ABRECHNUNG_URL"
 SCHLUESSEL_VARIABLE = "ABRECHNUNG_SCHLUESSEL_DATEI"
 # Mehr liest der Client aus der Schluesseldatei nicht: ein Programm-Schluessel ist kurz.
 SCHLUESSEL_MAX = 4096
+# Mehr nimmt der Client als Druckblatt nicht an: ein Angebotsblatt ist ein paar Dutzend KB gross.
+DRUCK_MAX = 4 * 1024 * 1024
 
 _ARTEN = ("nicht_verbunden", "nicht_erreichbar", "abgelehnt", "unbekannt")
 
@@ -109,7 +113,7 @@ class _KeineUmleitung(urllib.request.HTTPRedirectHandler):
 _OEFFNER = urllib.request.build_opener(_KeineUmleitung)
 
 
-def _anfrage(methode: str, pfad: str, daten: dict | None, zeitlimit: float):
+def _anfrage(methode: str, pfad: str, daten: dict | None, zeitlimit: float, html: bool = False):
     url, schluessel = _url(), _schluessel()
     if url is None or schluessel is None:
         raise AbrechnungFehler("nicht_verbunden")
@@ -118,7 +122,7 @@ def _anfrage(methode: str, pfad: str, daten: dict | None, zeitlimit: float):
         req = urllib.request.Request(f"{url}{pfad}", data=koerper, method=methode)
         if koerper is not None:
             req.add_header("Content-Type", "application/json")
-        req.add_header("Accept", "application/json")
+        req.add_header("Accept", "text/html" if html else "application/json")
         # Zweite Sicherung zu _KeineUmleitung: "unredirected" Koepfe gaebe urllib bei einer 30x
         # nie an ein neues Ziel weiter (wie pult_http).
         req.add_unredirected_header("Authorization", f"Bearer {schluessel}")
@@ -128,21 +132,40 @@ def _anfrage(methode: str, pfad: str, daten: dict | None, zeitlimit: float):
         req = None
     if req is None:
         raise AbrechnungFehler("unbekannt")
-    return _senden(req, zeitlimit)
+    return _senden(req, zeitlimit, html)
 
 
-def _senden(req: urllib.request.Request, zeitlimit: float):
+def _senden(req: urllib.request.Request, zeitlimit: float, html: bool = False):
     """Schickt die Anfrage. Jeder Fehler wird erst NACH dem except-Block geworfen: so haengt
-    an der AbrechnungFehler keine Ausnahme mit Anfrage, Kopf oder Antwort."""
+    an der AbrechnungFehler keine Ausnahme mit Anfrage, Kopf oder Antwort.
+
+    `html`: die Antwort ist ein Blatt (text/html, hoechstens DRUCK_MAX Bytes) und kommt als Text
+    zurueck; alles andere ist `unbekannt`."""
     fehler: AbrechnungFehler | None = None
     try:
         with _OEFFNER.open(req, timeout=zeitlimit) as r:
-            inhalt = r.read()
+            if html:
+                inhalt = r.read(DRUCK_MAX + 1)
+                art = r.headers.get_content_type()
+                zeichensatz = r.headers.get_content_charset() or "utf-8"
+            else:
+                inhalt = r.read()
+        if html:
+            if len(inhalt) > DRUCK_MAX or art != "text/html":
+                fehler = AbrechnungFehler("unbekannt", 200)
+            else:
+                try:
+                    return inhalt.decode(zeichensatz)
+                except (LookupError, ValueError):
+                    fehler = AbrechnungFehler("unbekannt", 200)
+            raise fehler
         try:
             return json.loads(inhalt)
         except ValueError:
             # 200, aber kein JSON (etwa eine Anmeldeseite eines Proxys).
             fehler = AbrechnungFehler("unbekannt", 200)
+    except AbrechnungFehler:
+        pass                            # schon gesetzt (html, oben); ohne fremde Kette
     except urllib.error.HTTPError as e:
         fehler = _http_fehler(e)
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
@@ -187,6 +210,14 @@ def angebote(lead_id: str) -> list[dict]:
     if not isinstance(liste, list):
         raise AbrechnungFehler("unbekannt", 200)
     return [a for a in liste if isinstance(a, dict)]
+
+
+def druck_holen(angebot_id: str, kontakt_ref: str) -> str:
+    """Das Angebotsblatt als HTML (Pipeline Teil E). Die Abrechnung prueft, dass das Angebot zum
+    Kontakt gehoert und eine Nummer hat; Fehlerbild wie `angebote`."""
+    abfrage = urllib.parse.urlencode({"kontakt_ref": str(kontakt_ref)})
+    return _anfrage("GET", f"/v1/sales/angebote/{_teil(angebot_id)}/druck?{abfrage}", None,
+                    ZEITLIMIT_S, html=True)
 
 
 def vertrag_unterschreiben(angebot_id: str, lead_id: str, wer: str,

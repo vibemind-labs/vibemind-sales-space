@@ -194,7 +194,8 @@ def test_stand_von():
 
 def test_wege_sind_post():
     wege = {r.path: r for r in ui_angebote.routen(ui)}
-    assert sorted(wege) == sorted(WEGE)
+    # Teil E (Aufgabe 5) haengt "Angebot per Mail" an dieselben Wege an (tests/test_angebot_mail_ui.py).
+    assert sorted(wege) == sorted(WEGE + ("/kontakte/angebot-mail",))
     for r in wege.values():
         assert r.methods == {"POST"}
     pfade = [getattr(r, "path", None) for r in ui.app.routes]

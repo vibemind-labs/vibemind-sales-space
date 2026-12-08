@@ -2786,7 +2786,8 @@ def _doppelt_nachher(roh: str, lead_id: str, thema: str, treffer: list) -> str:
 def _entwurf_erstellen(lead_id: str, kanal: str, text: str,
                        betreff: str = "", medien_datei: str = "",
                        auftrag_betreiber: bool = False,
-                       termin_bezug: bool = False, thema: str = "") -> str:
+                       termin_bezug: bool = False, thema: str = "",
+                       angebot: bool = False) -> str:
     thema = (thema or "").strip()[:200]
     # Beitragskanaele (24.10.2026) haben keinen Empfaenger - eigener Weg.
     if kanal in kanaele.KANAELE:
@@ -2862,7 +2863,7 @@ def _entwurf_erstellen(lead_id: str, kanal: str, text: str,
     # zustellbar ist, soll gar nicht erst in der Freigabe-Queue auftauchen.
     basis = None
     if (medien_datei or "").strip():
-        basis, fehler = medien.pruefe_anhang(medien_datei)
+        basis, fehler = medien.pruefe_anhang(medien_datei, angebot_erlaubt=angebot)
         if fehler:
             return _json({"fehler": fehler})
         gesperrt = _anhang_gesperrt(basis)

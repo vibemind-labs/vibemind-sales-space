@@ -19,6 +19,14 @@ Wege der Aufgabe 11; sie stehen nur fuer Rollen da, die schreiben duerfen. Nur d
                                                  angeboten, solange die Aktivitaet zu dieser
                                                  `vertrag_id` fehlt, auch bei `won` (N1)
 
+„Angebot per Mail“ (Pipeline Teil E, Aufgabe 5):
+
+    POST /kontakte/angebot-mail                  Angebote neu lesen, nur bei `gesendet` das Blatt
+                                                 holen, als PDF drucken lassen und einen Mail-
+                                                 Entwurf mit dem PDF zur Freigabe anlegen
+                                                 (`angebot_versand.entwurf_anlegen`); danach 303
+                                                 zurueck zum Reiter mit festem Hinweis
+
 Jeder Weg prueft in dieser Reihenfolge: CSRF und lead_id (`_kontakt_vorspann`, vor der ersten
 Datenbankzeile), echte Anmeldung, gleiche Herkunft, Schreibrolle. Erst dann wird die Abrechnung
 gelesen. `won` ist eine eigene Transaktion in Sales (`gewonnen_buchen`): scheitert sie, bleibt der
@@ -36,10 +44,13 @@ from typing import Literal
 
 import psycopg
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import HTMLResponse
+from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route
 
 import abrechnung_client
+import angebot_versand
+import kurs_pdf
+import medien
 import server
 import ui_wachen
 
@@ -98,6 +109,23 @@ VERTRAG_AM_KONTAKT = "Der Vertrag steht jetzt am Kontakt."
 # `vertrag_unterschrieben` - „auf gewonnen setzen“ waere dann falsch.
 KNOPF_GEWONNEN = "Kontakt auf gewonnen setzen"
 KNOPF_NACHTRAGEN = "Vertrag am Kontakt nachtragen"
+# Pipeline Teil E, Aufgabe 5: „Angebot per Mail“.
+WEG_ANGEBOT_MAIL = "/kontakte/angebot-mail"
+KNOPF_ANGEBOT_MAIL = "Angebot per Mail"
+KEINE_MAILADRESSE = "Dieser Kontakt hat keine Mailadresse. Bitte zuerst eintragen."
+NICHT_GESENDET = "Das Angebot steht nicht mehr auf „gesendet“."
+NICHTS_ENTSTANDEN = "Es ist nichts entstanden."
+DRUCK_NICHT_ERREICHBAR = f"Die Abrechnung ist gerade nicht erreichbar. {NICHTS_ENTSTANDEN}"
+PDF_GESCHEITERT = f"Das PDF ließ sich nicht erzeugen. {NICHTS_ENTSTANDEN}"
+PDF_ZU_GROSS = (f"Das PDF ist größer als {medien.ANGEBOT_PDF_MAX // 1048576} MB und geht so nicht "
+                f"per Mail. {NICHTS_ENTSTANDEN}")
+ENTWURF_GESCHEITERT = f"Der Entwurf ließ sich nicht anlegen. {NICHTS_ENTSTANDEN}"
+ENTWURF_UNKLAR = ("Der Entwurf ließ sich nicht anlegen, und das Zurücknehmen ist nicht ganz "
+                  "gelungen. Bitte in den Freigaben und unter Medien nachsehen.")
+# Der Hinweis nach dem Klick. Die Adresse traegt nur den Schluessel, nie den Text (Muster
+# `gespeichert` in ui.kontakt_detail).
+MAIL_HINWEIS = {"angebot_mail": "Entwurf liegt in der Freigabe.",
+                "angebot_mail_offen": "Zu diesem Angebot wartet schon ein Entwurf."}
 WEITERGABE_ERGEBNIS = {
     "erledigt": "Weitergabe an Aufträge: erledigt",
     "offen": "Weitergabe an Aufträge: offen, die Abrechnung holt sie nach",
@@ -158,6 +186,12 @@ def _knopf(aktion: str, lead_id: str, angebot_id: str, text: str) -> str:
             f'<button type="submit">{e(text)}</button></form>')
 
 
+def mailbar(a: dict) -> bool:
+    """Ob es zu diesem Angebot den Knopf „Angebot per Mail“ gibt: nur bei `gesendet` (Entscheidung
+    2), und nicht, wenn die Abrechnung es als abgelaufen zeigt."""
+    return a.get("stand") == "gesendet" and (a.get("anzeige_stand") or "gesendet") == "gesendet"
+
+
 def _vertrag_text(vertrag) -> str:
     e = _ui()._e
     if not isinstance(vertrag, dict):
@@ -214,6 +248,8 @@ def _zeile(a: dict, lead: dict, schreiben: bool, gebucht: set[str]) -> list[str]
         vertrag_id = _vertrag_id(vertrag)
         if vertrag_id is not None and vertrag_id not in gebucht:
             aktionen.append(_nachhol_knopf(lead, angebot_id))
+        if mailbar(a):
+            aktionen.append(_knopf(WEG_ANGEBOT_MAIL, lead_id, angebot_id, KNOPF_ANGEBOT_MAIL))
     return [e(a.get("nummer")), e(stand_text), e(_euro(a.get("summe_cent"))),
             e(f"gültig bis {bis}" if bis else ""), _vertrag_text(vertrag),
             e(a.get("projekt_ref") or ""), "".join(aktionen)]
@@ -223,6 +259,9 @@ async def bereich(lead: dict, request) -> str:
     """Der Inhalt des Reiters. Ein Fehler der Abrechnung wird zum Hinweis, die Seite bleibt 200."""
     ui = _ui()
     teile = ['<h2 id="angebote">Angebote aus der Abrechnung</h2>']
+    hinweis = MAIL_HINWEIS.get(str(request.query_params.get("gespeichert") or ""))
+    if hinweis:
+        teile.append(f'<div class="hinweis">{ui._e(hinweis)}</div>')
     try:
         angebote = await run_in_threadpool(abrechnung_client.angebote, str(lead["id"]))
     except abrechnung_client.AbrechnungFehler as f:
@@ -556,11 +595,67 @@ async def gewonnen_nachholen(request):
     return _ergebnisseite("Vertrag am Kontakt", lead, angebot_id, ergebnis, nachgeholt=True)
 
 
+# --- Pipeline Teil E, Aufgabe 5: Angebot per Mail -------------------------------------------
+
+def _gueltig_bis(text) -> date | None:
+    try:
+        return date.fromisoformat(str(text or "")[:10])
+    except ValueError:
+        return None
+
+
+async def angebot_mail(request):
+    """Legt den Mail-Entwurf mit dem Angebots-PDF an. Jeder Fehler ergibt eine Seite, und es
+    entsteht nichts: keine Datei, kein Entwurf, keine Zeile in angebot_mails."""
+    form, lead, angebot_id, abgelehnt = await _kopf(request)
+    if abgelehnt is not None:
+        return abgelehnt
+    lead_id = str(lead["id"])
+    if not str(lead.get("email") or "").strip():
+        return _fehler(409, "Keine Mailadresse", KEINE_MAILADRESSE, lead_id)
+    a, abgelehnt = await _angebot_lesen(lead, angebot_id)
+    if abgelehnt is not None:
+        return abgelehnt
+    if a is None:
+        return _fehler(404, "Nicht gefunden", NICHT_GEFUNDEN, lead_id)
+    if not mailbar(a):
+        return _fehler(409, "Nicht möglich", NICHT_GESENDET, lead_id)
+    nummer = str(a.get("nummer") or "")
+    try:
+        blatt = await run_in_threadpool(abrechnung_client.druck_holen, angebot_id, lead_id)
+    except abrechnung_client.AbrechnungFehler as f:
+        LOG.warning("Angebot per Mail: Druck nicht geholt (%s, %s)", f.art, f.status)
+        return _fehler(502, "Abrechnung", DRUCK_NICHT_ERREICHBAR, lead_id)
+    try:
+        pdf = await run_in_threadpool(kurs_pdf.pdf_aus_html, blatt)
+    except kurs_pdf.PdfFehler:
+        return _fehler(502, "Kein PDF", PDF_GESCHEITERT, lead_id)
+    if len(pdf) > medien.ANGEBOT_PDF_MAX:
+        return _fehler(413, "PDF zu groß", PDF_ZU_GROSS, lead_id)
+    try:
+        ergebnis = await run_in_threadpool(angebot_versand.entwurf_anlegen, lead_id, angebot_id,
+                                           nummer, _gueltig_bis(a.get("gueltig_bis")), pdf)
+    except angebot_versand.AnlegenFehler as f:
+        return _fehler(500, "Kein Entwurf", ENTWURF_GESCHEITERT if f.aufgeraeumt else ENTWURF_UNKLAR,
+                       lead_id)
+    except Exception as f:
+        # Vor dem Ablegen gescheitert (Datenbank, ungueltiges PDF): es ist nichts entstanden.
+        LOG.error("Angebot per Mail: nicht angelegt (%s)", type(f).__name__)
+        return _fehler(500, "Kein Entwurf", ENTWURF_GESCHEITERT, lead_id)
+    if "fehler" in ergebnis:
+        return _fehler(409, "Kein Entwurf", f"{ergebnis['fehler']} {NICHTS_ENTSTANDEN}", lead_id)
+    schluessel = "angebot_mail_offen" if "offen" in ergebnis else "angebot_mail"
+    return RedirectResponse(_ui()._kontakt_ziel(lead_id, "angebote", "angebote", gespeichert=schluessel),
+                            status_code=303)
+
+
 def routen(ui) -> list:
-    """Die Formular-Wege der Aufgabe 11. Bindet das laufende ui-Modul (auch fuer die Wachen)."""
+    """Die Formular-Wege der Aufgabe 11 und „Angebot per Mail“ (Teil E). Bindet das laufende
+    ui-Modul (auch fuer die Wachen)."""
     global _UI
     _UI = ui
     ui_wachen.binden(ui)
     return [Route(WEG_VERTRAG, ui._gesichert_seite(vertrag_pruefen), methods=["POST"]),
             Route(WEG_BESTAETIGEN, ui._gesichert_seite(vertrag_bestaetigen), methods=["POST"]),
-            Route(WEG_GEWONNEN, ui._gesichert_seite(gewonnen_nachholen), methods=["POST"])]
+            Route(WEG_GEWONNEN, ui._gesichert_seite(gewonnen_nachholen), methods=["POST"]),
+            Route(WEG_ANGEBOT_MAIL, ui._gesichert_seite(angebot_mail), methods=["POST"])]

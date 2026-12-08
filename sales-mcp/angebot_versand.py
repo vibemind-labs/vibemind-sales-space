@@ -9,15 +9,24 @@ brauchbare Domain `sales.invalid`. Die Nummer steht in der ID, damit pm-claw ein
 bei Sales einem Angebot zuordnen kann. Erkannt wird ein Faden zuerst an dieser ID in In-Reply-To und
 References, ersatzweise an der Nummer im Betreff.
 
-Kein Zirkelimport: mail_dispatch importiert dieses Modul, dieses nur `server`.
+Aufgabe 5: `entwurf_anlegen` ist der Kern des Knopfs „Angebot per Mail“ am Kontakt (nur die
+Oberflaeche ruft ihn, kein Werkzeug des Agenten). Der Klick ist der Auftrag des Betreibers
+(Entscheidung 8), hoechstens ein offener Entwurf je Angebot (Entscheidung 9). Der Mailtext nennt
+keinen Betrag: der Preis steht nur im PDF.
+
+Kein Zirkelimport: mail_dispatch importiert dieses Modul, dieses nur `server` und `medien`.
 """
 import email.utils
+import json
 import logging
+import os
 import re
 import uuid
+from datetime import date
 
 import psycopg
 
+import medien
 import server
 
 LOG = logging.getLogger("angebot_versand")
@@ -97,3 +106,124 @@ def zur_mail(draft_id: str) -> dict | None:
 
 def ist_angebots_entwurf(draft_id: str) -> bool:
     return zur_mail(draft_id) is not None
+
+
+# --- Aufgabe 5: Knopf „Angebot per Mail“ ----------------------------------------------------
+
+ANGEBOT_KENNUNG = re.compile(r"[0-9a-f]{32}", re.ASCII)
+# Offen heisst: wartet auf Freigabe oder ist freigegeben und noch nicht hinaus (Entscheidung 9).
+OFFEN = ("pending", "approved")
+AKTIVITAET = "angebot_mail_entwurf"
+ABBRUCH_VERMERK = "Angebot per Mail abgebrochen - nichts versendet."
+
+
+class AnlegenFehler(Exception):
+    """Etwas ist nach dem Ablegen des PDFs gescheitert. `aufgeraeumt`: Datei und Entwurf sind
+    wieder weg (der Entwurf steht auf rejected). Der Text traegt nie Daten."""
+
+    def __init__(self, aufgeraeumt: bool):
+        super().__init__("aufgeraeumt" if aufgeraeumt else "nicht aufgeraeumt")
+        self.aufgeraeumt = aufgeraeumt
+
+
+def mail_text(name: str, nummer: str, gueltig_bis: date | None) -> str:
+    """Der Mailtext des Entwurfs, wortgleich mit dem Rahmen (Feste Werte). Kein Betrag."""
+    name = " ".join(str(name or "").split())
+    satz = f"anbei erhalten Sie unser Angebot {nummer}."
+    if isinstance(gueltig_bis, date):
+        satz += f" Es gilt bis zum {gueltig_bis.strftime('%d.%m.%Y')}."
+    return (f"{f'Guten Tag {name},' if name else 'Guten Tag,'}\n\n{satz}\n\n"
+            "Wenn Sie Fragen haben, antworten Sie einfach auf diese Mail.\n\nViele Grüße")
+
+
+def _eigene_verbindung():
+    """Eine Verbindung neben dem Pool: wer auf die Sperre wartet, haelt so keinen Platz im Pool,
+    den der Halter fuer `_entwurf_erstellen` braucht."""
+    return psycopg.connect(server.pool.conninfo, **server.pool.kwargs)
+
+
+def _zuordnung_eintragen(conn, draft_id: str, lead_id: str, angebot_id: str, nummer: str,
+                         datei: str) -> None:
+    """Zeile in angebot_mails und die Aktivitaet, in der Transaktion der Sperre."""
+    conn.execute("insert into angebot_mails (draft_id, lead_id, angebot_id, angebotsnummer, datei) "
+                 "values (%s, %s, %s, %s, %s)", (draft_id, lead_id, angebot_id, nummer, datei))
+    conn.execute("insert into activities (lead_id, type, payload, actor) values (%s, %s, %s, %s)",
+                 (lead_id, AKTIVITAET, server._json({"draft_id": draft_id, "angebot_id": angebot_id,
+                                                     "angebotsnummer": nummer}),
+                  server._akteur()))
+
+
+def _aufraeumen(datei: str, draft_id: str | None) -> bool:
+    """Nimmt zurueck, was nach dem Ablegen entstand: die Datei, und einen schon angelegten
+    Entwurf (pending -> rejected). True, wenn beides geklappt hat."""
+    ok = True
+    try:
+        os.unlink(os.path.join(medien.erzeugt_wurzel(), datei))
+    except FileNotFoundError:
+        pass
+    except OSError as f:
+        ok = False
+        LOG.error("Angebot per Mail: PDF nicht geloescht (%s)", type(f).__name__)
+    if draft_id is not None:
+        try:
+            server._q("update drafts set status = 'rejected', error = %s "
+                      "where id = %s and status = 'pending'", (ABBRUCH_VERMERK, draft_id))
+        except psycopg.Error as f:
+            ok = False
+            LOG.error("Angebot per Mail: Entwurf nicht zurueckgenommen (%s)", type(f).__name__)
+    return ok
+
+
+def entwurf_anlegen(lead_id: str, angebot_id: str, nummer: str, gueltig_bis: date | None,
+                    pdf: bytes) -> dict:
+    """Legt den Mail-Entwurf mit dem Angebots-PDF an -> {"draft_id"} | {"offen": draft_id} |
+    {"fehler": text}.
+
+    Unter einer Advisory-Sperre je Angebot (eigene Verbindung): gibt es schon einen offenen
+    Entwurf zu diesem Angebot, entsteht nichts. Sonst: PDF ablegen, Entwurf ueber
+    `server._entwurf_erstellen` (Verbotsliste, Loeschantrag, privat und UWG-Tor greifen dort
+    unveraendert), Zeile in angebot_mails und Aktivitaet. Scheitert etwas nach dem Ablegen, werden
+    Datei und Entwurf zurueckgenommen; ein Fehlertext von `_entwurf_erstellen` kommt als
+    {"fehler"}, alles andere als AnlegenFehler."""
+    if not isinstance(angebot_id, str) or not ANGEBOT_KENNUNG.fullmatch(angebot_id):
+        return {"fehler": "Unbekannte Kennung des Angebots."}
+    if not isinstance(nummer, str) or not NUMMER_MUSTER.fullmatch(nummer):
+        return {"fehler": "Angebotsnummer hat nicht die Form AN-JJJJ-NNNN."}
+    # `angelegt` haelt, was zurueckzunehmen ist, auch wenn erst der Commit scheitert.
+    angelegt: dict = {"datei": None, "draft_id": None}
+    try:
+        with _eigene_verbindung() as conn, conn.transaction():
+            conn.execute("select pg_advisory_xact_lock(hashtext('angebot_mail:' || %s))",
+                         (angebot_id,))
+            offen = conn.execute(
+                "select m.draft_id from angebot_mails m join drafts d on d.id = m.draft_id "
+                "where m.angebot_id = %s and d.status = any(%s) "
+                "order by m.erstellt_am desc limit 1", (angebot_id, list(OFFEN))).fetchall()
+            if offen:
+                return {"offen": str(offen[0]["draft_id"])}
+            lead = conn.execute("select name from leads where id = %s", (lead_id,)).fetchall()
+            if not lead:
+                return {"fehler": f"Kein Kontakt mit lead_id {lead_id}."}
+            # ValueError/OSError hier: angebot_ablegen hinterlaesst selbst nichts.
+            datei = angelegt["datei"] = medien.angebot_ablegen(nummer, pdf)
+            antwort = json.loads(server._entwurf_erstellen(
+                lead_id, "email", mail_text(lead[0]["name"], nummer, gueltig_bis),
+                betreff=f"Angebot {nummer}", medien_datei=datei, auftrag_betreiber=True,
+                thema=f"Angebot {nummer}", angebot=True))
+            if "draft_id" not in antwort:
+                # Abgewiesen (Verbotsliste, privat, ...): die Datei wieder weg, noch unter der Sperre.
+                angelegt["datei"] = None
+                if not _aufraeumen(datei, None):
+                    raise AnlegenFehler(False)
+                return {"fehler": str(antwort.get("fehler") or "Es ist kein Entwurf entstanden.")}
+            draft_id = angelegt["draft_id"] = str(antwort["draft_id"])
+            _zuordnung_eintragen(conn, draft_id, lead_id, angebot_id, nummer, datei)
+    except AnlegenFehler:
+        raise
+    except Exception as f:
+        if angelegt["datei"] is None:
+            raise                       # vor dem Ablegen: es ist nichts entstanden
+        ok = _aufraeumen(angelegt["datei"], angelegt["draft_id"])
+        LOG.error("Angebot per Mail: abgebrochen (%s), aufgeraeumt=%s", type(f).__name__, ok)
+        raise AnlegenFehler(ok) from None
+    return {"draft_id": draft_id}
