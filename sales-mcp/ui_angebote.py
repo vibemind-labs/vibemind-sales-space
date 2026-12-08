@@ -14,7 +14,10 @@ Wege der Aufgabe 11; sie stehen nur fuer Rollen da, die schreiben duerfen. Nur d
                                                  NICHTS schreiben (weder hier noch dort)
     POST /kontakte/angebote/vertrag-bestaetigen  Schritt 2: Angebote neu lesen, Stand pruefen,
                                                  Vertrag in der Abrechnung eintragen, danach `won`
-    POST /kontakte/angebote/gewonnen             `won` nachholen, wenn das Angebot einen Vertrag hat
+    POST /kontakte/angebote/gewonnen             `won` und die Aktivitaet `vertrag_unterschrieben`
+                                                 nachholen, wenn das Angebot einen Vertrag hat;
+                                                 angeboten, solange die Aktivitaet zu dieser
+                                                 `vertrag_id` fehlt, auch bei `won` (N1)
 
 Jeder Weg prueft in dieser Reihenfolge: CSRF und lead_id (`_kontakt_vorspann`, vor der ersten
 Datenbankzeile), echte Anmeldung, gleiche Herkunft, Schreibrolle. Erst dann wird die Abrechnung
@@ -86,6 +89,15 @@ KUNDE_FEST_TEXT = "Rechnungsdaten aus dem vorhandenen Kunden"
 GEWONNEN_GESETZT = "Der Kontakt steht jetzt auf gewonnen."
 GEWONNEN_SCHON = "Der Kontakt stand schon auf gewonnen."
 GEWONNEN_GESCHEITERT = "Der Kontakt konnte nicht auf gewonnen gesetzt werden."
+# Korrekturwelle nach der Endpruefung (N1, T11-M1).
+SCHON_VERTRAG = "Dieses Angebot hat schon einen Vertrag."
+SCHON_VERTRAG_NICHTS_NEU = "Dieser Klick hat nichts neu eingetragen."
+VERTRAG_AM_KONTAKT = "Der Vertrag steht jetzt am Kontakt."
+# Der Knopf zum Nachholen: Steht der Kontakt noch nicht auf won, setzt er ihn darauf (und bucht
+# die Aktivitaet). Steht er schon auf won, bucht er nur noch die Aktivitaet
+# `vertrag_unterschrieben` - „auf gewonnen setzen“ waere dann falsch.
+KNOPF_GEWONNEN = "Kontakt auf gewonnen setzen"
+KNOPF_NACHTRAGEN = "Vertrag am Kontakt nachtragen"
 WEITERGABE_ERGEBNIS = {
     "erledigt": "Weitergabe an Aufträge: erledigt",
     "offen": "Weitergabe an Aufträge: offen, die Abrechnung holt sie nach",
@@ -160,7 +172,30 @@ def _vertrag_text(vertrag) -> str:
     return "".join(teile)
 
 
-def _zeile(a: dict, lead: dict, schreiben: bool) -> list[str]:
+def _vertrag_id(vertrag) -> str | None:
+    v = vertrag.get("id") if isinstance(vertrag, dict) else None
+    return v if isinstance(v, str) and v else None
+
+
+def vertraege_gebucht(vertrag_ids) -> set[str]:
+    """Die Vertraege, zu denen Sales die Aktivitaet `vertrag_unterschrieben` schon hat.
+    Dieselbe Pruefung wie in `gewonnen_buchen` (je `vertrag_id`, nicht je Kontakt)."""
+    ids = sorted({v for v in vertrag_ids if isinstance(v, str) and v})
+    if not ids:
+        return set()
+    zeilen = server._q("select distinct payload->>'vertrag_id' as vertrag_id from activities "
+                       "where type = 'vertrag_unterschrieben' and payload->>'vertrag_id' = any(%s)",
+                       (ids,))
+    return {z["vertrag_id"] for z in zeilen}
+
+
+def _nachhol_knopf(lead: dict, angebot_id: str) -> str:
+    """Der Knopf auf `/kontakte/angebote/gewonnen`; der Text haengt am Status des Kontakts."""
+    text = KNOPF_NACHTRAGEN if lead.get("status") == "won" else KNOPF_GEWONNEN
+    return _knopf(WEG_GEWONNEN, str(lead["id"]), angebot_id, text)
+
+
+def _zeile(a: dict, lead: dict, schreiben: bool, gebucht: set[str]) -> list[str]:
     ui = _ui()
     e = ui._e
     lead_id = str(lead["id"])
@@ -174,9 +209,11 @@ def _zeile(a: dict, lead: dict, schreiben: bool) -> list[str]:
         if a.get("unterschreibbar") is True:
             aktionen.append(_knopf("/kontakte/angebote/vertrag", lead_id, angebot_id,
                                    "Vertrag unterschrieben"))
-        if isinstance(vertrag, dict) and lead.get("status") != "won":
-            aktionen.append(_knopf("/kontakte/angebote/gewonnen", lead_id, angebot_id,
-                                   "Kontakt auf gewonnen setzen"))
+        # N1: Das Nachholen steht da, solange Sales zu diesem Vertrag keine Aktivitaet hat -
+        # auch wenn der Kontakt schon auf won steht (Ausgang unklar, won gescheitert).
+        vertrag_id = _vertrag_id(vertrag)
+        if vertrag_id is not None and vertrag_id not in gebucht:
+            aktionen.append(_nachhol_knopf(lead, angebot_id))
     return [e(a.get("nummer")), e(stand_text), e(_euro(a.get("summe_cent"))),
             e(f"gültig bis {bis}" if bis else ""), _vertrag_text(vertrag),
             e(a.get("projekt_ref") or ""), "".join(aktionen)]
@@ -195,8 +232,9 @@ async def bereich(lead: dict, request) -> str:
         teile.append(f'<p class="meta">{ui._e(LEER_TEXT)}</p>')
         return "".join(teile)
     schreiben = _darf_schreiben()
+    gebucht = vertraege_gebucht(_vertrag_id(a.get("vertrag")) for a in angebote) if schreiben else set()
     spalten = ["Nummer", "Stand", "Summe", "Gültig", "Vertrag", "Projekt"]
-    zeilen = [_zeile(a, lead, schreiben) for a in angebote]
+    zeilen = [_zeile(a, lead, schreiben, gebucht) for a in angebote]
     if schreiben:
         spalten.append("Aktion")
     else:
@@ -211,6 +249,13 @@ def stand_von(angebot: dict) -> str:
     """Der Lese-Stand eines Angebots (Muster `_entwurf_stand`): Schritt 2 traegt nur ein, wenn er
     gleich dem ist, den der Mensch in Schritt 1 gesehen hat."""
     werte = [angebot.get(k) for k in STAND_FELDER]
+    vorschlag = angebot.get("vorschlag")
+    if isinstance(vorschlag, dict) and vorschlag.get("kunde_steht_fest") is not True:
+        # T7-M1: Solange der Kunde nicht feststeht, ist die Steuernummer nur ein Vorschlag, live
+        # aus pm-claw gelesen; gesendet wird das Formularfeld. Schwankt pm zwischen Schritt 1
+        # und 2, gaebe es sonst eine unnoetige 409. Name, Anschrift und kunde_steht_fest bleiben.
+        werte[STAND_FELDER.index("vorschlag")] = {k: v for k, v in vorschlag.items()
+                                                  if k != "steuernummer"}
     text = json.dumps(werte, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
 
@@ -373,21 +418,23 @@ def _bestaetigungsseite(lead: dict, a: dict) -> HTMLResponse:
     return ui._seite("Vertrag unterschrieben?", "".join(teile))
 
 
-def _ergebnisseite(titel: str, lead_id: str, angebot_id: str, ergebnis: str | None,
-                   weitergabe: str | None = None) -> HTMLResponse:
+def _ergebnisseite(titel: str, lead: dict, angebot_id: str, ergebnis: str | None,
+                   weitergabe: str | None = None, nachgeholt: bool = False) -> HTMLResponse:
     """Der Ausgang als Seite (200), keine Weiterleitung: er soll sichtbar bleiben. `ergebnis`
-    None heisst: `won` ist gescheitert, das Nachholen steht als Knopf da."""
+    None heisst: `won` ist gescheitert, das Nachholen steht als Knopf da. `nachgeholt`: die Seite
+    des Nachholens, sie sagt zusaetzlich, dass der Vertrag jetzt am Kontakt steht."""
     ui = _ui()
     e = ui._e
+    lead_id = str(lead["id"])
     if ergebnis == "gesetzt":
         teile = [f'<p>{e(GEWONNEN_GESETZT)}</p>']
     elif ergebnis == "schon":
         teile = [f'<p>{e(GEWONNEN_SCHON)}</p>']
     else:
         teile = [f'<div class="warnung"><p>{e(GEWONNEN_GESCHEITERT)} Der Vertrag bleibt '
-                 'eingetragen.</p>'
-                 + _knopf(WEG_GEWONNEN, lead_id, angebot_id, "Kontakt auf gewonnen setzen")
-                 + '</div>']
+                 'eingetragen.</p>' + _nachhol_knopf(lead, angebot_id) + '</div>']
+    if nachgeholt and ergebnis is not None:
+        teile.append(f'<p>{e(VERTRAG_AM_KONTAKT)}</p>')
     if weitergabe is not None:
         text = WEITERGABE_ERGEBNIS.get(weitergabe, "Weitergabe an Aufträge: unbekannt")
         klasse = "warnung" if weitergabe == "abgelehnt" else "meta"
@@ -402,6 +449,20 @@ def _weitergabe(*quellen) -> str:
         if isinstance(w, str) and w in WEITERGABE_ERGEBNIS:
             return w
     return "unbekannt"
+
+
+def _schon_vertrag(lead: dict, angebot_id: str, a: dict) -> HTMLResponse:
+    """Schritt 2 fuer ein Angebot, das schon einen Vertrag hat (T11-M1): 409, aber nicht
+    „Nichts eingetragen“, denn eingetragen ist der Vertrag ja. Fehlt in Sales die Aktivitaet
+    zum Vertrag, steht das Nachholen als Knopf da (dieselbe Regel wie im Reiter, N1)."""
+    ui = _ui()
+    e = ui._e
+    vertrag_id = _vertrag_id(a.get("vertrag"))
+    teile = [f'<p class="fehler">{e(SCHON_VERTRAG)} {e(SCHON_VERTRAG_NICHTS_NEU)}</p>']
+    if vertrag_id not in vertraege_gebucht([vertrag_id]):
+        teile.append(_nachhol_knopf(lead, angebot_id))
+    teile.append(_zurueck(str(lead["id"])))
+    return ui._seite("Schon eingetragen", "".join(teile), status=409)
 
 
 async def vertrag_pruefen(request):
@@ -430,6 +491,9 @@ async def vertrag_bestaetigen(request):
         return abgelehnt
     if a is None:
         return _fehler(404, "Nicht gefunden", NICHT_GEFUNDEN, lead_id)
+    if _vertrag_id(a.get("vertrag")) is not None:
+        # T11-M1: meist der zweite Klick eines Doppelklicks - der erste hat eingetragen.
+        return _schon_vertrag(lead, angebot_id, a)
     if a.get("unterschreibbar") is not True or str(form.get("stand") or "") != stand_von(a):
         return _fehler(409, "Geändert", GEAENDERT, lead_id)
     rechnungsdaten = None
@@ -438,7 +502,8 @@ async def vertrag_bestaetigen(request):
         if any(len(v) > FELD_MAX for v in rechnungsdaten.values()):
             return _fehler(422, "Nicht möglich",
                            f"Jedes Feld höchstens {FELD_MAX} Zeichen. {NICHTS_EINGETRAGEN}", lead_id)
-    wer = str(request.scope["benutzer_name"])
+    # Getrimmt; die Laenge prueft die Abrechnung selbst (fail-closed, 422 mit Text).
+    wer = str(request.scope["benutzer_name"]).strip()
     try:
         antwort = await run_in_threadpool(abrechnung_client.vertrag_unterschreiben,
                                           angebot_id, lead_id, wer, rechnungsdaten)
@@ -469,7 +534,7 @@ async def vertrag_bestaetigen(request):
         # Der Vertrag gilt, nur `won` fehlt. Kein Text der Datenbank in Log oder Seite.
         LOG.error("Vertrag eingetragen, gewonnen nicht gebucht (%s)", type(f).__name__)
         ergebnis = None
-    return _ergebnisseite("Vertrag eingetragen", lead_id, angebot_id, ergebnis, weitergabe)
+    return _ergebnisseite("Vertrag eingetragen", lead, angebot_id, ergebnis, weitergabe)
 
 
 async def gewonnen_nachholen(request):
@@ -488,7 +553,7 @@ async def gewonnen_nachholen(request):
         return _fehler(409, "Nicht möglich", KEIN_VERTRAG, lead_id)
     ergebnis = gewonnen_buchen(lead_id, angebot_id, str(a.get("nummer") or ""), vertrag_id,
                                _weitergabe(vertrag.get("weitergabe")))
-    return _ergebnisseite("Kontakt auf gewonnen", lead_id, angebot_id, ergebnis)
+    return _ergebnisseite("Vertrag am Kontakt", lead, angebot_id, ergebnis, nachgeholt=True)
 
 
 def routen(ui) -> list:

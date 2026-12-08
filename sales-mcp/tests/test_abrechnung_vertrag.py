@@ -357,7 +357,8 @@ def test_schritt2_schon_gewonnen(mensch, eingerichtet, monkeypatch):
 def test_schritt2_stand_veraendert(mensch, eingerichtet, monkeypatch):
     lead = _lead()
     daten = _formular2(lead)
-    for jetzt in (_angebot(summe_cent=99900), _mit_vertrag(), _angebot(stand="gesendet")):
+    # Ein Angebot mit Vertrag hat einen eigenen Text (T11-M1, test_schritt2_doppelklick_...).
+    for jetzt in (_angebot(summe_cent=99900), _angebot(stand="gesendet")):
         ab = _Abrechnung(monkeypatch, [jetzt])
         r = _schritt2(mensch, daten)
         assert r.status_code == 409
@@ -578,3 +579,143 @@ def test_reiter_zeigt_gewonnen_nachholen(mensch, eingerichtet, monkeypatch):
     (form,) = _formulare(r.text, "/kontakte/angebote/gewonnen")
     assert ">Kontakt auf gewonnen setzen</button>" in form
     assert f'<input type="hidden" name="angebot_id" value="{AID}">' in form
+
+
+# --- Korrekturwelle nach der Endpruefung (T7-M1, N1, T11-M1, T11-M4) --------------------------
+
+SCHON_VERTRAG = "Dieses Angebot hat schon einen Vertrag."
+NACHTRAGEN = "Vertrag am Kontakt nachtragen"
+
+
+def test_stand_ohne_steuernummer_solange_kunde_offen():
+    """T7-M1: die live gelesene Steuernummer ist nur ein Vorschlag, solange der Kunde nicht
+    feststeht; gesendet wird das Formularfeld. Sie gehoert dann nicht in den Stand."""
+    a = _angebot()
+    s = ui_angebote.stand_von(a)
+    for steuer in ("", "DE999999999", None):
+        assert ui_angebote.stand_von({**a, "vorschlag": {**VORSCHLAG, "steuernummer": steuer}}) == s
+    assert ui_angebote.stand_von({**a, "vorschlag": {k: v for k, v in VORSCHLAG.items()
+                                                     if k != "steuernummer"}}) == s
+    # Name, Anschrift und kunde_steht_fest bleiben im Stand.
+    for feld, wert in (("rechnungsname", "Andere GmbH"), ("anschrift", "Probeweg 9"),
+                       ("kunde_steht_fest", True)):
+        assert ui_angebote.stand_von({**a, "vorschlag": {**VORSCHLAG, feld: wert}}) != s, feld
+    # Steht der Kunde fest, ist die Steuernummer Teil des festgeschriebenen Empfaengers.
+    fest = _angebot(vorschlag=dict(KUNDE_FEST))
+    assert (ui_angebote.stand_von({**fest, "vorschlag": {**KUNDE_FEST, "steuernummer": "DE2"}})
+            != ui_angebote.stand_von(fest))
+    # Das Angebot selbst wird weiter geprueft.
+    assert ui_angebote.stand_von({**a, "summe_cent": 1}) != s
+    # Der Vorschlag des Aufrufers bleibt unveraendert.
+    assert a["vorschlag"]["steuernummer"] == "DE000000000"
+
+
+def test_schritt2_steuernummer_schwankt_kein_409(mensch, eingerichtet, monkeypatch):
+    """T7-M1 ueber HTTP: pm-claw lieferte in Schritt 1 eine Steuernummer, in Schritt 2 keine."""
+    lead = _lead()
+    daten = _formular2(lead, _angebot(), steuernummer="DE000000000")
+    ab = _Abrechnung(monkeypatch, [_angebot(vorschlag={**VORSCHLAG, "steuernummer": ""})])
+    r = _schritt2(mensch, daten)
+    assert r.status_code == 200, r.text
+    ((_, _, _, rechnungsdaten),) = ab.vertraege
+    assert rechnungsdaten["steuernummer"] == "DE000000000"
+    assert _status(lead) == "won"
+
+
+def test_reiter_vertrag_nachtragen_auch_bei_won(mensch, eingerichtet, monkeypatch):
+    """N1: der Knopf haengt an der fehlenden Aktivitaet, nicht am Status des Kontakts."""
+    lead = _lead(status="won")
+    _Abrechnung(monkeypatch, [_mit_vertrag()])
+    h = mensch.get(f"/kontakte/{lead}?reiter=angebote").text
+    (form,) = _formulare(h, "/kontakte/angebote/gewonnen")
+    assert f">{NACHTRAGEN}</button>" in form
+    assert "Kontakt auf gewonnen setzen" not in h
+    assert f'<input type="hidden" name="angebot_id" value="{AID}">' in form
+
+    r = _gewonnen(mensch, lead)
+    assert r.status_code == 200
+    assert "stand schon auf gewonnen" in r.text
+    assert "Der Vertrag steht jetzt am Kontakt." in r.text
+    akt = _aktivitaeten(lead)
+    assert [a["type"] for a in akt] == ["vertrag_unterschrieben"]
+    assert akt[0]["payload"]["vertrag_id"] == VID
+    assert _status(lead) == "won"
+
+    # Ist die Aktivitaet gebucht, gibt es keinen Knopf mehr ...
+    h = mensch.get(f"/kontakte/{lead}?reiter=angebote").text
+    assert _formulare(h, "/kontakte/angebote/gewonnen") == []
+    # ... und ein weiteres Nachholen bucht keine zweite.
+    assert _gewonnen(mensch, lead).status_code == 200
+    assert [a["type"] for a in _aktivitaeten(lead)] == ["vertrag_unterschrieben"]
+
+
+def test_reiter_kein_knopf_wenn_vertrag_schon_gebucht(mensch, eingerichtet, monkeypatch):
+    """N1: steht die Aktivitaet schon da (der Kontakt wurde danach woanders hingeschoben), bietet
+    der Reiter kein Nachholen an."""
+    lead = _lead()
+    with server.als_mensch():
+        ui_angebote.gewonnen_buchen(lead, AID, NUMMER, VID, "erledigt")
+    server._q("update leads set status = 'meeting' where id = %s returning id", (lead,))
+    _Abrechnung(monkeypatch, [_mit_vertrag()])
+    h = mensch.get(f"/kontakte/{lead}?reiter=angebote").text
+    assert _formulare(h, "/kontakte/angebote/gewonnen") == []
+    assert "Vertrag seit 08.12.2026" in h
+
+
+def test_schritt2_doppelklick_sagt_schon_vertrag(mensch, eingerichtet, monkeypatch):
+    """T11-M1: der zweite Klick liest den Vertrag des ersten und sagt das."""
+    lead = _lead()
+    daten = _formular2(lead)
+    ab = _Abrechnung(monkeypatch, [_angebot()])
+    assert _schritt2(mensch, daten).status_code == 200
+    ab.angebote = [_mit_vertrag()]
+    r = _schritt2(mensch, daten)
+    assert r.status_code == 409
+    assert SCHON_VERTRAG in r.text
+    assert GEAENDERT not in r.text
+    assert "Nichts eingetragen." not in r.text
+    # Der erste Klick hat die Aktivitaet gebucht: kein Knopf noetig.
+    assert _formulare(r.text, "/kontakte/angebote/gewonnen") == []
+    assert f'href="/kontakte/{lead}?reiter=angebote"' in r.text
+    assert len(ab.vertraege) == 1
+    assert [a["type"] for a in _aktivitaeten(lead)] == ["stufenwechsel", "vertrag_unterschrieben"]
+    assert "<script" not in r.text.lower()
+
+
+def test_schritt2_schon_vertrag_bietet_nachholen(mensch, eingerichtet, monkeypatch):
+    """T11-M1: hat das Angebot einen Vertrag, aber Sales noch keine Aktivitaet (won scheiterte
+    beim ersten Klick), bietet die Seite das Nachholen an."""
+    lead = _lead()
+    ab = _Abrechnung(monkeypatch, [_mit_vertrag()])
+    r = _schritt2(mensch, _formular2(lead))
+    assert r.status_code == 409
+    assert SCHON_VERTRAG in r.text
+    (form,) = _formulare(r.text, "/kontakte/angebote/gewonnen")
+    assert ">Kontakt auf gewonnen setzen</button>" in form
+    assert f'<input type="hidden" name="lead_id" value="{lead}">' in form
+    assert f'<input type="hidden" name="csrf" value="{ui.CSRF_TOKEN}">' in form
+    assert ab.vertraege == []
+    _keine_spur(ab, lead)
+
+    gewonnen = _lead(status="won")
+    r = _schritt2(mensch, _formular2(gewonnen))
+    (form,) = _formulare(r.text, "/kontakte/angebote/gewonnen")
+    assert f">{NACHTRAGEN}</button>" in form
+
+
+def test_schritt2_wer_getrimmt(monkeypatch, leer, eingerichtet):
+    """T11-M4: `wer` geht ohne Rand-Leerzeichen hinaus; die Laenge prueft die Abrechnung."""
+    import time
+    monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
+    with server.pool.connection() as conn:
+        conn.execute("truncate sales_test.benutzer cascade")
+    server._q("insert into benutzer (name, rolle, passwort_hash, aktiv) values (%s,%s,%s,true)",
+              ("  mira  ", "freigeben", ui._passwort_hashen("korrekt-pferd-9")))
+    c = TestClient(ui.app, headers={"host": HOST_OK})
+    c.cookies.set(ui.SITZUNG_COOKIE, ui._sitzung_bauen("  mira  ", time.time() + 600))
+    lead = _lead()
+    ab = _Abrechnung(monkeypatch, [_angebot()])
+    r = _schritt2(c, _formular2(lead))
+    assert r.status_code == 200, r.text
+    ((_, _, wer, _),) = ab.vertraege
+    assert wer == "mira"

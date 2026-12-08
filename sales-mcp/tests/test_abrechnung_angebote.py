@@ -435,8 +435,14 @@ def test_reiter_angebote_gewonnen_knopf(mensch, eingerichtet, monkeypatch):
     assert f'<input type="hidden" name="lead_id" value="{lead}">' in form
     assert '<input type="hidden" name="angebot_id" value="a-3">' in form
 
+    # N1: steht der Kontakt schon auf won, fehlt aber die Aktivitaet zum Vertrag, gibt es den
+    # Knopf weiter, mit eigenem Text.
     gewonnen = _lead(name="Schon Gewonnen", status="won")
-    assert "Kontakt auf gewonnen setzen" not in _seite(mensch, gewonnen)
+    h = _seite(mensch, gewonnen)
+    assert "Kontakt auf gewonnen setzen" not in h
+    (form,) = _formulare(h, "/kontakte/angebote/gewonnen")
+    assert ">Vertrag am Kontakt nachtragen</button>" in form
+    assert '<input type="hidden" name="angebot_id" value="a-3">' in form
 
 
 def test_reiter_angebote_leer(mensch, eingerichtet, monkeypatch):
