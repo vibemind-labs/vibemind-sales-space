@@ -215,6 +215,8 @@ def kandidaten():
         "       l.name, l.phone, l.enrichment"
         "  from juengste j join leads l on l.id = j.lead_id"
         " where j.created_at <= now() - make_interval(secs => %(fenster)s)"
+        # Pipeline Teil E: nach dem Vertrag keine Auto-Antwort.
+        "   and l.status <> 'won'"
         "   and not exists ("
         "        select 1 from activities b"
         "         where b.lead_id = j.lead_id"

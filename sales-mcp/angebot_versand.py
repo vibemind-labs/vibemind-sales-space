@@ -14,6 +14,10 @@ Oberflaeche ruft ihn, kein Werkzeug des Agenten). Der Klick ist der Auftrag des 
 (Entscheidung 8), hoechstens ein offener Entwurf je Angebot (Entscheidung 9). Der Mailtext nennt
 keinen Betrag: der Preis steht nur im PDF.
 
+Aufgabe 6: `faden` erkennt eine Antwort im Angebotsfaden (die juengste Angebots-ID im Kopf zuerst,
+wie pm-claw), `nach_vertrag_sperre` haelt die Agent-Wege nach dem Vertrag still (Entscheidung 10,
+11). server.py importiert dieses Modul erst in der Funktion.
+
 Kein Zirkelimport: mail_dispatch importiert dieses Modul, dieses nur `server` und `medien`.
 """
 import email.utils
@@ -227,3 +231,81 @@ def entwurf_anlegen(lead_id: str, angebot_id: str, nummer: str, gueltig_bis: dat
         LOG.error("Angebot per Mail: abgebrochen (%s), aufgeraeumt=%s", type(f).__name__, ok)
         raise AnlegenFehler(ok) from None
     return {"draft_id": draft_id}
+
+
+# --- Aufgabe 6: Antworten im Angebotsfaden, nach dem Vertrag still ---------------------------
+
+# Teil D (ui_angebote.gewonnen_buchen) bucht diese Aktivitaet beim Klick „Vertrag unterschrieben“,
+# payload {angebot_id, angebot_nummer, vertrag_id, weitergabe}. Teil E liest sie nur.
+VERTRAG_AKTIVITAET = "vertrag_unterschrieben"
+VERTRAG_NUMMER_SCHLUESSEL = "angebot_nummer"
+
+NACH_VERTRAG_MAIL = ("Für diesen Kontakt gibt es einen Vertrag. Mails führt jetzt pm-claw, Sales "
+                     "entwirft dazu nichts. Fragen zur Umsetzung gibst du mit hinweis_weitergeben "
+                     "weiter.")
+NACH_VERTRAG_ANDERE = ("Für diesen Kontakt gibt es einen Vertrag. Ohne ausdrücklichen Auftrag des "
+                       "Betreibers entsteht kein Entwurf.")
+NUR_MENSCH_ANGEBOT = ("Eine Angebots-Mail gibt nur ein Mensch in der Oberfläche von Sales frei oder "
+                      "ändert sie dort.")
+# Diese Aktivitaeten bucht nur die Oberflaeche (direkt per SQL), nie das Werkzeug aktivitaet_loggen
+# eines Agenten: ein vorgetaeuschter Vertrag loeste sonst die Ruhe-Regel aus und verbarge den
+# Nachhol-Knopf von Teil D.
+NUR_OBERFLAECHE_AKTIVITAETEN = frozenset({VERTRAG_AKTIVITAET, AKTIVITAET})
+NUR_OBERFLAECHE_TEXT = "Diese Aktivität bucht nur die Oberfläche von Sales."
+
+
+def _hat_angebotsmail(lead_id: str, nummer: str) -> bool:
+    try:
+        return bool(server._q("select 1 from angebot_mails where lead_id = %s and angebotsnummer = %s "
+                              "limit 1", (str(lead_id), nummer)))
+    except psycopg.errors.UndefinedTable:
+        LOG.warning("angebot_mails fehlt (db/angebot-versand.sql nicht eingespielt) - kein Angebotsfaden")
+        return False
+    except psycopg.errors.InvalidTextRepresentation:
+        return False
+
+
+def faden(lead_id: str, in_reply_to: str, references: list[str], betreff: str) -> str | None:
+    """Angebotsnummer des Fadens, in dem eine Mail des Kontakts steht -> Nummer | None.
+
+    Zuerst die Koepfe (In-Reply-To, dann References von der juengsten an, wie pm-claw), nur wenn
+    dort keine Angebots-ID steht, der Betreff. Die Nummer zaehlt nur, wenn `angebot_mails` eine
+    Zeile zu diesem Kontakt und dieser Nummer hat (Entscheidung 4)."""
+    nummer = nummer_aus_kopf(in_reply_to, references) or nummer_aus_betreff(betreff)
+    if nummer is None:
+        return None
+    return nummer if _hat_angebotsmail(lead_id, nummer) else None
+
+
+def mit_vertrag(lead_id: str) -> set[str]:
+    """Angebotsnummern, zu denen der Kontakt die Aktivitaet `vertrag_unterschrieben` hat."""
+    try:
+        zeilen = server._q("select distinct payload->>%s as nummer "
+                           "from activities where lead_id = %s and type = %s",
+                           (VERTRAG_NUMMER_SCHLUESSEL, str(lead_id), VERTRAG_AKTIVITAET))
+    except psycopg.errors.InvalidTextRepresentation:
+        return set()
+    return {z["nummer"] for z in zeilen if z["nummer"]}
+
+
+def nach_vertrag_sperre(lead_id: str, kanal: str, faden_nummer: str | None,
+                        auftrag_betreiber: bool) -> str | None:
+    """Die Ruhe-Regel fuer Agent-Wege (Entscheidung 10) -> Fehlertext | None.
+
+    Nur fuer Kontakte auf `won`. Eine Antwort im Faden eines Angebots ohne Vertrag bleibt frei
+    (Folgeangebot; ein Kontakt von Hand auf `won` hat zu keinem Angebot einen Vertrag). Sonst ist
+    eine Mail gesperrt, auch mit Auftrag (pm-claw fuehrt die Mails), andere Kanaele nur ohne
+    ausdruecklichen Auftrag des Betreibers."""
+    try:
+        zeilen = server._q("select status from leads where id = %s", (str(lead_id),))
+    except psycopg.errors.InvalidTextRepresentation:
+        return None
+    if not zeilen or zeilen[0].get("status") != "won":
+        return None
+    if faden_nummer and faden_nummer not in mit_vertrag(lead_id):
+        return None
+    if kanal == "email":
+        return NACH_VERTRAG_MAIL
+    if not auftrag_betreiber:
+        return NACH_VERTRAG_ANDERE
+    return None

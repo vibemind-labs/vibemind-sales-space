@@ -231,6 +231,20 @@ def _kopf(nachricht, name: str) -> str:
     return "".join(teile).strip()
 
 
+FADEN_MAX = 20
+_KENNUNG = re.compile(r"<([^<>\s]+)>")
+
+
+def _kennungen(wert: str) -> list:
+    """Message-IDs aus In-Reply-To/References, ohne spitze Klammern, in Kopfreihenfolge. Ein Kopf
+    ohne Klammern zaehlt Wort fuer Wort."""
+    text = str(wert or "")
+    gefunden = _KENNUNG.findall(text)
+    if not gefunden:
+        gefunden = [w.strip("<>") for w in text.split() if w.strip("<>")]
+    return gefunden
+
+
 def _automatisch(nachricht) -> bool:
     """Von einer Maschine geschickt (Abwesenheitsnotiz, Unzustellbar, Liste)? RFC 3834 und
     die verbreiteten Eigenkoepfe. Fuer den Double-Opt-in (20.10.2026): eine solche Mail ist
@@ -765,7 +779,11 @@ def lesen(uid: str, protokollieren: bool = True):
                    "an": _kopf(nachricht, "To"),
                    "betreff": _kopf(nachricht, "Subject"),
                    "datum": _kopf(nachricht, "Date"), "text": text,
-                   "message_id": _kopf(nachricht, "Message-ID").strip().strip("<>")}
+                   "message_id": _kopf(nachricht, "Message-ID").strip().strip("<>"),
+                   # Faden (Pipeline Teil E): Kennungen ohne <>, References hoechstens die
+                   # letzten FADEN_MAX (die juengsten Mails des Fadens stehen hinten).
+                   "in_reply_to": (_kennungen(_kopf(nachricht, "In-Reply-To")) or [""])[0],
+                   "references": _kennungen(_kopf(nachricht, "References"))[-FADEN_MAX:]}
         # Antworten auf Einladungen (Aufgabe 4): ein text/calendar-Teil mit
         # METHOD:REPLY/COUNTER wird erkannt und am Kontakt festgehalten.
         # Alles andere (kein Kalenderteil, oder ein Teil ohne METHOD:REPLY/

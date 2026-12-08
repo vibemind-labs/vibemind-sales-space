@@ -1603,6 +1603,12 @@ def aktivitaet_loggen(lead_id: str, typ: str, inhalt: str) -> str:
             "Termine ohne festes Datum gibt es nicht. Steht Tag und Uhrzeit "
             "fest: termin_bestaetigen. Sonst als typ='notiz' buchen und den "
             "Kunden nach einem Termin fragen.")})
+    import angebot_versand
+    if (_akteur() != "human" and str(typ or "").strip().lower()
+            in angebot_versand.NUR_OBERFLAECHE_AKTIVITAETEN):
+        # Pipeline Teil E: Vertrag und Angebots-Mail bucht nur die Oberflaeche (direkt per SQL).
+        # Ein vorgetaeuschter Vertrag loeste sonst die Ruhe-Regel aus.
+        return _json({"fehler": angebot_versand.NUR_OBERFLAECHE_TEXT})
     _q("insert into activities (lead_id, type, payload) values (%s, %s, %s) "
        "returning id", (lead_id, typ, json.dumps({"inhalt": inhalt},
                                                  ensure_ascii=False)))
@@ -2734,7 +2740,18 @@ def entwurf_erstellen(lead_id: str, kanal: str, text: str,
     schon einen Entwurf zum selben Thema (wartend, freigegeben, versendet),
     entsteht KEIN Entwurf; zurueck kommt `doppelt` mit einem `hinweis`. Nur
     auf ausdrueckliches "trotzdem" des Betreibers erneut mit
-    `trotzdem=True`."""
+    `trotzdem=True`.
+
+    Nach einem Vertrag (Kontakt auf 'won') entsteht keine E-Mail mehr, auch
+    nicht mit `auftrag_betreiber` - die Mails fuehrt dann pm-claw; andere
+    Kanaele nur mit `auftrag_betreiber=True`."""
+    if _akteur() != "human":
+        # Ruhe-Regel (Pipeline Teil E, Entscheidung 10) nur fuer Agent-Wege: die Oberflaeche
+        # (z. B. die Newsletter-Frage am Kontakt) ruft dieses Werkzeug als Mensch und bleibt frei.
+        import angebot_versand
+        sperre = angebot_versand.nach_vertrag_sperre(lead_id, kanal, None, auftrag_betreiber)
+        if sperre:
+            return _json({"fehler": sperre})
     halt, treffer = _doppelt_vorab(lead_id, thema, trotzdem)
     if halt:
         return halt
@@ -4509,7 +4526,10 @@ def _mail_passt(mail, erwartet) -> bool:
 
 # Was von einer live gelesenen Nur-Kopf-Mail weiterverwendet werden darf (F2):
 # Kopf und Kennungen, nie Text, Empfaenger, Anhaenge oder Kalenderauswertung.
-_NUR_KOPF_FELDER = ("uid", "postfach", "von", "betreff", "datum", "message_id")
+# in_reply_to/references (Pipeline Teil E): Kennungen des Fadens, damit eine Antwort im
+# Angebotsfaden auch als Nur-Kopf-Mail erkannt wird.
+_NUR_KOPF_FELDER = ("uid", "postfach", "von", "betreff", "datum", "message_id",
+                    "in_reply_to", "references")
 
 
 def _imap_lesen_geprueft(uid, erwartet, nur_kopf: bool = False) -> tuple:
@@ -4772,6 +4792,15 @@ def mail_beantworten(uid: str, text: str, thema: str = "",
     lead_id = str(z[0]["id"]) if z else str(_q(
         "insert into leads (name, email, source) values (%s, %s, 'email') returning id",
         ((name or adresse.split("@")[0]).strip()[:120], adresse))[0]["id"])
+    # Pipeline Teil E: Antwort im Angebotsfaden? Nach dem Vertrag bleibt die Mail liegen (pm-claw
+    # fuehrt sie), ausser sie steht im Faden eines Angebots ohne Vertrag. Vor allem anderen:
+    # keine Doppel-Warnung, keine gebuchte Kundenantwort.
+    import angebot_versand
+    angebot = angebot_versand.faden(lead_id, mail.get("in_reply_to") or "",
+                                    mail.get("references") or [], mail.get("betreff") or "")
+    sperre = angebot_versand.nach_vertrag_sperre(lead_id, "email", angebot, True)
+    if sperre:
+        return _json({"fehler": sperre})
     halt, treffer = _doppelt_vorab(lead_id, thema, trotzdem)
     if halt:
         return halt
@@ -4798,9 +4827,12 @@ def mail_beantworten(uid: str, text: str, thema: str = "",
     _q("update drafts set antwort_auf = nullif(%s, ''), postfach = %s where id = %s returning id",
        (mid, zusatz, a["draft_id"]))
     konto = postfach.konto(zusatz) if zusatz else None
-    return _json({"draft_id": a["draft_id"], "status": a["status"], "lead_id": lead_id, "an": adresse,
-                  "betreff": betreff, "neuer_kontakt": neu,
-                  "von": konto.adresse if konto else postfach.name(postfach.HAUPT)})
+    ergebnis = {"draft_id": a["draft_id"], "status": a["status"], "lead_id": lead_id, "an": adresse,
+                "betreff": betreff, "neuer_kontakt": neu,
+                "von": konto.adresse if konto else postfach.name(postfach.HAUPT)}
+    if angebot:
+        ergebnis["angebot"] = angebot
+    return _json(ergebnis)
 
 
 @_gesichert
@@ -7479,11 +7511,26 @@ def _entwurf_status_fehler(draft_id, erwarteter_status: str) -> str:
                             f"'{zeilen[0]['status']}', erwartet '{erwarteter_status}'."})
 
 
+def _nur_mensch_angebot(draft_id: str):
+    """Pipeline Teil E, Entscheidung 7: eine Angebots-Mail (Zeile in angebot_mails) gibt nur der
+    angemeldete Mensch in der Oberflaeche frei oder aendert sie. Fehler-JSON | None."""
+    if _akteur() == "human":
+        return None
+    import angebot_versand
+    if angebot_versand.ist_angebots_entwurf(draft_id):
+        return _json({"fehler": angebot_versand.NUR_MENSCH_ANGEBOT})
+    return None
+
+
 @_gesichert
 def entwurf_freigeben(draft_id: str) -> str:
     """Entwurf freigeben (pending -> approved). Nur fuer den Betreiber. Setzt
     approved_by/approved_at und protokolliert die Freigabe. Freigibt NICHT
-    fuer bereits freigegebene/abgelehnte/versendete Entwuerfe."""
+    fuer bereits freigegebene/abgelehnte/versendete Entwuerfe. Eine
+    Angebots-Mail gibt nur ein Mensch in der Oberflaeche frei."""
+    halt = _nur_mensch_angebot(draft_id)
+    if halt:
+        return halt
     zeilen = _q(
         "update drafts set status = 'approved', approved_by = 'betreiber', "
         "approved_at = now() where id = %s and status = 'pending' "
@@ -7566,7 +7613,12 @@ def entwurf_erneut_freigeben(draft_id: str, bestaetigt: bool = False) -> str:
     eigentlichen Sendeversuch), kann ein Absturz zwischen Claim und Buchung
     bedeuten, dass die Nachricht BEREITS ZUGESTELLT wurde. Ohne
     bestaetigt=True wird der Aufruf in diesem Fall verweigert und der Status
-    bleibt unveraendert; mit bestaetigt=True laeuft der Uebergang trotzdem."""
+    bleibt unveraendert; mit bestaetigt=True laeuft der Uebergang trotzdem.
+
+    Eine Angebots-Mail gibt nur ein Mensch in der Oberflaeche erneut frei."""
+    halt = _nur_mensch_angebot(draft_id)
+    if halt:
+        return halt
     zeilen = _q(
         "update drafts set status = 'approved', approved_by = 'betreiber', "
         "approved_at = now(), error = null "
@@ -8064,7 +8116,13 @@ def entwurf_bearbeiten(draft_id: str, text: str, betreff: str = "",
 
     Die Aenderung wird mit ALTEM UND NEUEM TEXT protokolliert. Das ist der
     Sinn der Sache: hinterher muss nachvollziehbar sein, was der Betreiber
-    freigegeben hat und was vorher dastand."""
+    freigegeben hat und was vorher dastand.
+
+    Eine Angebots-Mail aendert nur ein Mensch in der Oberflaeche, und auch er
+    haengt kein anderes PDF an und nimmt ihres nicht ab."""
+    halt = _nur_mensch_angebot(draft_id)
+    if halt:
+        return halt
     zeilen = _q("select id, status, channel, recipient, body, subject, media_ref, "
                 "lead_id, cc, newsletter from drafts where id = %s", (draft_id,))
     if not zeilen:
@@ -8096,7 +8154,13 @@ def entwurf_bearbeiten(draft_id: str, text: str, betreff: str = "",
     roh_medien = str(medien_datei or "").strip()
     kanal_info = (kanaele.KANAELE.get(d["channel"])
                   if d.get("recipient") == "eigenes-profil" else None)
-    if roh_medien == "-":
+    import angebot_versand
+    zuordnung = angebot_versand.zur_mail(draft_id)
+    if zuordnung is not None and roh_medien:
+        # Das Angebots-PDF gehoert zu genau dieser Mail (angebot_mails): kein Tausch, kein Abnehmen.
+        if roh_medien != zuordnung["datei"]:
+            return _json({"fehler": medien.ANGEBOT_PDF_GESPERRT})
+    elif roh_medien == "-":
         basis = None
     elif roh_medien and kanal_info is None:
         basis, fehler = medien.pruefe_anhang(roh_medien)
@@ -8223,11 +8287,13 @@ def antworten_faellig(stunden: int = 48) -> str:
         return _json(postfach)
     eintraege = postfach.get("eintraege", [])
     lead_ids = [e.get("lead_id") for e in eintraege if e.get("lead_id")]
-    stufen = {}
+    stufen, gewonnen = {}, set()
     if lead_ids:
-        for z in _q("select id, enrichment from leads where id = any(%s::uuid[])",
+        for z in _q("select id, enrichment, status from leads where id = any(%s::uuid[])",
                     ([str(x) for x in lead_ids],)):
             stufen[str(z["id"])] = _autonomie(z["enrichment"])
+            if z["status"] == "won":
+                gewonnen.add(str(z["id"]))
     # Privat (P3, 29.08.2026): still — faellt hier zusaetzlich zur Stufe
     # raus, denn ein privater Kontakt kann formal auf halbauto stehen.
     privat = {}
@@ -8263,7 +8329,7 @@ def antworten_faellig(stunden: int = 48) -> str:
                 "       and a.type = 'kundenantwort'), 'epoch'::timestamptz)",
                 ([str(x) for x in lead_ids],)):
             abgelehnt.add(str(z["lead_id"]))
-    faellig, wegen_entwurf, wegen_ablehnung = [], 0, 0
+    faellig, wegen_entwurf, wegen_ablehnung, wegen_vertrag = [], 0, 0, 0
     for e in eintraege:
         kennung = str(e.get("lead_id"))
         if privat.get(kennung):
@@ -8285,6 +8351,11 @@ def antworten_faellig(stunden: int = 48) -> str:
         # `antwort_entwerfen` auf; dort ist `halbauto` ausdruecklich weiter
         # erlaubt. Automatisch geschieht nur noch, was ausdruecklich auf
         # `auto` steht.
+        if stufe == "auto" and kennung in gewonnen:
+            # Pipeline Teil E: nach dem Vertrag antwortet der Agent nicht von sich aus
+            # (antwort_entwerfen ohne Auftrag ergaebe NACH_VERTRAG_ANDERE).
+            wegen_vertrag += 1
+            continue
         if stufe == "auto":
             # Das Profil reist mit (Betreiber 28.10.2026: „fuer den Bot, um
             # akkurat zu antworten") - vorher kannte die Antwort nur den Verlauf.
@@ -8297,9 +8368,10 @@ def antworten_faellig(stunden: int = 48) -> str:
                   "anzahl": len(faellig),
                   "uebersprungen_weil_entwurf_offen": wegen_entwurf,
                   "uebersprungen_weil_abgelehnt": wegen_ablehnung,
+                  "uebersprungen_weil_vertrag": wegen_vertrag,
                   "uebersprungen_weil_manuell":
                       len(eintraege) - len(faellig) - wegen_entwurf
-                      - wegen_ablehnung,
+                      - wegen_ablehnung - wegen_vertrag,
                   "eintraege": faellig,
                   "verlauf_limit": ANTWORT_VERLAUF,
                   "hinweis": (
@@ -8367,6 +8439,11 @@ def antwort_entwerfen(lead_id: str, text: str,
     # Privat heisst still (P3, 29.08.2026).
     if _privat(leads[0]["enrichment"]):
         return _privat_fehler()
+    # Nach dem Vertrag (Pipeline Teil E): ohne Auftrag des Betreibers kein Entwurf.
+    import angebot_versand
+    sperre = angebot_versand.nach_vertrag_sperre(lead_id, "whatsapp", None, auftrag_betreiber)
+    if sperre:
+        return _json({"fehler": sperre})
 
     stufe = _autonomie(leads[0]["enrichment"])
     # Doppel-Pruefung einmal hier; die inneren Aufrufe gehen deshalb an
