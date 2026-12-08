@@ -5147,7 +5147,7 @@ Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen 
 `<angebot-id>`, `<lead>`. Verzeichnis `~/sales-claw`.
 
 1. **Abrechnung** (Repo vibemind-os): Code uebertragen, Abbild bauen, Container neu erzeugen, Rauchprobe.
-   Die Schritte stehen in `spaces/abrechnung/deploy/ausrollen.md`, Abschnitt „Teil E: Druck fuer Sales“, mit
+   Die Schritte stehen in `spaces/abrechnung/deploy/ausrollen.md`, Abschnitt „Teil E: Druck für Sales“, mit
    eigenem Ja je Schritt. Erwartet: `GET /v1/sales/angebote/<angebot-id>/druck?kontakt_ref=<lead>` mit dem
    Sales-Schluessel gibt `200` bei einem gesendeten Angebot; ohne Schluessel `401`, mit der Anmeldung eines
    Menschen `403`.
@@ -5160,16 +5160,17 @@ Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen 
    (`hinweis_weitergeben` ruft dann noch niemand, Angebotsfaeden gibt es noch nicht).
 3. **sales-claw, Datenbank:** erst sichern, dann einspielen, als `supabase_admin`:
    ```bash
-   ( umask 077; pg_dump --schema=sales > ~/sicherung/sales-vor-angebot-$(date +%F).sql )
-   psql -v ON_ERROR_STOP=1 -v schema=sales -f db/angebot-versand.sql
+   mkdir -p ~/sicherung
+   ( umask 077; ssh <vm> 'docker exec <db-container> pg_dump -U supabase_admin -d postgres --schema=sales' > ~/sicherung/sales-vor-angebot-$(date +%F).sql )
+   ssh <vm> 'docker exec -i <db-container> psql -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=sales' < db/angebot-versand.sql
    ```
    Das Skript laeuft in einer Transaktion und ist idempotent (`if not exists`, Rechte wiederholbar); ein
    zweiter Lauf aendert nichts. Fuer **jeden weiteren Laden** dasselbe mit dessen Schema:
-   `pg_dump --schema=<laden-schema>` und `-v schema=<laden-schema>`. Danach je Schema pruefen, dass
+   `--schema=<laden-schema>` beim `pg_dump` und `-v schema=<laden-schema>` beim `psql`. Danach je Schema pruefen, dass
    `<laden-schema>.angebot_mails` da ist.
 4. **sales-claw, Abbilder:** `sales-mcp`, `sales-ui`, `sales-mail`, `sales-dispatch` und `sales-auto` aus
    demselben Stand. Vorher die Abbilder des jetzigen Stands sichern
-   (`docker tag <abbild>:local <abbild>:vorher-teil-e`, je Dienst). Bauen mit `bash deploy/bau-gedeckelt.sh`
+   (`docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vorher-teil-e`; die Dienste teilen dieses Abbild). Bauen mit `bash deploy/bau-gedeckelt.sh`
    (nie `$C build`). **Neustart nur in Wellen** (Betriebsregel), nicht alle Dienste zugleich;
    `sales-ui` nur mit `bash deploy/sales-ui-neu.sh`. Nach jedem Docker-Eingriff
    `sudo -n /usr/local/sbin/sperren-pruefen`.
@@ -5185,11 +5186,13 @@ Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen 
 8. **App** neu starten (Reiter und Anzeige des Angebots-Entwurfs), mit eigenem Ja und zuletzt.
 
 **Rueckweg** (jeder Punkt fuer sich, mit eigenem Ja des Betreibers):
-1. Abbilder des vorigen Stands starten (`:vorher-teil-e`), wieder in Wellen, dann sperren-pruefen.
-2. `toolFilter` fuer `pm` in `config/openclaw.json` wieder auf zwei Werkzeuge (`aufnahme_anstossen`,
+1. Abbilder des vorigen Stands starten (`docker tag sales-claw-sales-mcp:vorher-teil-e sales-claw-sales-mcp:local`, dann
+   die Dienste in Wellen neu erzeugen), dann sperren-pruefen.
+2. Den Checkout von sales-claw auf den vorigen Stand zurueck (`git`), sonst erwarten `pm-anbinden.sh` und
+   `smoke.sh` Punkt 4b noch drei Werkzeuge und melden `FEHL`/ROT. Dann `toolFilter` fuer `pm` in `config/openclaw.json` wieder auf zwei Werkzeuge (`aufnahme_anstossen`,
    `aufnahme_status`), neu saeen, dann `bash deploy/pm-anbinden.sh`. Die Probe zeigt dann zwei Werkzeuge;
    Punkt 4b von `smoke.sh` erwartet in diesem Stand zwei.
 3. Die Tabelle `angebot_mails` darf bleiben. Sie stoert den alten Code nicht; sie wird nur nicht mehr
    beschrieben. Kein `drop`.
-4. Abrechnung und pm-claw zurueck: siehe `ausrollen.md` (Rueckweg „Teil E: Druck fuer Sales“) und
+4. Abrechnung und pm-claw zurueck: siehe `ausrollen.md` (Rueckweg „Teil E: Druck für Sales“) und
    die Abbilder von pm-claw des vorigen Stands.
