@@ -4,8 +4,10 @@
 #
 # WOZU: Sales Claw ist die Tuerklingel zu pm-claw (pm-claw Stufe 2 §8):
 # "mach Projektaufnahme mit X" legt dort Akte und Entwurf der ersten
-# Fragerunde an. Sichtbar sind genau zwei Werkzeuge, aufnahme_anstossen und
-# aufnahme_status — toolFilter in der Saat plus Rollentor in pm-mcp.
+# Fragerunde an. Sichtbar sind genau drei Werkzeuge, aufnahme_anstossen,
+# aufnahme_status und hinweis_weitergeben (seit Pipeline Teil E: Fragen zur
+# Umsetzung an pm-claw weitergeben) — toolFilter in der Saat plus Rollentor
+# in pm-mcp.
 #
 # WARUM EIN SKRIPT: wie bei deploy/rowboat-anbinden.sh. config/openclaw.json
 # traegt den Eintrag mcp.servers.pm (URL, Transport, Timeouts, toolFilter),
@@ -66,16 +68,16 @@ docker compose exec -T -e PM_TOKEN_SALES="$TOKEN" sales-claw node -e '
   process.stdout.write(lauf(["mcp", "reload"]));
 ' < config/openclaw.json 2>&1 | sieb
 
-# 2) Beweis: Verbindung steht, genau die zwei Werkzeuge sind sichtbar.
+# 2) Beweis: Verbindung steht, genau die drei Werkzeuge sind sichtbar.
 echo "2) Probe"
 PROBE="$(docker compose exec -T sales-claw openclaw mcp probe pm --json 2>&1 | sieb || true)"
 ROT=0
-for w in aufnahme_anstossen aufnahme_status; do
+for w in aufnahme_anstossen aufnahme_status hinweis_weitergeben; do
   if printf '%s' "$PROBE" | grep -q "pm__$w"; then echo "   ok   $w"; else echo "   FEHL $w"; ROT=$((ROT+1)); fi
 done
 ANZAHL="$(printf '%s' "$PROBE" | grep -o 'pm__[a-z_]*' | sort -u | wc -l | tr -d ' ')"
-if [ "$ANZAHL" != "2" ]; then
-  echo "   FEHL $ANZAHL pm-Werkzeuge sichtbar statt 2 — toolFilter greift nicht"; ROT=$((ROT+1))
+if [ "$ANZAHL" != "3" ]; then
+  echo "   FEHL $ANZAHL pm-Werkzeuge sichtbar statt 3 — toolFilter greift nicht"; ROT=$((ROT+1))
 fi
 if [ "$ROT" -ne 0 ]; then
   echo "--- Probe-Ausgabe (gesiebt):"; printf '%s\n' "$PROBE" | head -40
