@@ -12,8 +12,8 @@
 #     db/freigabe-eingang.sql gehoeren nicht zum Schema-Loop (Ruling R1) und
 #     werden deshalb getrennt auf sales_test eingespielt — ein neues Skript
 #     dieser Art muss hier dazu, sonst fehlen seinen Tests die Tabellen.
-#     db/video-uebergabe.sql und db/abrechnung-bruecke.sql ebenso, jeweils
-#     zweimal (Wiederholbarkeit). abrechnung-bruecke.sql braucht die Rolle
+#     db/video-uebergabe.sql, db/abrechnung-bruecke.sql und
+#     db/angebot-versand.sql ebenso, jeweils zweimal (Wiederholbarkeit). abrechnung-bruecke.sql braucht die Rolle
 #     abrechnung_dienst (kommt sonst mit der Abrechnung): erst wird geprueft,
 #     dass es ohne sie scheitert, dann legt CI sie NOLOGIN an.
 #     db/compliance-test.sql legt die Verbotsliste der Testlaeufe an; die
@@ -96,6 +96,11 @@ jobs:
           for lauf in 1 2; do
             psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
               -v schema=sales_test -v besitzer=felix -f db/abrechnung-bruecke.sql
+          done
+          # Angebots-Mails (Pipeline Teil E): Tabelle angebot_mails. Zweimal, wie oben.
+          for lauf in 1 2; do
+            psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+              -v schema=sales_test -f db/angebot-versand.sql
           done
       - name: Image bauen
         run: docker build -t sales-mcp-ci ./sales-mcp

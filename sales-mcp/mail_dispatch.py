@@ -87,6 +87,7 @@ from email.message import EmailMessage
 
 import psycopg
 
+import angebot_versand
 import dispatch
 import mailadresse
 import passwort_reset
@@ -773,6 +774,8 @@ def verarbeite_draft(draft_id) -> str:
     # ohne Anhang" bleibt dabei unveraendert.
     ics_text = None
     anhang = None                 # (basis, roh) fuer alles ausser .ics
+    # Einmal gelesen: dieselbe Zuordnung entscheidet ueber das PDF und die Message-ID.
+    zuordnung = angebot_versand.zur_mail(draft_id)
     if geclaimt["media_ref"]:
         if not _anhang_erlaubt(geclaimt["media_ref"]):
             grund = (f"Anhang '{geclaimt['media_ref']}' — der E-Mail-Versand "
@@ -791,7 +794,11 @@ def verarbeite_draft(draft_id) -> str:
         # wie beim WhatsApp-Weg (dispatch.py): zwischen Freigabe und
         # Zustellung koennen Minuten liegen, media/ ist ein Host-Bind, den
         # der Betreiber jederzeit aufraeumen kann.
-        basis, medienfehler = medien.pruefe_anhang(geclaimt["media_ref"])
+        # Angebots-PDF (Pipeline Teil E, Entscheidung 6): nur an der Angebots-Mail, fuer die es
+        # erzeugt wurde - angebot_mails muss Entwurf und Datei zusammenfuehren.
+        basis, medienfehler = medien.pruefe_anhang(
+            geclaimt["media_ref"],
+            angebot_erlaubt=(zuordnung is not None and zuordnung["datei"] == geclaimt["media_ref"]))
         if medienfehler:
             _als_fehler_buchen(
                 draft_id, marke, f"Anhang nicht versandfaehig: {medienfehler}")
@@ -845,6 +852,13 @@ def verarbeite_draft(draft_id) -> str:
                                         geclaimt["body"],
                                         cc=geclaimt.get("cc"), absender=absender,
                                         antwort_auf=geclaimt.get("antwort_auf") or "")
+        if zuordnung is not None:
+            # Angebotsfaden (Entscheidung 4): eigene Message-ID mit der tatsaechlichen Absenderadresse,
+            # damit Antworten ueber In-Reply-To/References wieder zum Angebot finden.
+            del nachricht["Message-ID"]
+            nachricht["Message-ID"] = angebot_versand.message_id(
+                zuordnung["angebotsnummer"], str(geclaimt["id"]),
+                str(nachricht["From"] or "") or absender or EMAIL_ABSENDER)
         if anhang is not None:
             # NACH dem Bauen, VOR dem Senden: schlaegt das Anhaengen fehl
             # (zu gross, unbekannter Typ), geht nichts raus — dieselbe

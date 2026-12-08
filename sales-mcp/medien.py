@@ -348,11 +348,29 @@ def werkbankname_verdaechtig(name: str) -> bool:
     return False
 
 
+# Angebots-PDFs (Pipeline Teil E, Entscheidung 6): die Aktion "Angebot per Mail" legt den Druck der
+# Abrechnung als Angebot-<Nummer>.pdf in den Erzeugt-Ordner (angebot_ablegen). Eine gesperrte Dateiart:
+# nicht in Listen/Picker, als Name reserviert, als Anhang nur mit `angebot_erlaubt=True` - das schaltet
+# allein sales-mail, wenn angebot_mails Datei und Entwurf zusammenfuehrt. Ansehen (`pruefe`) geht.
+# [0-9] statt \d (sonst zaehlten Unicode-Ziffern), fullmatch (sonst ginge ein Zeilenumbruch am Ende durch).
+ANGEBOT_MUSTER = re.compile(r"Angebot-AN-[0-9]{4}-[0-9]{4,9}(?:-[0-9]{1,3})?\.pdf")
+_ANGEBOTSNUMMER = re.compile(r"AN-[0-9]{4}-[0-9]{4,9}")
+# Wie mail_dispatch.ANHANG_MAX_BYTES (Test haelt beide gleich): groesser ginge es per Mail nicht hinaus.
+ANGEBOT_PDF_MAX = 8 * 1024 * 1024
+ANGEBOT_PDF_GESPERRT = "Ein Angebots-PDF geht nur mit der Angebots-Mail hinaus, für die es erzeugt wurde."
+
+
+def angebot_pdf(basis: str) -> bool:
+    return bool(ANGEBOT_MUSTER.fullmatch(basis or ""))
+
+
 def verborgen(basis: str) -> bool:
-    """Entwurfsbild, Bildstueck, Reel- oder Werkbank-Datei: kein Medium (Listen, Picker, Namenswahl; als
-    Anhang sperrt `pruefe_anhang` alle ausser dem Reel-MP4)."""
+    """Entwurfsbild, Bildstueck, Reel-, Werkbank-Datei oder Angebots-PDF: kein Medium (Listen, Picker,
+    Namenswahl; als Anhang sperrt `pruefe_anhang` alle ausser dem Reel-MP4 und dem Angebots-PDF an
+    seiner Angebots-Mail)."""
     return (entwurfsbild(basis) or mailstueck(basis) or reeldatei(basis) or werkbankdatei(basis)
-            or bool(_WERKBANK_LOCKER.match(basis or "")) or bool(_WERKBANK_HF_LOCKER.match(basis or "")))
+            or bool(_WERKBANK_LOCKER.match(basis or "")) or bool(_WERKBANK_HF_LOCKER.match(basis or ""))
+            or angebot_pdf(basis))
 
 
 def intern(basis: str) -> bool:
@@ -360,16 +378,21 @@ def intern(basis: str) -> bool:
     return bool(INTERN_MUSTER.match(basis or ""))
 
 
-def pruefe_anhang(name: str):
+def pruefe_anhang(name: str, angebot_erlaubt: bool = False):
     """`pruefe` plus die Kundenanhang-Regel -> (basisname, None) | (None, fehler).
 
     Fuer jeden Weg, auf dem eine Datei an einen Entwurf oder in einen
     Versand geht. Die Oberflaeche (Ansehen, Loeschen, Schalter) bleibt bei
     `pruefe` — sie liefert die Karte dem Mitglied aus, nicht dem Kunden.
+
+    `angebot_erlaubt`: ein Angebots-PDF geht nur, wenn der Aufrufer belegt hat, dass es zu genau
+    diesem Entwurf gehoert (sales-mail ueber angebot_mails). Jeder andere Weg laesst den Schalter aus.
     """
     basis, fehler = pruefe(name)
     if fehler:
         return None, fehler
+    if angebot_pdf(basis):
+        return (basis, None) if angebot_erlaubt is True else (None, ANGEBOT_PDF_GESPERRT)
     if entwurfsbild(basis):
         return None, (f"'{basis}' ist ein Entwurfsbild einer Gestaltungsflaeche "
                       f"(Entwurfsbild) und kein Medium - es geht nicht als Anhang.")
@@ -431,7 +454,7 @@ def pruefe_neuen_namen(name: str):
         # Sonst laege eine hochgeladene Datei unsichtbar unter einem Namen, den
         # Marketing fuer Entwurfsbilder/Bildstuecke der Mail vergibt.
         return None, (f"'{basis}' ist ein reservierter Name (Entwurfsbild, Bildstück "
-                      f"einer Collage-Mail oder Reel) - bitte einen anderen Namen wählen.")
+                      f"einer Collage-Mail, Reel oder Angebots-PDF) - bitte einen anderen Namen wählen.")
     return basis, None
 
 
@@ -469,6 +492,32 @@ def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
             pass
         raise
     return basis
+
+
+def angebot_ablegen(nummer: str, pdf: bytes) -> str:
+    """Den Druck eines Angebots als Angebot-<Nummer>.pdf in den Erzeugt-Ordner legen -> endgueltiger Name.
+
+    Nummer nach dem Muster der Abrechnung, Inhalt beginnt mit %PDF und ist hoechstens ANGEBOT_PDF_MAX
+    Bytes gross; sonst ValueError, bevor etwas geschrieben wird. Ein vorhandener Name wird nie
+    ueberschrieben (`ablegen`: -2, -3, ...). Waere der Name danach kein Angebots-PDF mehr (ueber -999),
+    waere die Datei weder verborgen noch gesperrt: dann wird sie wieder entfernt (ValueError).
+    OSError aus dem Schreiben geht weiter.
+    """
+    if not isinstance(nummer, str) or not _ANGEBOTSNUMMER.fullmatch(nummer):
+        raise ValueError("Angebotsnummer hat nicht die Form AN-JJJJ-NNNN.")
+    if not isinstance(pdf, (bytes, bytearray)) or not bytes(pdf[:4]) == b"%PDF":
+        raise ValueError("Der Inhalt ist kein PDF.")
+    if len(pdf) > ANGEBOT_PDF_MAX:
+        raise ValueError(f"Das PDF ist groesser als {ANGEBOT_PDF_MAX // 1048576} MB.")
+    ordner = erzeugt_wurzel()
+    name = ablegen(f"Angebot-{nummer}.pdf", bytes(pdf), ordner)
+    if not angebot_pdf(name):
+        try:
+            os.unlink(os.path.join(ordner, name))
+        except OSError:
+            pass
+        raise ValueError("Zu viele Angebots-PDFs mit dieser Nummer.")
+    return name
 
 
 def aus_chat_eingang_lesen(datei: str):
