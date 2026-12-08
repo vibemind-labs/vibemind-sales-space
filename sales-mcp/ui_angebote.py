@@ -66,7 +66,8 @@ def _datum(text) -> str:
             if zone is not None and d.tzinfo is not None:
                 d = d.astimezone(zone)
             d = d.date()
-    except ValueError:
+    except (ValueError, OverflowError):
+        # OverflowError: astimezone an den Raendern des Kalenders (Jahr 1, Jahr 9999).
         return ""
     return d.strftime("%d.%m.%Y")
 

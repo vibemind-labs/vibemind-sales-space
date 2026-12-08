@@ -249,18 +249,38 @@ def test_client_zeitlimit(verbunden, monkeypatch):
         langsam.server_close()
 
 
-def test_client_schluessel_folgt_keiner_umleitung(verbunden):
+def test_client_folgt_keiner_umleitung(verbunden):
+    """Die Abrechnung leitet nie um (Review Aufgabe 10, M1). Jede 30x ist `unbekannt`, und das
+    zweite Ziel bekommt gar keine Anfrage: weder den Schluessel noch einen still zum GET
+    gewordenen POST."""
     zweite = _Attrappe()
     try:
-        verbunden.antwort = (302, b"", {"Location": f"{zweite.url}/woanders"})
-        assert abrechnung_client.angebote(LEAD) == []
-        assert verbunden.anfragen[0]["koepfe"]["Authorization"] == f"Bearer {SCHLUESSEL}"
-        (a,) = zweite.anfragen
-        assert a["pfad"] == "/woanders"
-        assert "Authorization" not in a["koepfe"]
-        assert SCHLUESSEL not in json.dumps(a["koepfe"])
+        for status in (301, 302, 303, 307, 308):
+            verbunden.anfragen.clear()
+            verbunden.antwort = (status, b"", {"Location": f"{zweite.url}/woanders"})
+            f = _fehler_von(lambda: abrechnung_client.angebote(LEAD))
+            assert (f.art, f.status) == ("unbekannt", status)
+            assert verbunden.anfragen[0]["koepfe"]["Authorization"] == f"Bearer {SCHLUESSEL}"
+            f = _fehler_von(lambda: abrechnung_client.vertrag_unterschreiben(AID, LEAD, "mira", None))
+            assert (f.art, f.status) == ("unbekannt", status)
+        assert zweite.anfragen == []
     finally:
         zweite.stoppen()
+
+
+def test_client_schliesst_die_fehlerantwort(verbunden, monkeypatch):
+    """Review M2: die gelesene Fehlerantwort wird geschlossen."""
+    gesehen = []
+    original = abrechnung_client._http_fehler
+
+    def beobachten(e):
+        gesehen.append(e)
+        return original(e)
+    monkeypatch.setattr(abrechnung_client, "_http_fehler", beobachten)
+    verbunden.antwort = (404, b'{"fehler": "x"}', {})
+    _fehler_von(lambda: abrechnung_client.angebote(LEAD))
+    (e,) = gesehen
+    assert e.fp is None or e.fp.closed
 
 
 # --- Oberflaeche ---------------------------------------------------------------------------
@@ -445,6 +465,15 @@ def test_reiter_angebote_fremdtext_escaped(mensch, eingerichtet, monkeypatch):
     assert "&lt;b&gt;x&lt;/b&gt;" in h
     assert "<b>x</b>" not in h
     assert "<i>p</i>" not in h and "<u>s</u>" not in h and "<s>" not in h
+
+
+def test_reiter_angebote_datum_extremwert(mensch, eingerichtet, monkeypatch):
+    """Review M4: ein Zeitpunkt, den `astimezone` nicht darstellen kann, wird leer, kein 500."""
+    _liefern(monkeypatch, [_angebot(vertrag={"id": "v-9", "unterschrieben_am": "0001-01-01T00:00:00+14:00",
+                                             "weitergabe": "erledigt"})])
+    h = _seite(mensch, _lead())
+    assert "Vertrag unterschrieben" in h
+    assert ui_angebote._datum("9999-12-31T23:59:59-14:00") == ""
 
 
 def test_lesen_sieht_keinen_knopf(monkeypatch, leer, eingerichtet):

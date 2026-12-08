@@ -17,7 +17,8 @@ _UI = None
 
 
 def binden(ui_modul) -> None:
-    """Merkt sich das laufende ui-Modul (aus `routen(ui)` aufgerufen)."""
+    """Merkt sich das laufende ui-Modul (aus `routen(ui)` aufgerufen). Der letzte Aufruf gewinnt;
+    alle Aufrufer (`ui_werkbank.routen`, `ui_angebote.routen`) uebergeben dasselbe ui-Modul."""
     global _UI
     _UI = ui_modul
 

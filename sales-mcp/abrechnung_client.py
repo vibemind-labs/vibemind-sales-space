@@ -8,8 +8,9 @@ Sales spricht die Abrechnung nur ueber HTTP an, nie ueber ihre Tabellen. Zwei We
 Die Adresse steht in ABRECHNUNG_URL: https://... (der Weg ueber das Tailnet, Entscheidung 10)
 oder http://127.0.0.1:<port> (nur am selben Rechner). Der Programm-Schluessel steht in einer
 Datei, deren Pfad ABRECHNUNG_SCHLUESSEL_DATEI nennt (Entscheidung 11); sie wird bei jedem
-Aufruf neu gelesen. Der Schluessel geht als `Authorization: Bearer` mit und folgt keiner
-Umleitung. Er steht in keiner Meldung, in keiner Ausnahmekette und in keinem Log.
+Aufruf neu gelesen. Der Schluessel geht als `Authorization: Bearer` mit. Der Client folgt keiner
+Umleitung: die Abrechnung leitet nie um, jede 30x ist `unbekannt`, und das andere Ziel bekommt
+keine Anfrage. Der Schluessel steht in keiner Meldung, in keiner Ausnahmekette und in keinem Log.
 
 Nur `ui_angebote` ruft diesen Client (tests/test_abrechnung_kein_werkzeug.py). Kein Werkzeug
 des Agenten erreicht ihn: einen Vertrag traegt nur ein Mensch ein.
@@ -96,6 +97,18 @@ def eingerichtet() -> bool:
     return _url() is not None and _schluessel() is not None
 
 
+class _KeineUmleitung(urllib.request.HTTPRedirectHandler):
+    """Folgt keiner Umleitung (Review Aufgabe 10, M1). Ohne neue Anfrage wird die 30x zur
+    HTTPError und damit `unbekannt`: eine fremde Antwort wird nie als Angebotsliste gezeigt, und
+    ein POST wird nie still zum GET."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OEFFNER = urllib.request.build_opener(_KeineUmleitung)
+
+
 def _anfrage(methode: str, pfad: str, daten: dict | None, zeitlimit: float):
     url, schluessel = _url(), _schluessel()
     if url is None or schluessel is None:
@@ -106,8 +119,8 @@ def _anfrage(methode: str, pfad: str, daten: dict | None, zeitlimit: float):
         if koerper is not None:
             req.add_header("Content-Type", "application/json")
         req.add_header("Accept", "application/json")
-        # Der Schluessel folgt keiner Umleitung: urllib gibt normale Koepfe bei einem 30x an das
-        # neue Ziel weiter, "unredirected" Koepfe nicht (wie pult_http).
+        # Zweite Sicherung zu _KeineUmleitung: "unredirected" Koepfe gaebe urllib bei einer 30x
+        # nie an ein neues Ziel weiter (wie pult_http).
         req.add_unredirected_header("Authorization", f"Bearer {schluessel}")
     except ValueError:
         # Was urllib ablehnt, traegt den Wert im Text; geworfen wird erst nach dem Block, damit
@@ -123,7 +136,7 @@ def _senden(req: urllib.request.Request, zeitlimit: float):
     an der AbrechnungFehler keine Ausnahme mit Anfrage, Kopf oder Antwort."""
     fehler: AbrechnungFehler | None = None
     try:
-        with urllib.request.urlopen(req, timeout=zeitlimit) as r:
+        with _OEFFNER.open(req, timeout=zeitlimit) as r:
             inhalt = r.read()
         try:
             return json.loads(inhalt)
@@ -146,6 +159,10 @@ def _http_fehler(e: urllib.error.HTTPError) -> AbrechnungFehler:
         koerper = json.loads(e.read() or b"{}")
     except (ValueError, OSError, http.client.HTTPException):
         koerper = {}
+    finally:
+        # Review M2: die gelesene Antwort schliessen, sonst bleibt die Verbindung offen.
+        if getattr(e, "fp", None) is not None:
+            e.close()
     grund = koerper.get("fehler", "") if isinstance(koerper, dict) else ""
     if not isinstance(grund, str):
         grund = ""
