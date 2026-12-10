@@ -2,7 +2,8 @@
 
 Bis zum 07.12.2026 lagen sie in `ui_werkbank.routen` (Ja/Nein zu Uebergaben aus Rowboat). Seit
 Pipeline Teil D (Entscheidung 13) braucht auch der Reiter „Angebote“ sie; damit es nur EINE
-Fassung gibt, stehen sie hier, wortgleich umgezogen.
+Fassung gibt, stehen sie hier, wortgleich umgezogen. Seit dem Selbstlauf der Werkbank (10.12.2026)
+gibt es `ui_werkbank` nicht mehr; `ui_angebote` ist der einzige Nutzer.
 
 Die Funktionen lesen ihre Einstellungen (UI_SESSION_SECRET, UI_BASIS_URL, ERLAUBTE_HOSTS, PORT)
 aus dem laufenden ui-Modul. Das bekommen sie ueber `binden(ui)` aus `routen(ui)` der Module, die
@@ -18,7 +19,7 @@ _UI = None
 
 def binden(ui_modul) -> None:
     """Merkt sich das laufende ui-Modul (aus `routen(ui)` aufgerufen). Der letzte Aufruf gewinnt;
-    alle Aufrufer (`ui_werkbank.routen`, `ui_angebote.routen`) uebergeben dasselbe ui-Modul."""
+    alle Aufrufer (heute nur `ui_angebote.routen`) uebergeben dasselbe ui-Modul."""
     global _UI
     _UI = ui_modul
 

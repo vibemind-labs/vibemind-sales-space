@@ -22,7 +22,6 @@ import psycopg
 from starlette.responses import RedirectResponse
 from starlette.routing import Route
 
-import auftrag_buch
 import freigabe_eingang as fe
 import post_anweisung
 import post_struktur
@@ -43,7 +42,6 @@ _ART_NAME = {
     "selbstbild_rueckfrage": "Selbstbild-Rückfragen",
     "kursfreigabe": "Kursfreigaben",
     "entwurf": "Entwürfe",
-    "marketing_video": "Videos",
     "post_anweisung": "Mails mit Anweisung an eine KI",
     "agent_schritt": "Agenten-Schritte",
 }
@@ -53,7 +51,6 @@ _ART_NAME = {
 REITER = (("debugger_pr", "technik", "debugger", "Debugger-PRs"),
           ("selbstbild_rueckfrage", "technik", "rueckfragen", "Rückfragen"),
           ("kursfreigabe", "kurse", None, "Kursfreigaben"),
-          ("marketing_video", "marketing", "video", "Videos"),
           ("post_anweisung", "nachrichten", "anweisung", "Mails mit Anweisung an eine KI"),
           ("agent_schritt", "technik", "agenten", "Agenten-Schritte"))
 # Arten, die nur der Besitzer der Post sieht und entscheidet (Ein Container = ein Nutzer):
@@ -70,9 +67,6 @@ _HINWEISE = {
     "geschlossen": ("warnung", "Dieser Eintrag ist schon abgeschlossen. Es wurde kein Auftrag angelegt."),
     "abgewiesen": ("warnung", "Der Auftrag wurde abgewiesen (falsche Art oder es läuft schon einer). "
                               "Nichts wurde getan."),
-    "freigegeben": ("hinweis", "Video freigegeben."),
-    "neu_gebaut": ("warnung", "Das Video wird gerade neu gebaut – bitte die neue Fassung freigeben."),
-    "buch": ("warnung", "Das Auftragsbuch ist gerade nicht erreichbar. Nichts wurde getan."),
     "quelle": ("warnung", "Die Quelle des Eintrags ist nicht lesbar. Nichts wurde getan."),
     "anweisung_freigegeben": ("hinweis", "Die Mail ist für den Agenten freigegeben."),
     "anweisung_gesperrt": ("hinweis", "Die Mail bleibt für den Agenten gesperrt."),
@@ -188,13 +182,10 @@ def _karte(ui, e: dict, auftrag: dict | None, darf: bool) -> str:
         return "".join(teile)
     if e.get("link"):
         text = ("auf GitHub ansehen" if art == "debugger_pr"
-                else "Ansehen und herunterladen" if art == "marketing_video"
                 else "Mail ansehen" if art == "post_anweisung" else "Ansehen")
         teile.append(f'<div><a href="{e_(e["link"])}" target="_blank" rel="noopener">{text}</a></div>')
     if art == "debugger_pr" and details.get("tests") not in (None, ""):
         teile.append(f'<div class="meta">Teststand: {e_(str(details["tests"])[:200])}</div>')
-    if art == "marketing_video":
-        teile.append('<div class="meta">mit KI erstellt</div>')
     if art in fe.NICHT_NACH_ROWBOAT:
         teile.append('<div class="meta">Bleibt hier, geht nicht nach Rowboat.</div>')
     else:
@@ -223,8 +214,6 @@ def _karte(ui, e: dict, auftrag: dict | None, darf: bool) -> str:
                         for label, text in _LABEL_KNOEPFE]
         elif art == "kursfreigabe":
             knoepfe.append(_knopf(ui, "eingang-kurs", kennung, "Freigabe-Seite schicken"))
-        elif art == "marketing_video":
-            knoepfe.append(_knopf(ui, "eingang-video-freigeben", kennung, "freigeben"))
         knoepfe.append(_knopf(ui, "eingang-verwerfen", kennung, "verwerfen", "gefahr"))
         teile.append(f'<div class="aktionen">{"".join(knoepfe)}</div>')
     teile.append("</div>")
@@ -336,34 +325,6 @@ def routen(ui) -> list:
         return anlegen(request, kennung, "kurs_freigabe_zeigen", {"course_id": kurs_id}, e["art"])
 
     @ui._gesichert_seite
-    async def video_freigeben(request):
-        form, fehler = await formular(request)
-        if fehler is not None:
-            return fehler
-        e = offener(str(form.get("kennung") or ""))
-        if e is None:
-            return ziel("geschlossen", "marketing_video")
-        if e["art"] != "marketing_video":    # nur Videos; alles andere hat seinen eigenen Weg
-            return ziel("abgewiesen", e["art"])
-        # I6: nur freigeben, wenn der Auftrag auf die Freigabe wartet UND der Eintrag die aktuelle Fassung zeigt;
-        # sonst wird das Video gerade neu gebaut, und nichts aendert sich
-        details = e["details"] if isinstance(e["details"], dict) else {}
-        try:
-            laden = os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
-            zeilen = auftrag_buch.eigene(server._q, laden, ["wartet_freigabe"])
-        except Exception as fehler_:  # noqa: BLE001 - nur der Typname ins Log
-            LOG.error("Auftragsbuch nicht lesbar: %s", type(fehler_).__name__)
-            return ziel("buch", "marketing_video")
-        auftrag = next((z for z in zeilen if isinstance(z, dict) and str(z.get("id")) == str(e["quelle_ref"])
-                        and z.get("art") == "video" and z.get("stand") == "wartet_freigabe"), None)
-        ergebnis = auftrag.get("ergebnis") if auftrag and isinstance(auftrag.get("ergebnis"), dict) else {}
-        fassung = ergebnis.get("fassung")
-        if auftrag is None or fassung is None or details.get("fassung") != fassung:
-            return ziel("neu_gebaut", "marketing_video")
-        ok = fe.schliessen_kennung(e["kennung"], "erledigt", ui._ui_akteur(request))
-        return ziel("freigegeben" if ok else "geschlossen", "marketing_video")
-
-    @ui._gesichert_seite
     async def verwerfen(request):
         form, fehler = await formular(request)
         if fehler is not None:
@@ -409,7 +370,6 @@ def routen(ui) -> list:
 
     return [Route("/aktion/eingang-label", label, methods=["POST"]),
             Route("/aktion/eingang-kurs", kurs, methods=["POST"]),
-            Route("/aktion/eingang-video-freigeben", video_freigeben, methods=["POST"]),
             Route("/aktion/eingang-verwerfen", verwerfen, methods=["POST"]),
             Route("/aktion/eingang-stufe2", stufe2, methods=["POST"]),
             Route("/freigaben/post-anweisung", anweisung, methods=["POST"]),

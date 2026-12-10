@@ -379,7 +379,7 @@ def test_schon_vorbereitet_409(client, buch):
 
 
 def test_fuenf_offene_429(client, buch):
-    buch.satz = "Es sind schon 5 Übergaben offen. Bitte erst in Sales entscheiden."
+    buch.satz = video_uebergabe.SATZ_VOLL
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 429 and r.json() == {"fehler": buch.satz}
 
@@ -617,7 +617,9 @@ def test_annahme_tagesgrenze_429(client, buch, satz):
 @pytest.mark.parametrize("ausfall,satz", [
     (psycopg.errors.InsufficientPrivilege("permission denied"),
      "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."),
-    (RuntimeError("Netz weg"), "Ob der Auftrag angelegt wurde, ist unklar. Bitte die Werkbank-Liste prüfen."),
+    # Die Werkbank-Liste in Sales gibt es nicht mehr: der Satz verweist auf das Nachholen (Auftrag-Bote je Takt).
+    (RuntimeError("Netz weg"), "Ob der Auftrag angelegt wurde, ist unklar. Die Übergabe ist gespeichert und wird "
+                               "bei Bedarf automatisch nachgeholt."),
 ])
 def test_annahme_stoerung_503(client, buch, ausfall, satz, caplog):
     buch.ausfall = ausfall
@@ -685,3 +687,18 @@ def test_annahme_vom_boten_wegen_doppelschutz_abgelehnt_mit_link(client, buch, m
     buch.laeuft_fuer = AID
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 409 and r.json() == {"fehler": satz, "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+
+
+def test_compose_gibt_die_marketing_anzeige_weiter():
+    """Ohne MARKETING_ANZEIGE_URL im environment kaeme im Betrieb nie ein Link mit: die Annahme laeuft in sales-ui,
+    die Meldung "Rohvideo fertig" (auftraege_melden) im Werkzeugdienst sales-mcp."""
+    import yaml
+    from pathlib import Path
+    datei = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+    if not datei.exists():  # im Container-Image liegt die Compose-Datei nicht
+        pytest.skip("docker-compose.yml nicht da")
+    dienste = yaml.safe_load(datei.read_text(encoding="utf-8"))["services"]
+    eintrag = "${" + video_uebergabe.MARKETING_ANZEIGE_ENV + ":-}"
+    ui_env = dienste["sales-ui"]["environment"]
+    assert f"{video_uebergabe.MARKETING_ANZEIGE_ENV}={eintrag}" in ui_env
+    assert dienste["sales-mcp"]["environment"][video_uebergabe.MARKETING_ANZEIGE_ENV] == eintrag

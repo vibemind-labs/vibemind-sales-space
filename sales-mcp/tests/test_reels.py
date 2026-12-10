@@ -230,6 +230,14 @@ def test_galerie_reiter_und_vorgabe(angemeldet, pult):
     assert f'href="/marketing/reels/{AID_FEHLER}"' in s and f'href="/marketing/reels/{AID_LAEUFT}"' not in s
 
 
+def test_reels_ohne_lange_videos_knopf(angemeldet, pult):
+    """Werkbank im Selbstlauf: lange Videos werden in Marketing gebaut und geprueft; die Reels-Seite verweist nicht
+    mehr auf eine Werkbank-Liste in Sales."""
+    s = rumpf(get(angemeldet, "/marketing/reels"))
+    assert '<a class="knopf" href="/marketing/reels/neu">Neues Reel</a>' in s
+    assert "Lange Videos" not in s and "/marketing/werkbank" not in s
+
+
 def test_galerie_ohne_laufende_kein_refresh(angemeldet, pult):
     pult.auftraege = [a for a in pult.auftraege if a["status"] not in ("offen", "in_arbeit")]
     assert 'http-equiv="refresh"' not in get(angemeldet, "/marketing/reels").text

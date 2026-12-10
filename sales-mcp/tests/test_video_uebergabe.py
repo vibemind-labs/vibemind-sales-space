@@ -151,7 +151,8 @@ def test_sechste_offene_uebergabe_429(buch):
     assert vorbereiten(hook="Hook 6") == vu.Anlage("", vu.SATZ_VOLL, None)
     assert vu.verwerfen(eine_id(), "mira")
     assert vorbereiten(hook="Hook 7")[1] is None                 # Platz ist wieder frei
-    assert vu.SATZ_VOLL == "Es sind schon 5 Übergaben offen. Bitte erst in Sales entscheiden."
+    # In Sales wird nichts mehr entschieden (Werkbank im Selbstlauf): offene Uebergaben holt der Auftrag-Bote nach.
+    assert vu.SATZ_VOLL == "Es sind schon 5 Übergaben offen. Sie werden nachgeholt, bitte später noch einmal."
 
 
 def test_abgelaufene_zaehlen_nicht_zur_grenze(buch):
@@ -627,3 +628,67 @@ def test_log_doppelschutz_nennt_den_auftrag_nicht_als_uebergabe(buch, caplog):
         vorbereiten()
     zeilen = [r.getMessage() for r in caplog.records if "status=laeuft" in r.getMessage()]
     assert zeilen and all(f"auftrag={aid[:8]}" in z and "id=" not in z for z in zeilen)
+
+
+# --- Lesefunktion fuer den Marketing-Chat (db/video-uebergabe.sql) ----------------------------------------------
+# Umgezogen aus test_video_uebergabe_ui.py (Werkbank im Selbstlauf, 10.12.2026: die Werkbank-Seite in Sales ist weg).
+# Die SQL-Funktion bleibt: der Marketing-Chat liest sie weiter (api/chat_lesen.py).
+
+def _fuer_marketing(firma: str) -> list[dict]:
+    """Die Funktion darf nur der Eigentuemer und die Rolle marketing ausfuehren, nie sales_app
+    (siehe test_marketing_funktion_kuerzt_und_ist_abgesichert). Die CI verbindet als Eigentuemer,
+    eine Suite auf der VM als sales_app: dort werden die Aufruf-Tests uebersprungen statt rot."""
+    (r,) = server._q("select has_function_privilege(current_user, "
+                     "'sales_test.video_uebergaben_fuer_marketing(text)', 'execute') as darf")
+    if not r["darf"]:
+        pytest.skip("Lesefunktion fuer Marketing: Aufruf nur als Eigentuemer/marketing (CI), nicht als sales_app")
+    return server._q("select * from sales_test.video_uebergaben_fuer_marketing(%s)", (firma,))
+
+
+def test_sales_code_ruft_die_marketing_funktion_nie_auf():
+    """sales_app darf die Funktion nicht ausfuehren. Riefe sales-ui sie je auf, waere die
+    echte Seite nach einem Neubau kaputt (permission denied), waehrend die CI als Eigentuemer
+    gruen bliebe. Darum: kein Modul ausser den Tests nennt sie."""
+    wurzel = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    treffer = []
+    for name in sorted(os.listdir(wurzel)):
+        if name.endswith(".py"):
+            with open(os.path.join(wurzel, name), encoding="utf-8") as datei:
+                if "video_uebergaben_fuer_marketing" in datei.read():
+                    treffer.append(name)
+    assert treffer == []
+
+
+def test_marketing_funktion_liefert_nur_eigene_offene_und_aendert_nichts():
+    for ueber in ({"firma": "beispielfirma", "pfad": "a.html"},
+                  {"firma": "andere-firma", "pfad": "b.html", "thema": "Fremdes Thema"},
+                  {"firma": None, "pfad": "c.html", "thema": "Ohne Firma", "hook": "nicht zeigen"},
+                  {"firma": "beispielfirma", "pfad": "d.html", "thema": "Zu alt"}):
+        assert vorbereiten(**ueber).satz is None
+    server._q("update video_uebergabe set erstellt_am = now() - interval '25 hours' "
+              "where konzept->>'thema' = 'Zu alt' returning id")
+    vorher = server._q("select id, status, erstellt_am from video_uebergabe order by id")
+    zeilen = _fuer_marketing("beispielfirma")
+    assert server._q("select id, status, erstellt_am from video_uebergabe order by id") == vorher
+    eigene = [z for z in zeilen if not z["firma_fehlt"]]
+    ohne = [z for z in zeilen if z["firma_fehlt"]]
+    assert [z["thema"] for z in eigene] == ["KI im Vertrieb"]
+    assert eigene[0]["stufen"] == 2 and eigene[0]["szenen"] == 8 and eigene[0]["minuten"] == "4"
+    assert len(ohne) == 1 and ohne[0]["thema"] is None and ohne[0]["hook"] is None
+    assert set(zeilen[0]) == {"id", "erstellt_am", "alter_s", "thema", "minuten", "stufen", "szenen", "zielgruppe",
+                              "hook", "kernaussage", "abschluss", "fehler", "schon_uebergeben", "firma_fehlt"}
+
+
+def test_marketing_funktion_kuerzt_und_ist_abgesichert():
+    # Erst die Absicherung (laeuft unter jeder Rolle), dann der Aufruf (nur Eigentuemer).
+    (p,) = server._q("select prosecdef, provolatile, proconfig from pg_proc "
+                     "where proname = 'video_uebergaben_fuer_marketing' "
+                     "and pronamespace = 'sales_test'::regnamespace")
+    assert p["prosecdef"] is True and p["provolatile"] == "s"
+    assert any(c.startswith("search_path=") for c in p["proconfig"])
+    (r,) = server._q("select has_function_privilege('sales_app', "
+                     "'sales_test.video_uebergaben_fuer_marketing(text)', 'execute') as darf")
+    assert r["darf"] is False
+    assert vorbereiten(firma="beispielfirma", hook="h" * 900).satz is None
+    (z,) = _fuer_marketing("beispielfirma")
+    assert len(z["hook"]) == 300

@@ -19,9 +19,12 @@ sichert zusaetzlich auftrag.sales_gemeldet (liefert nur True, wenn der Stand wir
 
 Videos (art == "video", Video-Werkbank): zusaetzlich zum Endstand je Anlass eine Zeile, jede genau einmal. Die
 Hinweise kommen schon im Stand `in_arbeit` (die Gliederung entsteht dort, M1); im Stand `erzeugt` meldet eine Zeile
-einmal, dass der Auftrag-Bote das Video nicht in die Freigabe stellen kann (ergebnis.freigabe_problem, I2). Die
-Markierung ist EIN Objekt `ergebnis.werkbank_gemeldet` = {runde, erinnert, hinweise: [key...], freigabe_fassung,
-freigabe_problem},
+einmal, dass der Auftrag-Bote das Video nicht in die Freigabe stellen kann (ergebnis.freigabe_problem, I2). Seit der
+Werkbank im Selbstlauf (10.12.2026): im Stand `werkbank` einmal je Fassung "Rohvideo fertig" mit dem Link auf die
+Werkbank-Seite in Marketing (video_uebergabe.werkbank_link), in `wartet_freigabe` einmal je Fassung "Entwuerfe warten
+in Sales"; der Endtext `fertig` ist "ist gesendet." ohne Sales-Link. Die
+Markierung ist EIN Objekt `ergebnis.werkbank_gemeldet` = {runde, erinnert, hinweise: [key...], rohvideo_fassung,
+freigabe_fassung, freigabe_problem},
 das `melden` ganz ueber ergebnis_mischen schreibt - und zwar je Zeile erst NACH dem Schreiben der vorigen: schlaegt
 das Markieren einer Zeile fehl, entfaellt genau diese (sie kommt beim naechsten Aufruf), und keine andere Zeile
 wird dabei mitmarkiert. Markiert wird VOR dem Ausliefern: geht die Antwort danach verloren, ist die Zeile weg,
@@ -31,12 +34,12 @@ nie doppelt. Die Beschreibung des Betreibers (eingabe.beschreibung) steht nie in
 from __future__ import annotations
 
 import logging
-import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 import auftrag_buch
+import video_uebergabe
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +91,7 @@ def _offene_kanalfehler(ergebnis: dict, gemeldet: list[str]) -> dict[str, str]:
 def _endtext(a: dict, ergebnis: dict, offen: dict[str, str]) -> str:
     kopf, stand = _kopf(a), a["stand"]
     if a.get("art") == "video" and stand in ("fertig", "abgebrochen"):
-        return _video_endtext(a, kopf, stand)
+        return _video_endtext(kopf, stand)
     if stand == "fertig":
         eintraege = [f"{k}: {v}" for k, v in _dict(ergebnis.get("beitraege")).items()]
         if len(eintraege) > MAX_LINKS:
@@ -110,16 +113,11 @@ def _endtext(a: dict, ergebnis: dict, offen: dict[str, str]) -> str:
     return text
 
 
-def _basis() -> str:
-    return os.environ.get("UI_BASIS_URL", "").strip().rstrip("/")
-
-
-def _video_endtext(a: dict, kopf: str, stand: str) -> str:
+def _video_endtext(kopf: str, stand: str) -> str:
+    # Werkbank im Selbstlauf: kein Sales-Link und kein Download mehr, das Video liegt in Marketing.
     if stand == "abgebrochen":
         return f"{kopf} wurde verworfen."
-    basis = _basis()
-    return (f"{kopf} ist freigegeben. Download: {basis}/marketing/werkbank/{a['id']}/video" if basis
-            else f"{kopf} ist freigegeben.")
+    return f"{kopf} ist gesendet."
 
 
 def _zeit(wert) -> datetime | None:
@@ -176,13 +174,20 @@ def _video_zeilen(a: dict, ergebnis: dict, jetzt: datetime) -> list[tuple[str, s
         zeilen.append((aid, "werkbank_freigabe_problem",                # I2: der Auftrag-Bote kommt nicht weiter
                        f"{kopf} ist fertig, kann aber nicht in die Freigabe gestellt werden – bitte Einstellung prüfen.",
                        (gemeldet, lambda m, problem=problem: {**m, "freigabe_problem": problem})))
-    fassung = ergebnis.get("fassung") or 0
-    kennung = str(ergebnis.get("freigabe") or "")
-    if stand == WARTET and kennung and gemeldet.get("freigabe_fassung") != fassung:
-        basis = _basis()
-        text = (f"{kopf} ist fertig und wartet in /freigaben: {basis}/freigaben#{kennung}" if basis
-                else f"{kopf} ist fertig und wartet in /freigaben.")
-        zeilen.append((aid, "werkbank_freigabe", text,
+    fassung = _zahl(ergebnis.get("fassung"))
+    # Werkbank im Selbstlauf: das Rohvideo einer Fassung liegt in Marketing (Stand werkbank), einmal je Fassung.
+    # Geht der Auftrag mit derselben Fassung zurueck (kein Kanal nahm das Video), kommt keine zweite Zeile.
+    if stand == WERKBANK and fassung > 0 and gemeldet.get("rohvideo_fassung") != fassung:
+        link = video_uebergabe.werkbank_link(aid)
+        text = (f"{kopf}: Das Rohvideo (Fassung {fassung}) ist fertig. Ansehen und verbessern: {link}" if link
+                else f"{kopf}: Das Rohvideo (Fassung {fassung}) ist fertig. Ansehen und verbessern in Marketing.")
+        zeilen.append((aid, "werkbank_rohvideo", text,
+                       (gemeldet, lambda m, fassung=fassung: {**m, "rohvideo_fassung": fassung})))
+    # Nach "Fertig, an Sales" legt der Auftrag-Bote die Kanal-Entwuerfe an (ergebnis.entwuerfe): einmal je Fassung.
+    # Ein Altbestand aus dem Freigabe-Eingang (nur ergebnis.freigabe, keine Entwuerfe) schweigt, bis der Bote ihn
+    # umgestellt hat.
+    if stand == WARTET and _dict(ergebnis.get("entwuerfe")) and gemeldet.get("freigabe_fassung") != fassung:
+        zeilen.append((aid, "werkbank_entwuerfe", f"{kopf}: Die Entwürfe warten in Sales auf Senden.",
                        (gemeldet, lambda m, fassung=fassung: {**m, "freigabe_fassung": fassung})))
     return zeilen
 

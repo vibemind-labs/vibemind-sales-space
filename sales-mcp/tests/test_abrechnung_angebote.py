@@ -21,7 +21,6 @@ import server  # noqa: E402
 import ui  # noqa: E402
 import ui_angebote  # noqa: E402
 import ui_wachen  # noqa: E402
-import ui_werkbank  # noqa: E402
 
 from starlette.testclient import TestClient  # noqa: E402
 
@@ -492,13 +491,15 @@ def test_lesen_sieht_keinen_knopf(monkeypatch, leer, eingerichtet):
     assert _formulare(h, "/kontakte/angebote/vertrag") == []
 
 
-def test_werkbank_wachen_unveraendert():
-    quelle = inspect.getsource(ui_werkbank)
+def test_wachen_nur_in_ui_wachen():
+    # Seit dem Selbstlauf der Werkbank (10.12.2026) ist ui_angebote der einzige Nutzer der Wachen.
+    quelle = inspect.getsource(ui_angebote)
     for name in ("anmeldung_aktiv", "gleiche_herkunft", "_herkunft", "eigene_herkuenfte"):
         assert f"def {name}(" not in quelle, name
         assert callable(getattr(ui_wachen, name))
     assert "ui_wachen.gleiche_herkunft(request)" in quelle
     assert "ui_wachen.anmeldung_aktiv(request)" in quelle
+    assert "ui_wachen.binden(ui)" in quelle
 
 
 class _Anfrage:

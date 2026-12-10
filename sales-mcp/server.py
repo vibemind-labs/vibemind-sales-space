@@ -10926,8 +10926,8 @@ def auftrag_geben(art: str, thema: str, kanaele: str = "", beschreibung: str = "
 def auftraege_melden() -> str:
     """Meldungen zu den Reel- und Video-Auftraegen des Betreibers (Reel: online mit Links, verworfen,
     gescheitert, nicht rechtzeitig fertig, Kanal ging nicht raus, wartet seit 2 Tagen auf Freigabe;
-    Video: wie viele Eintraege in Rowboat warten, Erinnerung nach 2 Tagen, Hinweise, fertig zur
-    Freigabe, freigegeben mit Download, verworfen, gescheitert).
+    Video: wie viele Eintraege in Rowboat warten, Erinnerung nach 2 Tagen, Hinweise, Rohvideo fertig
+    mit Link nach Marketing, Entwuerfe warten in Sales, gesendet, verworfen, gescheitert).
 
     Gibt {"meldungen": [Satz, ...]} zurueck. Schicke JEDEN Satz GENAU EINMAL und woertlich an den
     Betreiber: das Werkzeug merkt sich beim Aufruf, was es geliefert hat, ein zweiter Aufruf liefert

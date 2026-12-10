@@ -2886,6 +2886,72 @@ def test_medien_datei_streamt_eigenes_werkbank_video_ueber_15_mib(monkeypatch):
         assert r.status_code == 404 and not r.content.startswith(b"MP4-"), name
 
 
+# Umgezogen aus test_werkbank_ui.py (Werkbank im Selbstlauf, 10.12.2026: die Werkbank-Seite in Sales ist weg). Ein
+# Clip der Werkbank kommt nie ueber /medien/datei, in keiner Lesart seines Namens, auch nicht aus dem Medienordner.
+WB_CLIP = "wb-0123abcd-s03-f1.mp4"
+
+
+def test_alte_medienroute_sperrt_werkbankdateien_aber_nicht_reels(tmp_path, monkeypatch):
+    medien_ordner, erzeugt = tmp_path / "media", tmp_path / "erzeugt"
+    medien_ordner.mkdir()
+    erzeugt.mkdir()
+    monkeypatch.setattr(server.medien, "MEDIA_VERZEICHNIS", str(medien_ordner))
+    monkeypatch.setattr(server.medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
+    (medien_ordner / "vid-0123abcd-herbst.mp4").write_bytes(b"x" * 64)
+    (medien_ordner / WB_CLIP).write_bytes(b"x" * 64)
+    (erzeugt / WB_CLIP).write_bytes(b"x" * 64)               # auch im Erzeugt-Ordner
+    assert _get("/medien/datei/vid-0123abcd-herbst.mp4").status_code == 200
+    assert _get(f"/medien/datei/{WB_CLIP}").status_code == 404
+
+
+@pytest.mark.parametrize("pfad", [
+    f"/medien/datei/{WB_CLIP}", f"/medien/datei/%20{WB_CLIP}", f"/medien/datei/{WB_CLIP}%20",
+    f"/medien/datei/%20{WB_CLIP}%0A", f"/medien/datei/{WB_CLIP.upper()}", "/medien/datei/WB-0123ABCD-S03-F1.MP4",
+    f"/medien/datei/{WB_CLIP[:3]}%30{WB_CLIP[4:]}", "/medien/datei/%77b-0123abcd-s03-f1.mp4",
+    "/medien/datei/%2577b-0123abcd-s03-f1.mp4", "/medien/datei/wb-0123abcd-s03-f1.mp4%2f",
+    f"/medien/datei/%0d{WB_CLIP}"])
+def test_alte_medienroute_sperrt_jede_lesart_des_werkbanknamens(tmp_path, monkeypatch, pfad):
+    medien_ordner, erzeugt = tmp_path / "media", tmp_path / "erzeugt"
+    medien_ordner.mkdir()
+    erzeugt.mkdir()
+    monkeypatch.setattr(server.medien, "MEDIA_VERZEICHNIS", str(medien_ordner))
+    monkeypatch.setattr(server.medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
+    (medien_ordner / WB_CLIP).write_bytes(b"x" * 64)
+    (erzeugt / WB_CLIP).write_bytes(b"x" * 64)
+    r = CLIENT.get(pfad, headers={"host": HOST_OK}, follow_redirects=False)
+    assert r.status_code in (404, 307) and r.content != b"x" * 64     # 307: Starlette schreibt den Pfad um, ohne Datei
+
+
+AID_WB = "0123abcd-4444-4444-4444-444444444444"
+
+
+@pytest.mark.parametrize("methode, pfad", [
+    ("GET", "/marketing/werkbank"), ("GET", f"/marketing/werkbank/{AID_WB}"),
+    ("GET", f"/marketing/werkbank/{AID_WB}/video"), ("GET", f"/marketing/werkbank/{AID_WB}/szene/3"),
+    ("GET", "/marketing/werkbank/v/wb-abcdefghij"), ("GET", "/marketing/werkbank/kopieren.js"),
+    ("GET", "/marketing/werkbank/datei/wb-0123abcd-video-f1.mp4"),
+    ("POST", "/aktion/werkbank-uebergabe-ja"), ("POST", "/aktion/werkbank-uebergabe-nein"),
+    ("POST", "/aktion/werkbank-wunsch"), ("POST", "/aktion/werkbank-urteil"), ("POST", "/aktion/werkbank-nochmal"),
+    ("POST", "/aktion/werkbank-oeffnen"), ("POST", "/aktion/werkbank-neu-schreiben"),
+    ("POST", "/aktion/werkbank-neu-bauen"), ("POST", "/aktion/werkbank-hf-urteil"),
+    ("POST", "/aktion/werkbank-hf-nochmal"), ("POST", "/aktion/werkbank-hf-ohne"),
+    ("POST", "/aktion/eingang-video-freigeben")])
+def test_kein_werkbank_routen_mehr(tmp_path, monkeypatch, methode, pfad):
+    """Werkbank im Selbstlauf: geprueft und verbessert wird in Marketing. Sales hat keine Werkbank-Seite, keine
+    Ja/Nein-Aktionen zu Uebergaben und keine Video-Freigabe mehr. Das Video selbst liegt weiter im Erzeugt-Ordner,
+    die Werkbank-Dateiroute liefert es trotzdem nicht."""
+    monkeypatch.setattr(server.medien, "ERZEUGT_VERZEICHNIS", str(tmp_path))
+    (tmp_path / "wb-0123abcd-video-f1.mp4").write_bytes(b"MP4-video")
+    if methode == "GET":
+        r = CLIENT.get(pfad, headers={"host": HOST_OK}, follow_redirects=False)
+    else:
+        r = CLIENT.post(pfad, data={"csrf": ui.CSRF_TOKEN, "id": AID_WB, "aid": AID_WB, "kennung": "fg-abcdefghij"},
+                        headers={"host": HOST_OK}, follow_redirects=False)
+    assert r.status_code == 404, (pfad, r.status_code)
+    assert b"MP4-video" not in r.content
+    assert not hasattr(ui, "ui_werkbank")
+
+
 def test_loeschen_zeigt_erst_die_warnseite(medienordner):
     (medienordner / "bild.png").write_bytes(b"x" * 64)
     antwort = _post("/medien/loeschen",

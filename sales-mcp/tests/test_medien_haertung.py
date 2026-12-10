@@ -199,3 +199,37 @@ def test_werkbank_video_auf_beitragskanaelen_bis_200_mib(tmp_path, monkeypatch):
         assert basis is None and "MB gross" in fehler, (name, kanal)
     assert "hoechstens 200 MB" in medien.pruefe_anhang("wb-0123abcd-video-f3.mp4", beitragskanal=True)[1]
     assert "hoechstens 15 MB" in medien.pruefe_anhang(WB_VIDEO)[1]
+
+
+# Umgezogen aus test_werkbank_ui.py und test_werkbank_hf_ui.py (Werkbank im Selbstlauf, 10.12.2026: die
+# Werkbank-Seite in Sales ist weg, ihre Tests mit ihr). Was davon das Modul `medien` prueft, bleibt hier.
+WB_CLIP = "wb-0123abcd-s03-f1.mp4"
+
+
+def test_werkbankdatei_ist_kein_medium():
+    assert medien.verborgen(WB_CLIP) and medien.verborgen(WB_VIDEO)
+    assert medien.verborgen("wb-0123abcd-s100-f12.mp4")
+    for name in ("wb-0123abcd-s3-f1.mp4", "wb-0123abcd-s03-f1.mov", "wb-0123ABCD-s03-f1.mp4", "wb-0123abcd-x-f1.mp4"):
+        assert not medien.werkbankdatei(name)
+    assert medien.pruefe_anhang(WB_CLIP)[0] is None
+
+
+def test_medien_werkbankname_verdaechtig():
+    assert medien.werkbankname_verdaechtig(f" {WB_CLIP} ") and medien.werkbankname_verdaechtig(WB_CLIP.upper())
+    assert medien.werkbankname_verdaechtig("%77b-0123abcd-s03-f1.mp4")
+    assert not medien.werkbankname_verdaechtig("vid-0123abcd-herbst.mp4") and not medien.werkbankname_verdaechtig("")
+
+
+def test_verborgen_auch_bei_grossschreibung():
+    assert medien.verborgen("WB-0123ABCD-S03-F1.MP4") and medien.verborgen(WB_CLIP)
+
+
+def test_uebergang_und_standbild_sind_kein_medium_und_kein_fertiges_video():
+    start, ende, clip = "wb-0123abcd-s02-f0-z.jpg", "wb-0123abcd-s03-f1-a.jpg", "wb-0123abcd-h03-f1.mp4"
+    for name in (clip, start, ende, "wb-0123abcd-h100-f12.mp4"):
+        assert medien.verborgen(name) and medien.werkbank_hf_datei(name) and medien.werkbankname_verdaechtig(name)
+        assert medien.pruefe_anhang(name)[0] is None
+        assert not medien.werkbankdatei(name)          # der Bote nimmt sie nie als fertiges Video eines Auftrags
+    assert medien.werkbankname_verdaechtig("WB-0123ABCD-H03-F1.MP4") and medien.werkbankname_verdaechtig(" " + start)
+    for name in ("wb-0123abcd-h3-f1.mp4", "wb-0123abcd-s02-f0-m.jpg", "wb-0123abcd-s02-f0-z.png", "urlaub-z.jpg"):
+        assert not medien.werkbank_hf_datei(name)

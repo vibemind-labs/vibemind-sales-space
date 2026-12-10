@@ -7,7 +7,7 @@ offenen Zahlen; leere Reiter blass, aber sichtbar. Nur die Anordnung ändert
 sich: Freigeben, Ablehnen, Bearbeiten bleiben, wie sie sind.
 
   Nachrichten  E-Mail · WhatsApp · LinkedIn · Mails aufräumen   (Vorgabe)
-  Marketing    LinkedIn-Beiträge · Kanäle · Newsletter · Marketing-Pult · Videos
+  Marketing    LinkedIn-Beiträge · Kanäle · Newsletter · Marketing-Pult
   Bewerbungen
   Kurse
   Technik      Debugger-PRs · Rückfragen
@@ -207,33 +207,38 @@ def test_kanal_beitrag_bekommt_seinen_unterreiter_unter_marketing():
     seite = _get("/freigaben?tab=marketing").text
     unter = [(n, z) for n, z, _, _ in _unterreiter(seite)]
     # Unverbundene Kanaele ohne Inhalt bleiben weg (wie bisher die Bloecke).
-    # „Videos" (Herkunft Marketing-Video, Werkbank) steht immer da, hier leer.
-    assert unter == [("LinkedIn-Beiträge", "0"), ("Bluesky", "1"), ("Newsletter", "0"),
-                     ("Videos", "0")]
+    # Einen Unter-Reiter „Videos" gibt es seit dem Selbstlauf der Werkbank nicht mehr:
+    # ein Video wartet als Entwurf in seinem Kanal.
+    assert unter == [("LinkedIn-Beiträge", "0"), ("Bluesky", "1"), ("Newsletter", "0")]
     assert _aktiv(_unterreiter(seite)) == "Bluesky"
     assert "Grüße vom Bluesky-Test" in seite
     assert "Grüße vom Bluesky-Test" not in _get("/freigaben").text
-    assert "Grüße vom Bluesky-Test" not in _get("/freigaben?tab=marketing&art=video").text
 
 
-def test_marketing_video_steht_nur_unter_videos():
-    fe.eintragen("marketing-video", "marketing_video", "0123abcd-0000-4000-8000-000000000001",
-                 "Video: Reiter-Probe", "https://laden.example/marketing/werkbank/"
-                 "0123abcd-0000-4000-8000-000000000001/video",
-                 {"auftrag": "0123abcd-0000-4000-8000-000000000001", "fassung": 1})
-    videos = _get("/freigaben?tab=marketing&art=video").text
-    assert "Video: Reiter-Probe" in videos
-    assert _aktiv(_reiter(videos)) == "Marketing"
-    assert _aktiv(_unterreiter(videos)) == "Videos"
-    assert [(n, z) for n, z, _, _ in _unterreiter(videos)] == [
-        ("LinkedIn-Beiträge", "0"), ("Newsletter", "0"), ("Videos", "1")]
-    assert {n: z for n, z, _, _ in _reiter(videos)} == {
-        "Nachrichten": "0", "Marketing": "1", "Kurse": "0", "Technik": "0"}
-    for pfad in ("/freigaben", "/freigaben?tab=marketing&art=linkedin",
-                 "/freigaben?tab=marketing&art=newsletter", "/freigaben?tab=kurse",
-                 "/freigaben?tab=technik&art=debugger",
-                 "/freigaben?tab=technik&art=rueckfragen"):
-        assert "Video: Reiter-Probe" not in _get(pfad).text, pfad
+@pytest.fixture
+def uebergabe_offen():
+    """Eine offene Video-Uebergabe aus Rowboat (die Tabelle bleibt, sie ist das Protokoll der Annahme)."""
+    def leeren():
+        with server.pool.connection() as conn:
+            conn.execute("truncate sales_test.video_uebergabe")
+    leeren()
+    yield lambda: server._q("insert into video_uebergabe (konzept, konzept_sha) "
+                            "values ('{\"thema\": \"Probe\"}'::jsonb, 'sha-reiter-probe') returning id")
+    leeren()
+
+
+def test_menue_ohne_uebergaben_zaehler(uebergabe_offen):
+    """Werkbank im Selbstlauf: eine Uebergabe wird sofort zum Auftrag, offen bleibt sie nur bei einer Stoerung oder
+    der Tagesgrenze, und dann holt der Auftrag-Bote sie nach. Sie zaehlt nicht im Menue "Freigaben" und hat keinen
+    Unter-Reiter "Video-Übergaben"."""
+    vorher = ui._zaehler_abfragen().get("/freigaben", 0)
+    uebergabe_offen()
+    assert ui._zaehler_abfragen().get("/freigaben", 0) == vorher
+    for pfad in ("/freigaben?tab=marketing", "/freigaben?tab=marketing&art=uebergaben"):
+        seite = _get(pfad).text
+        assert "Video-Übergaben" not in seite and 'id="uebergaben"' not in seite, pfad
+        assert {n: z for n, z, _, _ in _reiter(seite)}["Marketing"] == "0", pfad
+        assert [n for n, *_ in _unterreiter(seite)] == ["LinkedIn-Beiträge", "Newsletter"], pfad
 
 
 def test_ohne_offenes_ist_der_unterreiter_mit_inhalt_gewaehlt():

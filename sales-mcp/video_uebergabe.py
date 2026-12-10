@@ -49,7 +49,9 @@ OFFEN_MAX = 5
 VERFALL = "interval '24 hours'"          # feste SQL-Konstante, kein Eingabewert
 
 SATZ_DOPPELT = "Dieses Konzept ist schon zur Übergabe vorbereitet."
-SATZ_VOLL = "Es sind schon 5 Übergaben offen. Bitte erst in Sales entscheiden."
+# Werkbank im Selbstlauf (10.12.2026): in Sales wird nichts mehr entschieden; offene Uebergaben holt der
+# Auftrag-Bote je Takt nach.
+SATZ_VOLL = "Es sind schon 5 Übergaben offen. Sie werden nachgeholt, bitte später noch einmal."
 SATZ_LAEUFT = "Dieses Konzept läuft schon als Auftrag {kurz}."
 SATZ_ABGELAUFEN = "Diese Übergabe ist abgelaufen."
 SATZ_ENTSCHIEDEN = "Diese Übergabe ist schon entschieden."
@@ -59,7 +61,8 @@ SATZ_FIRMA = "Das Konzept gehört zu einer anderen Firma als dieser Laden."
 SATZ_KEIN_AUFTRAGSBUCH = "Aufträge gibt es in diesem Laden noch nicht."     # derselbe Satz wie bei der Annahme
 SATZ_NICHT_EINGERICHTET = "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."
 SATZ_NICHT_LESBAR = "Die Übergaben sind gerade nicht lesbar."
-SATZ_UNKLAR = "Ob der Auftrag angelegt wurde, ist unklar. Bitte die Werkbank-Liste prüfen."
+SATZ_UNKLAR = ("Ob der Auftrag angelegt wurde, ist unklar. Die Übergabe ist gespeichert und wird "
+               "bei Bedarf automatisch nachgeholt.")
 # Fehlt die Tabelle (oder die Funktion/das Recht im Auftragsbuch), ist die Uebergabe auf diesem Laden nicht
 # eingerichtet: das ist ein Ausfall, keine Ablehnung.
 NICHT_EINGERICHTET = (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedFunction,

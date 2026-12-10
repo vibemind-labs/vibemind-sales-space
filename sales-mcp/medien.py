@@ -317,8 +317,8 @@ def ki_reelbild(basis: str) -> bool:
 
 
 # Clips und fertiges Video der Video-Werkbank (11.11.2026): wb-<Auftrag 8 hex>-s<Szene>-f<Fassung>.mp4 und
-# wb-<Auftrag 8 hex>-video-f<Fassung>.mp4 (api/werkbank.py). Sie gehoeren zur Werkbank-Seite
-# (ui_werkbank, Route mit Range), nicht in /medien und nicht in den Picker.
+# wb-<Auftrag 8 hex>-video-f<Fassung>.mp4 (api/werkbank.py). Sie gehoeren zur Werkbank-Seite in Marketing
+# (seit 10.12.2026 nicht mehr in Sales), nicht in /medien und nicht in den Picker.
 WERKBANK_MUSTER = re.compile(r"^wb-[0-9a-f]{8}-(?:s[0-9]{2,3}|video)-f[0-9]{1,3}\.mp4$")
 
 
