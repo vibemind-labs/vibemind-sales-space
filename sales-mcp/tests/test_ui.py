@@ -2805,6 +2805,42 @@ def test_medien_datei_ohne_laden_inline(medienordner, abfrage):
     assert antwort.headers["content-disposition"] == 'inline; filename="clip.mp4"'
 
 
+def test_medien_datei_zeigt_eigenes_werkbank_video_fremdes_404(monkeypatch):
+    """Werkbank im Selbstlauf: die Kanal-Entwuerfe eines Videos zeigen ihr Video ueber /medien/datei - aber nur,
+    wenn ein eigener Video-Auftrag (auftrag_buch.eigene, Laden dieses Sales) diesen Praefix hat. Clips der
+    Werkbank, fremde Auftraege, Reel-Auftraege und jede andere Lesart des Namens bleiben 404."""
+    import auftrag_buch
+    eigen, fremd, reel = "wb-0123abcd-video-f2.mp4", "wb-99998888-video-f1.mp4", "wb-55556666-video-f1.mp4"
+    clip = "wb-0123abcd-s03-f2.mp4"
+    for name in (eigen, fremd, reel, clip):
+        with open(os.path.join(server.medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+            f.write(b"MP4-" + name.encode())
+    aufrufe = []
+
+    def eigene(q, laden, staende):
+        aufrufe.append((laden, list(staende)))
+        return [{"id": "0123abcd-4444-4444-4444-444444444444", "art": "video", "stand": "wartet_freigabe"},
+                {"id": "55556666-4444-4444-4444-444444444444", "art": "reel", "stand": "fertig"}]
+    monkeypatch.setattr(auftrag_buch, "eigene", eigene)
+    monkeypatch.setenv("LADEN_PRAEFIX", "testladen")
+    antwort = _get(f"/medien/datei/{eigen}")
+    assert antwort.status_code == 200 and antwort.content == b"MP4-" + eigen.encode()
+    assert antwort.headers["content-type"].startswith("video/mp4")
+    assert antwort.headers["content-disposition"] == f'inline; filename="{eigen}"'
+    assert aufrufe and all(laden == "testladen" and "wartet_freigabe" in s and "fertig" in s for laden, s in aufrufe)
+    # Kodierte Lesarten desselben Namens (%77b) sind dieselbe Adresse und gehen durch dieselbe Eigentumspruefung.
+    for pfad in (fremd, reel, clip, eigen.upper(), f"%20{eigen}", f"{eigen}%20", f"{eigen}%0A",
+                 f"%2520{eigen}"):
+        r = _get(f"/medien/datei/{pfad}")
+        assert r.status_code in (404, 307) and not r.content.startswith(b"MP4-"), pfad
+
+    def kaputt(q, laden, staende):
+        raise RuntimeError("Auftragsbuch weg")
+    monkeypatch.setattr(auftrag_buch, "eigene", kaputt)
+    r = _get(f"/medien/datei/{eigen}")
+    assert r.status_code == 503 and not r.content.startswith(b"MP4-")
+
+
 def test_loeschen_zeigt_erst_die_warnseite(medienordner):
     (medienordner / "bild.png").write_bytes(b"x" * 64)
     antwort = _post("/medien/loeschen",

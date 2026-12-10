@@ -11,7 +11,7 @@ Je Durchgang (Takt 60 s):
    Entwurf ueber dieselben Werkzeuge wie "Auf Kanaelen teilen" der Reels-Seite, mit drafts.auftrag = Auftrag.
    Danach `wartet_freigabe`. Veroeffentlicht wird nichts: die Entwuerfe warten in /freigaben auf den Betreiber.
    Ein Kanal, der den Entwurf nicht annimmt (oder nicht mehr verbunden ist), steht einmal mit kurzem Satz in
-   ergebnis.kanal_fehler; nimmt kein Kanal an, wird der Auftrag `fehler`.
+   ergebnis.kanal_fehler; nimmt kein Kanal an, wird der Auftrag `fehler` (Videos: zurueck an die Werkbank).
 3. Eigene Auftraege in `wartet_freigabe`: sind alle Entwuerfe gesendet oder verworfen, `fertig` (mit den
    Beitrags-Links) bzw. `abgebrochen`. Ein gescheiterter Versand (failed, oder "in Zustellung" seit ueber
    30 Minuten) steht einmal in ergebnis.kanal_fehler; nach 48 h wird einmal erinnert.
@@ -29,15 +29,18 @@ Hoechstens ein Entwurf je Auftrag und Kanal, auch ueber Neustarts:
 Vor dem ersten Entwurf dieselbe Eigentumspruefung wie auf der Reels-Seite (reel_teilen.fertige_reels ueber die
 Marketing-API). Kein Sprachmodell.
 
-Videos (Video-Werkbank, art == "video"): kein Kanal-Entwurf. Ein fertiges Video im Stand `erzeugt` wird ein Eintrag
-im Freigabe-Eingang (Herkunft marketing-video, Link auf die Videoseite der Werkbank), ergebnis.freigabe haelt die
-Kennung, der Auftrag steht danach auf `wartet_freigabe`. Dort entscheidet der Betreiber im Eingang: freigegeben ->
-`fertig`, verworfen -> `abgebrochen`; offen und seit ueber 48 h -> einmal erinnern. Geht der Auftrag in der
-Werkbank zurueck in den Stand `werkbank` (das Video wird neu gebaut), schliesst der Bote den alten Eintrag als
-ueberholt (Status verworfen mit Vermerk VIDEO_UEBERHOLT). Fehlt UI_BASIS_URL (oder ihr http(s)://) oder nennt das
-Ergebnis keine gueltige Videodatei, bleibt der Auftrag in `erzeugt` (Problem einmal im Log und in
-ergebnis.freigabe_problem; der naechste Durchgang versucht es wieder). Fehlt der Eintrag eines wartenden Videos,
-geht der Auftrag zurueck nach `erzeugt` und bekommt einen neuen. Sales setzt fuer Videos nie `fehler` (098).
+Videos (Video-Werkbank im Selbstlauf, art == "video"): wie Reels, mit drei Unterschieden.
+- Die Datei muss das fertige Video DIESES Auftrags sein (medien.werkbank_video, Praefix = Auftrag[:8]); sonst bleibt
+  der Auftrag in `erzeugt` (Problem einmal im Log und in ergebnis.freigabe_problem, der naechste Durchgang prueft
+  neu). Der Text des Entwurfs: Titel und Beschreibung des Videos (ergebnis), nie eingabe.beschreibung.
+- Nimmt kein Kanal das Video, geht der Auftrag zurueck an die Werkbank (`werkbank`, nie `fehler`, 098/112) mit
+  ergebnis.kein_kanal (KEIN_KANAL, Gruende je Kanal) und ergebnis.kein_kanal_fassung (Zahl). Kein neuer Versuch je
+  Takt: erst wenn Marketing das Video wieder an Sales gibt.
+- Sobald ein Entwurf gesendet ist, steht ergebnis.gesendet = true (Marketing sperrt dann Aenderungen). Steht der
+  Auftrag wieder auf `werkbank` (eine Szene wurde geoeffnet), werden ungesendete Entwuerfe verworfen und vom Auftrag
+  geloest; ist nichts gesendet, vergisst das Ergebnis Entwuerfe, Kanalfehler und gesendet.
+Ein Video in `wartet_freigabe` ohne Entwuerfe (Altbestand aus dem Freigabe-Eingang) geht zurueck nach `erzeugt`, sein
+alter Eingangs-Eintrag wird geschlossen.
 """
 import json
 import logging
@@ -68,15 +71,17 @@ EINSTELLUNG_HERZSCHLAG = "auftrag_bote_herzschlag"
 ERLAUBTE_SCHEMAS = ("sales", "sales_test")
 _STOPP = threading.Event()
 
-VIDEO_HERKUNFT = "marketing-video"
-VIDEO_ART = "marketing_video"
-# I2: kann ein fertiges Video nicht in die Freigabe, bleibt der Auftrag in `erzeugt`; die Art des Problems steht
-# einmal im Log (je Auftrag und Prozess) und als ergebnis.freigabe_problem fuer auftrag_meldung.
-VIDEO_PROBLEM_ADRESSE = "adresse"      # UI_BASIS_URL fehlt oder hat kein http(s)://
-VIDEO_PROBLEM_DATEI = "datei"          # ergebnis.datei ist keine gueltige Werkbank-Videodatei
+VIDEO_HERKUNFT = "marketing-video"    # Freigabe-Eingang vor dem Selbstlauf: alte Eintraege werden geschlossen
+# I2: nennt das Ergebnis nicht das fertige Video dieses Auftrags, bleibt der Auftrag in `erzeugt`; die Art des Problems
+# steht einmal im Log (je Auftrag und Prozess) und als ergebnis.freigabe_problem fuer auftrag_meldung.
+VIDEO_PROBLEM_DATEI = "datei"          # ergebnis.datei ist nicht wb-<Auftrag 8 hex>-video-f<n>.mp4
 # I6: es gibt keinen Status "ueberholt"; ein Eintrag zu einer alten Fassung wird verworfen MIT diesem Vermerk.
 VIDEO_UEBERHOLT = "überholt – eine neue Fassung wird gebaut"
-_BASIS_MIT_SCHEMA = re.compile(r"^https?://\S+$", re.IGNORECASE)
+# Altbestand: ein Eintrag aus der Zeit vor dem Selbstlauf; das Video wartet jetzt als Kanal-Entwuerfe.
+VIDEO_ABGELOEST = "abgelöst – das Video wartet jetzt als Kanal-Entwürfe in /freigaben"
+# Nimmt kein Kanal das Video: Satz fuer die Werkbank-Seite in Marketing (ergebnis.kein_kanal), Gruende je Kanal.
+KEIN_KANAL = "Kein Kanal nimmt dieses Video: {gruende}"
+KEIN_VIDEO_KANAL = "kein Video-Kanal verbunden"
 _GELOGGT: set[tuple[str, str]] = set()  # (Auftrag, Anlass): schon einmal ins Log geschrieben
 
 # Saetze fuer den Betreiber (ergebnis.kanal_fehler, auftrag.fehler): kurz, ohne Werkzeug-Begriffe.
@@ -320,76 +325,148 @@ def _einmal_loggen(aid: str, anlass: str, text: str, *args) -> None:
 
 
 def _video_problem(q, aid: str, ergebnis: dict, art: str) -> None:
-    """I2: das Video kann nicht in die Freigabe. Der Auftrag bleibt in `erzeugt` (der naechste Durchgang versucht
-    es wieder); die Art steht einmal im Log und in ergebnis.freigabe_problem (auftrag_meldung meldet sie einmal)."""
-    _einmal_loggen(aid, "problem:" + art, "Auftrag %s: Video kann nicht in die Freigabe (%s)", art)
+    """I2: das Ergebnis nennt nicht das fertige Video dieses Auftrags. Der Auftrag bleibt in `erzeugt` (der naechste
+    Durchgang prueft neu); die Art steht einmal im Log und in ergebnis.freigabe_problem (auftrag_meldung meldet sie
+    einmal)."""
+    _einmal_loggen(aid, "problem:" + art, "Auftrag %s: Video kann nicht geteilt werden (%s)", art)
     if ergebnis.get("freigabe_problem") != art:
         auftrag_buch.ergebnis_mischen(q, aid, {"freigabe_problem": art})
 
 
+def _video_fassung(ergebnis: dict, datei: str) -> int:
+    """Die Fassung des Rohvideos als Zahl: Marketing vergleicht kein_kanal_fassung als JSON-Zahl mit der Fassung des
+    Werks (ein String blendet den Hinweis still aus). Aus dem Ergebnis, sonst aus dem Dateinamen (-f<n>.mp4)."""
+    wert = ergebnis.get("fassung")
+    if isinstance(wert, int) and not isinstance(wert, bool):
+        return wert
+    if isinstance(wert, str) and re.fullmatch(r"[0-9]{1,6}", wert.strip()):
+        return int(wert.strip())
+    return int(datei.rsplit("-f", 1)[1].removesuffix(".mp4"))
+
+
+def _video_verwaist(q, kanal: str, datei: str):
+    """Wie _verwaist, aber ohne verworfene Entwuerfe: ein verworfener Entwurf ohne Auftrag mit dieser Videodatei ist
+    beim Zurueck an die Werkbank abgeraeumt worden und schliesst den Kanal nicht ab."""
+    z = q("select id from drafts where auftrag is null and channel = %s and recipient = 'eigenes-profil' "
+          "and media_ref = %s and status <> 'rejected' order by created_at limit 1", (kanal, datei))
+    return str(z[0]["id"]) if z else None
+
+
+def _video_abraeumen(q, aid: str, datei: str | None = None) -> int:
+    """Ungesendete Entwuerfe des Auftrags verwerfen und vom Auftrag loesen (Index drafts_auftrag_kanal_uidx wird frei);
+    mit `datei` nur die einer anderen Videodatei (alte Fassung). Gesendet, in Zustellung (Claim-Marke) oder ungewiss
+    bleibt am Auftrag. -> Zahl der geloesten Entwuerfe."""
+    sql = ("update drafts set status = 'rejected', auftrag = null where auftrag = %s and status <> 'sent' "
+           "and not (status = 'failed' and (coalesce(error, '') like %s or coalesce(error, '') like %s))")
+    werte: list = [aid, server._CLAIM_MARKE_PRAEFIX + "%", "UNGEWISS%"]
+    if datei is not None:
+        sql += " and media_ref is distinct from %s"
+        werte.append(datei)
+    geloest = q(sql + " returning channel", tuple(werte))
+    for z in geloest:                                    # nur der Kanalname ins Log
+        LOG.info("Auftrag %s: Entwurf auf %s ueberholt", aid[:8], z["channel"])
+    return len(geloest)
+
+
 def _video_erzeugt(q, a: dict, zaehler: dict) -> None:
-    """Fertiges Video -> Eintrag im Freigabe-Eingang, dann `wartet_freigabe`. Idempotent: ein offener Eintrag
-    derselben Quelle wird aufgefrischt statt verdoppelt (Neustart zwischen Eintrag und Standwechsel)."""
+    """Rohvideo, von Marketing an Sales gegeben -> je Ziel-Kanal ein Entwurf wie beim Reel, dann `wartet_freigabe`.
+    Nimmt kein Kanal das Video, geht der Auftrag mit kein_kanal (Satz) und kein_kanal_fassung zurueck an die
+    Werkbank (kein `fehler`, 098; kein neuer Versuch je Takt, erst wenn Marketing es wieder gibt)."""
     aid = str(a["id"])
     eingabe = a.get("eingabe") if isinstance(a.get("eingabe"), dict) else {}
     ergebnis = a.get("ergebnis") if isinstance(a.get("ergebnis"), dict) else {}
-    basis = os.environ.get("UI_BASIS_URL", "").strip().rstrip("/")
-    if not _BASIS_MIT_SCHEMA.match(basis):
-        _video_problem(q, aid, ergebnis, VIDEO_PROBLEM_ADRESSE)
-        return
     datei = str(ergebnis.get("datei") or "")
-    if not medien.werkbankdatei(datei):
+    if not (medien.werkbank_video(datei) and datei[3:11] == aid[:8]):
         _video_problem(q, aid, ergebnis, VIDEO_PROBLEM_DATEI)
         return
-    titel = str(ergebnis.get("titel") or eingabe.get("thema") or "").strip()
-    kennung, _neu = fe.eintragen(VIDEO_HERKUNFT, VIDEO_ART, aid, f"Video: {titel}",
-                                 f"{basis}/marketing/werkbank/{aid}/video",
-                                 {"auftrag": aid, "datei": datei, "dauer_s": ergebnis.get("dauer_s"),
-                                  "fassung": ergebnis.get("fassung")})
-    teil = {"freigabe": kennung, **({"freigabe_problem": None} if ergebnis.get("freigabe_problem") else {})}
+    # Text = Titel und Beschreibung des Videos (Marketing, ergebnis). eingabe.beschreibung ist der Wunsch des
+    # Betreibers an Marketing und geht nie hinaus.
+    thema = str(ergebnis.get("titel") or eingabe.get("thema") or "").strip()
+    beschreibung = str(ergebnis.get("beschreibung") or "").strip()
+    texte = {"text_lang": f"{thema}\n\n{beschreibung}" if beschreibung else thema}
+    nur = eingabe.get("kanaele")
+    nur = [str(k) for k in nur] if isinstance(nur, list) else None
+    # Entwuerfe einer alten Fassung, die der Takt in `werkbank` nicht mehr abgeraeumt hat (Bote lief nicht): weg damit,
+    # sonst bekaeme dieser Kanal das neue Video nicht. Ihre Kanalfehler gelten dann auch nicht mehr.
+    alte_weg = _video_abraeumen(q, aid, datei) > 0
+    vorhanden = {z["channel"]: str(z["id"]) for z in _entwuerfe(q, aid)}
+    ziele = reel_teilen.ziele(q, nur, art="video")
+    abgelehnt: dict[str, str] = {}                       # kanal -> Satz
+    for kanal in nur or []:
+        if kanal not in vorhanden and kanal not in {i.name for i in ziele}:
+            abgelehnt[kanal] = NICHT_VERBUNDEN
+    for info in ziele:
+        if info.name in vorhanden:                       # Idempotenz: schon ein Entwurf dieses Auftrags
+            continue
+        alt = _video_verwaist(q, info.name, datei)
+        if alt and _zuordnen(q, aid, alt):
+            vorhanden[info.name] = alt
+            continue
+        draft_id, satz = _anlegen(info, thema, texte, datei)
+        if draft_id is None:
+            abgelehnt[info.name] = satz
+            continue
+        if not _zuordnen(q, aid, draft_id):
+            _zuruecknehmen(q, aid, draft_id, info.name)
+            vorhanden.update({z["channel"]: str(z["id"]) for z in _entwuerfe(q, aid)})
+            continue
+        vorhanden[info.name] = draft_id
+        zaehler["entwuerfe"] += 1
+    for kanal in abgelehnt:                              # nur der Kanalname ins Log, nie ein Text
+        LOG.warning("Auftrag %s: kein Entwurf auf %s", aid[:8], kanal)
+    if not vorhanden:
+        gruende = "; ".join(f"{_anzeige(k)}: {s}" for k, s in abgelehnt.items()) or KEIN_VIDEO_KANAL
+        teil = {"kein_kanal": KEIN_KANAL.format(gruende=gruende),
+                "kein_kanal_fassung": _video_fassung(ergebnis, datei)}
+        if auftrag_buch.ergebnis_mischen(q, aid, teil):
+            auftrag_buch.stand_setzen(q, aid, "erzeugt", "werkbank")
+        return
+    teil: dict = {"entwuerfe": vorhanden, **({"freigabe_problem": None} if ergebnis.get("freigabe_problem") else {})}
+    bisher = {} if alte_weg else _kanal_fehler(ergebnis)
+    neu = {k: s for k, s in abgelehnt.items() if k not in bisher and k not in vorhanden}
+    if neu or (alte_weg and ergebnis.get("kanal_fehler") is not None):
+        teil["kanal_fehler"] = {**bisher, **neu} or None
     if not auftrag_buch.ergebnis_mischen(q, aid, teil):
-        LOG.warning("Auftrag %s: Freigabe-Kennung nicht gespeichert - naechster Durchgang", aid[:8])
+        LOG.warning("Auftrag %s: Entwuerfe nicht gespeichert - naechster Durchgang", aid[:8])
         return
     for anlass in [k for k in _GELOGGT if k[0] == aid]:     # ein spaeteres Problem darf wieder ins Log
         _GELOGGT.discard(anlass)
     auftrag_buch.stand_setzen(q, aid, "erzeugt", "wartet_freigabe")
 
 
-def _video_eintrag(q, aid: str, kennung) -> dict | None:
-    """Der Eingangs-Eintrag des Videos: nach der Kennung aus dem Ergebnis, sonst der juengste dieser Quelle."""
-    if isinstance(kennung, str) and kennung:
-        z = q("select status, vermerk from freigabe_eintraege where kennung = %s", (kennung,))
-    else:
-        z = q("select status, vermerk from freigabe_eintraege where herkunft = %s and quelle_ref = %s "
-              "order by erstellt_am desc limit 1", (VIDEO_HERKUNFT, aid))
-    return z[0] if z else None
-
-
 def _video_wartet(q, a: dict, jetzt: datetime, zaehler: dict) -> None:
+    """Wie beim Reel (_wartet), dazu ergebnis.gesendet = true, sobald ein Entwurf gesendet ist (Marketing sperrt dann
+    Aenderungen). Ohne Entwuerfe (Altbestand aus dem Freigabe-Eingang) zurueck nach `erzeugt`, der alte Eintrag wird
+    geschlossen; der naechste Durchgang legt die Entwuerfe an."""
     aid = str(a["id"])
     ergebnis = a.get("ergebnis") if isinstance(a.get("ergebnis"), dict) else {}
-    eintrag = _video_eintrag(q, aid, ergebnis.get("freigabe"))
-    if eintrag is None or (eintrag["status"] == "verworfen" and eintrag.get("vermerk") == VIDEO_UEBERHOLT):
-        # M16: der Eintrag fehlt (oder gehoert zu einer alten Fassung): einmal melden, zurueck nach `erzeugt`,
-        # dort legt der naechste Durchgang einen neuen Eintrag an
-        _einmal_loggen(aid, "kein_eintrag", "Auftrag %s: kein Eintrag im Freigabe-Eingang - wird neu angelegt")
+    entwuerfe = _entwuerfe(q, aid)
+    if not entwuerfe:
+        _einmal_loggen(aid, "ohne_entwuerfe", "Auftrag %s: Video wartete ohne Entwuerfe - zurueck nach erzeugt")
+        fe.schliessen(VIDEO_HERKUNFT, aid, "verworfen", "auftrag-bote", vermerk=VIDEO_ABGELOEST)
         auftrag_buch.stand_setzen(q, aid, "wartet_freigabe", "erzeugt")
         return
-    if eintrag["status"] in ("erledigt", "verworfen"):
-        nach = "fertig" if eintrag["status"] == "erledigt" else "abgebrochen"
-        zaehler["abgeschlossen"] += 1 if auftrag_buch.stand_setzen(q, aid, "wartet_freigabe", nach) else 0
-        return
-    seit = _wartet_seit(a)
-    if (eintrag["status"] == "offen" and not a.get("erinnert_am") and seit is not None
-            and jetzt - seit > ERINNERN_NACH):
-        if auftrag_buch.erinnert(q, aid):
-            zaehler["erinnert"] += 1
+    if any(z["status"] == "sent" for z in entwuerfe) and ergebnis.get("gesendet") is not True:
+        auftrag_buch.ergebnis_mischen(q, aid, {"gesendet": True})
+    _wartet(q, a, jetzt, zaehler)
 
 
 def _video_werkbank(q, a: dict) -> None:
-    """Das Video wird neu gebaut: ein noch offener Eintrag zur alten Fassung ist ueberholt (Status verworfen, weil
-    der Eingang keinen Status "ueberholt" kennt; der Vermerk unterscheidet es vom Verwerfen des Betreibers)."""
-    fe.schliessen(VIDEO_HERKUNFT, str(a["id"]), "verworfen", "auftrag-bote", vermerk=VIDEO_UEBERHOLT)
+    """Das Video ist wieder in der Werkbank (eine Szene geoeffnet, Ganz neu, oder kein Kanal nahm es). Ungesendete
+    Entwuerfe sind ueberholt: verworfen und vom Auftrag geloest, damit die naechste Fassung je Kanal wieder einen
+    Entwurf bekommt (Index drafts_auftrag_kanal_uidx). Gesendet, in Zustellung oder ungewiss bleibt am Auftrag; ein
+    gesendeter setzt ergebnis.gesendet. Ist nichts mehr am Auftrag, vergisst das Ergebnis Entwuerfe, Kanalfehler und
+    gesendet. Ein noch offener Eingangs-Eintrag aus der Zeit vor dem Selbstlauf wird als ueberholt geschlossen."""
+    aid = str(a["id"])
+    ergebnis = a.get("ergebnis") if isinstance(a.get("ergebnis"), dict) else {}
+    fe.schliessen(VIDEO_HERKUNFT, aid, "verworfen", "auftrag-bote", vermerk=VIDEO_UEBERHOLT)
+    _video_abraeumen(q, aid)
+    rest = _entwuerfe(q, aid)
+    if any(z["status"] == "sent" for z in rest):
+        if ergebnis.get("gesendet") is not True:
+            auftrag_buch.ergebnis_mischen(q, aid, {"gesendet": True})
+    elif not rest and any(ergebnis.get(k) is not None for k in ("entwuerfe", "kanal_fehler", "gesendet")):
+        auftrag_buch.ergebnis_mischen(q, aid, {"entwuerfe": None, "kanal_fehler": None, "gesendet": None})
 
 
 def _herzschlag(erfolg: bool, fehler: str | None, jetzt: datetime) -> None:

@@ -134,3 +134,36 @@ def test_liste_nennt_beide_ordner(tmp_path, monkeypatch):
     namen = [name for name, _ in medien.liste()]
     assert "checkliste.pdf" in namen
     assert "termin-x-2026-09-04.ics" in namen
+
+
+# Werkbank im Selbstlauf (10.12.2026): das fertige Video eines Auftrags (wb-<8 hex>-video-f<n>.mp4) geht als
+# Anhang an Kanal-Entwuerfe. Clips, Higgsfield-Uebergaenge und Standbilder der Werkbank bleiben gesperrt, und
+# das Video bleibt in Listen und Picker verborgen (kein Medium, nur der Auftrag-Bote nennt es).
+WB_VIDEO = "wb-0123abcd-video-f1.mp4"
+
+
+def test_werkbank_video_ist_anhang_clip_nicht(tmp_path, monkeypatch):
+    erzeugt = tmp_path / "erzeugt"
+    erzeugt.mkdir()
+    monkeypatch.setattr(medien, "MEDIA_VERZEICHNIS", str(tmp_path))
+    monkeypatch.setattr(medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
+    for gut in (WB_VIDEO, "wb-0123abcd-video-f12.mp4", "wb-ffffffff-video-f999.mp4"):
+        assert medien.werkbank_video(gut)
+    for schlecht in ("wb-0123abcd-s03-f1.mp4", "wb-0123abcd-h03-f1.mp4", "wb-0123abcd-s03-f1-a.jpg",
+                     "wb-0123abcd-video-f1.mov", "wb-0123ABCD-video-f1.mp4", "WB-0123ABCD-VIDEO-F1.MP4",
+                     "wb-0123abcd-video-f1000.mp4", "wb-0123abcd-video-f.mp4", "x-" + WB_VIDEO,
+                     WB_VIDEO + "\n", "wb-0123abc-video-f1.mp4", "", None):
+        assert not medien.werkbank_video(schlecht), schlecht
+    clips = ("wb-0123abcd-s03-f1.mp4", "wb-0123abcd-h03-f1.mp4", "wb-0123abcd-s03-f1-a.jpg",
+             "WB-0123ABCD-VIDEO-F1.MP4", "wb-0123abcd-S03-f1.mp4")
+    for name in (WB_VIDEO, *clips):
+        (erzeugt / name).write_bytes(b"\x00\x00\x00\x18ftypisom" + b"0" * 20)
+    assert medien.pruefe(WB_VIDEO) == (WB_VIDEO, None)
+    assert medien.pruefe_anhang(WB_VIDEO) == (WB_VIDEO, None)
+    for clip in clips:
+        basis, fehler = medien.pruefe_anhang(clip)
+        assert basis is None and "Video-Werkbank" in fehler, clip
+    assert medien.verborgen(WB_VIDEO)
+    assert all(name != WB_VIDEO for name, _ in medien.liste(nur_anhaenge=True))
+    assert all(name != WB_VIDEO for name, _ in medien.liste())
+    assert medien.pruefe_neuen_namen(WB_VIDEO)[0] is None          # als Name weiter reserviert

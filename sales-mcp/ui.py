@@ -3344,10 +3344,23 @@ async def medien_datei(request):
     """
     roh = request.path_params["name"]
     basis, fehler = server.medien.pruefe(roh)
-    # Clips und Video der Werkbank nur ueber /marketing/werkbank/datei (Firmenpruefung, Range, gestreamt). Entschieden
-    # wird auf dem Namen, der geoeffnet wird (`basis`), und auf jeder Lesart des rohen Werts.
+    # Clips und Video der Werkbank gibt es hier nicht. Entschieden wird auf dem Namen, der geoeffnet wird (`basis`),
+    # und auf jeder Lesart des rohen Werts. Einzige Ausnahme (Werkbank im Selbstlauf): das fertige Video, genau so
+    # geschrieben, wenn ein eigener Video-Auftrag dieses Ladens den Praefix hat - die Kanal-Entwuerfe zeigen es.
     if server.medien.werkbankname_verdaechtig(roh) or (basis and server.medien.werkbankname_verdaechtig(basis)):
-        return _fehlerseite(404, "Nicht gefunden", "Diese Datei gibt es hier nicht.")
+        if not (basis and roh == basis and server.medien.werkbank_video(basis)):
+            return _fehlerseite(404, "Nicht gefunden", "Diese Datei gibt es hier nicht.")
+        import auftrag_buch
+        laden = os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
+        try:
+            zeilen = await run_in_threadpool(auftrag_buch.eigene, server._q, laden,
+                                             ["in_arbeit", "werkbank", "erzeugt", "wartet_freigabe", "fertig",
+                                              "abgebrochen"])
+        except Exception:  # noqa: BLE001
+            return _fehlerseite(503, "Auftragsbuch nicht erreichbar", "Bitte gleich noch einmal versuchen.")
+        if not any(isinstance(z, dict) and z.get("art") == "video" and str(z.get("id") or "").startswith(basis[3:11])
+                   for z in zeilen):
+            return _fehlerseite(404, "Nicht gefunden", "Diese Datei gibt es hier nicht.")
     if fehler:
         return _fehlerseite(404, "Nicht gefunden", _e(fehler))
     _endpunkt, mimetyp = server.medien.endpunkt_und_typ(basis)

@@ -39,9 +39,10 @@ class Buch:
 
     UEBERGAENGE = {("erzeugt", "wartet_freigabe"), ("erzeugt", "fehler"), ("wartet_freigabe", "fertig"),
                    ("wartet_freigabe", "abgebrochen"), ("wartet_freigabe", "fehler")}
-    # Migration 098 (R7/M13): fuer Videos darf Sales nur diese Uebergaenge setzen
+    # Migration 098 (R7/M13): fuer Videos darf Sales nur diese Uebergaenge setzen; 112: dazu erzeugt -> werkbank
+    # (kein Kanal nimmt das Video, Rueckgabe an die Werkbank)
     UEBERGAENGE_VIDEO = {("erzeugt", "wartet_freigabe"), ("wartet_freigabe", "fertig"),
-                         ("wartet_freigabe", "abgebrochen"), ("wartet_freigabe", "erzeugt")}
+                         ("wartet_freigabe", "abgebrochen"), ("wartet_freigabe", "erzeugt"), ("erzeugt", "werkbank")}
 
     def __init__(self):
         self.auftraege: dict[str, dict] = {}
@@ -467,123 +468,59 @@ def test_linkedin_urn_wird_zum_link(buch):
         "mastodon": "https://social.example/@haus/1"}
 
 
-# --- Video (Video-Werkbank): Freigabe-Eintrag statt Kanal-Entwuerfe ------------------------------------------
+# --- Video (Werkbank im Selbstlauf, 10.12.2026): Rohvideo -> Kanal-Entwuerfe wie beim Reel ----------------------
 
-WB_DATEI = "wb-0123abcd-video-f1.mp4"
-BASIS = "https://laden.example"
+TITEL = "KI im Vertrieb: drei Schritte"
+BESCHREIBUNG = "Wie ein kleines Team KI im Vertrieb nutzt, ohne den Kunden aus dem Blick zu verlieren."
+GEHEIM = "Geheimer Wunsch des Betreibers"
+MP4 = b"\x00\x00\x00\x18ftypisom" + b"0" * 20
 
 
 @pytest.fixture(autouse=True)
-def eingang_leer(monkeypatch):
+def eingang_leer():
     """Vor jedem Test leere Eintraege; danach auch keine Entwuerfe und Belege mehr: sie duerfen nicht in die
     Tests des Freigabe-Boten (test_freigabe_bote) hineinragen, die alphabetisch danach laufen."""
     with server.pool.connection() as conn:
         conn.execute("truncate sales_test.freigabe_eintraege cascade")
-    monkeypatch.setenv("UI_BASIS_URL", BASIS + "/")
     yield
     with server.pool.connection() as conn:
         conn.execute("truncate sales_test.freigabe_eintraege, sales_test.activities, sales_test.drafts cascade")
 
 
-def _video(buch, stand="erzeugt", **ergebnis) -> str:
+def _wb(aid: str, fassung: int = 1) -> str:
+    return f"wb-{aid[:8]}-video-f{fassung}.mp4"
+
+
+def _video_datei(name: str) -> None:
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+        f.write(MP4)
+
+
+def _video(buch, stand="erzeugt", fassung=1, **ergebnis) -> str:
+    """Ein Video-Auftrag mit Rohvideo der Fassung `fassung`; die Datei liegt im Erzeugt-Ordner."""
     aid = str(uuid.uuid4())
+    _video_datei(_wb(aid, fassung))
     buch.auftraege[aid] = {
         "id": aid, "von": "sales", "an": "marketing", "laden": LADEN, "mandant": FIRMA, "art": "video",
-        "stand": stand, "eingabe": {"thema": "KI im Vertrieb", "beschreibung": "Geheimer Wunsch des Betreibers",
+        "stand": stand, "eingabe": {"thema": "KI im Vertrieb", "beschreibung": GEHEIM,
                                     "minuten": 4, "zielgruppe": "Entscheider 34+, die eine Schulung suchen"},
-        "ergebnis": {"datei": WB_DATEI, "titel": "KI im Vertrieb", "dauer_s": 241, "fassung": 1,
-                     "ki_hinweis": True, "werkbank": {"wartet": 0, "runde": 3}, **ergebnis},
+        "ergebnis": {"datei": _wb(aid, fassung), "titel": TITEL, "beschreibung": BESCHREIBUNG, "dauer_s": 241,
+                     "fassung": fassung, "ki_hinweis": True, **ergebnis},
         "fehler": None, "erinnert_am": None, "verlauf": [{"stand": stand, "zeit": buch.jetzt.isoformat()}]}
     return aid
 
 
-def _eintraege(herkunft="marketing-video"):
-    return fe.offene(herkunft)
+def _zwei_ziele(monkeypatch):
+    """Nur Mastodon und Discord: YouTube getrennt, kein LinkedIn."""
+    kanaele.status_schreiben(server._q, "youtube", False, None)
+    monkeypatch.delenv("LINKEDIN_POST_LEAD_ID")
 
 
-def test_video_erzeugt_wird_freigabe_eintrag(buch):
-    aid = _video(buch)
-    zaehler = _durchgang(buch)
-    e = _eintraege()
-    assert len(e) == 1 and e[0]["art"] == "marketing_video" and e[0]["quelle_ref"] == aid
-    assert e[0]["link"] == f"{BASIS}/marketing/werkbank/{aid}/video"
-    assert e[0]["titel"] == "Video: KI im Vertrieb"
-    assert e[0]["details"] == {"auftrag": aid, "datei": WB_DATEI, "dauer_s": 241, "fassung": 1}
-    assert buch.auftraege[aid]["stand"] == "wartet_freigabe"
-    assert buch.auftraege[aid]["ergebnis"]["freigabe"] == e[0]["kennung"]
-    assert zaehler == {"abgelaufen": 0, "entwuerfe": 0, "abgeschlossen": 0, "erinnert": 0}
-
-
-def test_video_zweiter_durchgang_kein_zweiter_eintrag(buch):
-    aid = _video(buch)
-    _durchgang(buch)
-    kennung = buch.auftraege[aid]["ergebnis"]["freigabe"]
-    _durchgang(buch)
-    # Neustart zwischen Eintrag und Standwechsel: der Auftrag steht noch auf erzeugt.
-    buch.auftraege[aid]["stand"] = "erzeugt"
-    _durchgang(buch)
-    e = _eintraege()
-    assert len(e) == 1 and e[0]["kennung"] == kennung and buch.auftraege[aid]["stand"] == "wartet_freigabe"
-    assert server._q("select count(*) n from freigabe_eintraege")[0]["n"] == 1
-
-
-def test_video_freigegeben_macht_fertig(buch):
-    aid = _video(buch)
-    _durchgang(buch)
-    assert _durchgang(buch)["abgeschlossen"] == 0 and buch.auftraege[aid]["stand"] == "wartet_freigabe"
-    assert fe.schliessen_kennung(_eintraege()[0]["kennung"], "erledigt", "mira")
-    assert _durchgang(buch)["abgeschlossen"] == 1
-    assert buch.auftraege[aid]["stand"] == "fertig"
-
-
-def test_video_verworfen_macht_abgebrochen(buch):
-    aid = _video(buch)
-    _durchgang(buch)
-    assert fe.schliessen_kennung(_eintraege()[0]["kennung"], "verworfen", "mira")
-    assert _durchgang(buch)["abgeschlossen"] == 1
-    assert buch.auftraege[aid]["stand"] == "abgebrochen"
-
-
-def test_video_wieder_in_werkbank_schliesst_alten_eintrag(buch):
-    aid = _video(buch)
-    _durchgang(buch)
-    alt = buch.auftraege[aid]["ergebnis"]["freigabe"]
-    buch.auftraege[aid]["stand"] = "werkbank"           # Marketing baut das Video neu
-    _durchgang(buch)
-    z = server._q("select status, geschlossen_von, vermerk from freigabe_eintraege where kennung = %s", (alt,))[0]
-    # I6: es gibt keinen Status "ueberholt"; der Status bleibt verworfen, der Vermerk sagt, warum
-    assert z["status"] == "verworfen" and z["geschlossen_von"] == "auftrag-bote" and _eintraege() == []
-    assert z["vermerk"] == ab.VIDEO_UEBERHOLT
-    assert buch.auftraege[aid]["stand"] == "werkbank"
-    # die neue Fassung: neuer Eintrag mit neuer Kennung
-    a = buch.auftraege[aid]
-    a["stand"], a["ergebnis"]["datei"], a["ergebnis"]["fassung"] = "erzeugt", "wb-0123abcd-video-f2.mp4", 2
-    _durchgang(buch)
-    neu = _eintraege()
-    assert len(neu) == 1 and neu[0]["kennung"] != alt and neu[0]["details"]["fassung"] == 2
-    assert a["ergebnis"]["freigabe"] == neu[0]["kennung"] and a["stand"] == "wartet_freigabe"
-
-
-def test_video_werkbank_ohne_eintrag_tut_nichts(buch):
-    aid = _video(buch, stand="werkbank")
-    assert _durchgang(buch) == {"abgelaufen": 0, "entwuerfe": 0, "abgeschlossen": 0, "erinnert": 0}
-    assert buch.auftraege[aid]["stand"] == "werkbank"
-
-
-def test_video_legt_keine_kanal_entwuerfe_an(buch):
-    aid = _video(buch)
-    _durchgang(buch)
-    assert server._q("select count(*) n from drafts where auftrag = %s", (aid,))[0]["n"] == 0
-    assert _entwuerfe() == []
-
-
-def test_video_erinnerung_nach_48h_einmal(buch):
-    aid = _video(buch)
-    _durchgang(buch)
-    assert _durchgang(buch, T0 + timedelta(hours=47))["erinnert"] == 0
-    assert _durchgang(buch, T0 + timedelta(hours=49))["erinnert"] == 1
-    assert buch.auftraege[aid]["erinnert_am"] is not None
-    assert _durchgang(buch, T0 + timedelta(hours=72))["erinnert"] == 0
+def _video_entwuerfe(aid=None):
+    if aid is None:
+        return server._q("select id, channel, auftrag, media_ref, status, subject, body from drafts order by channel")
+    return server._q("select id, channel, auftrag, media_ref, status, subject, body from drafts where auftrag = %s "
+                     "order by channel", (aid,))
 
 
 @pytest.fixture
@@ -591,78 +528,350 @@ def log_frisch(monkeypatch):
     monkeypatch.setattr(ab, "_GELOGGT", set())
 
 
-@pytest.mark.parametrize("basis", [None, "", "laden.example", "laden.example/sales", "ftp://laden.example"])
-def test_video_ohne_gueltige_basisadresse_bleibt_erzeugt_und_meldet_sich_einmal(buch, monkeypatch, caplog,
-                                                                                log_frisch, basis):
-    """I2: der Auftrag bleibt in `erzeugt` (kein fehler), das Problem steht EINMAL im Log und als
-    ergebnis.freigabe_problem fuer die Meldung; der naechste Durchgang versucht es wieder."""
-    if basis is None:
-        monkeypatch.delenv("UI_BASIS_URL")
-    else:
-        monkeypatch.setenv("UI_BASIS_URL", basis)
+@pytest.fixture
+def ziele_gezaehlt(monkeypatch):
+    aufrufe = []
+    echt = ab.reel_teilen.ziele
+
+    def zaehlen(*a, **kw):
+        aufrufe.append((a[1:], kw))
+        return echt(*a, **kw)
+    monkeypatch.setattr(ab.reel_teilen, "ziele", zaehlen)
+    return aufrufe
+
+
+def test_video_erzeugt_legt_entwurf_je_ziel_an(buch, monkeypatch):
+    _zwei_ziele(monkeypatch)
     aid = _video(buch)
-    for _ in range(3):
-        _durchgang(buch)
+    zaehler = _durchgang(buch)
+    entwuerfe = _video_entwuerfe()
+    assert [e["channel"] for e in entwuerfe] == ["discord", "mastodon"]
+    assert all(str(e["auftrag"]) == aid and e["media_ref"] == _wb(aid) and e["status"] == "pending"
+               for e in entwuerfe)
+    # Text = Titel und Beschreibung des Videos (ergebnis); der Wunsch des Betreibers (eingabe) geht nie hinaus
+    assert all(e["body"] == f"{TITEL}\n\n{BESCHREIBUNG}" and GEHEIM not in e["body"] for e in entwuerfe)
     a = buch.auftraege[aid]
-    assert a["stand"] == "erzeugt" and a["fehler"] is None and _eintraege() == []
-    assert a["ergebnis"]["freigabe_problem"] == "adresse"
-    assert [m for m in buch.mischungen if m[0] == aid] == [(aid, {"freigabe_problem": "adresse"})]   # einmal
-    zeilen = [r for r in caplog.records if aid[:8] in r.getMessage()]
-    assert len(zeilen) == 1 and "adresse" in zeilen[0].getMessage() and "laden.example" not in caplog.text
-    monkeypatch.setenv("UI_BASIS_URL", BASIS)                       # Einstellung repariert: naechster Durchgang
+    assert a["stand"] == "wartet_freigabe"
+    assert a["ergebnis"]["entwuerfe"] == {e["channel"]: str(e["id"]) for e in entwuerfe}
+    assert "kanal_fehler" not in a["ergebnis"] and "kein_kanal" not in a["ergebnis"]
+    assert zaehler == {"abgelaufen": 0, "entwuerfe": 2, "abgeschlossen": 0, "erinnert": 0}
+
+
+def test_video_text_ohne_beschreibung_und_titel_aus_dem_thema(buch, monkeypatch):
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch, titel=None, beschreibung=None)
     _durchgang(buch)
-    assert a["stand"] == "wartet_freigabe" and len(_eintraege()) == 1 and not a["ergebnis"].get("freigabe_problem")
+    assert [e["body"] for e in _video_entwuerfe(aid)] == ["KI im Vertrieb", "KI im Vertrieb"]
 
 
-@pytest.mark.parametrize("datei", ["", "../media/geheim.mp4", "vid-0123abcd-drei-fehler.mp4",
-                                   "wb-0123abcd-video-f1.mov", "wb-0123abcd-video-f1.mp4/../x"])
-def test_video_ohne_gueltige_datei_bleibt_erzeugt(buch, caplog, log_frisch, datei):
-    aid = _video(buch, datei=datei)
+def test_video_langer_text_wird_je_kanal_gekuerzt_youtube_mit_titel(buch):
+    lang = "Wort " * 200                                   # 1000 Zeichen: zu lang fuer Mastodon (500)
+    aid = _video(buch, beschreibung=lang.strip())
+    _durchgang(buch)
+    entwuerfe = {e["channel"]: e for e in _video_entwuerfe(aid)}
+    assert set(entwuerfe) == {"discord", "linkedin", "mastodon", "youtube"}
+    assert len(entwuerfe["mastodon"]["body"]) <= 500 and entwuerfe["mastodon"]["body"].endswith("…")
+    assert entwuerfe["mastodon"]["body"].startswith(TITEL)
+    assert entwuerfe["discord"]["body"] == f"{TITEL}\n\n{lang.strip()}"
+    assert entwuerfe["youtube"]["subject"] == TITEL                  # Titel ist dort Pflicht
+
+
+def test_video_erzeugt_kanal_fehler_einmal(buch):
+    """YouTube lehnt ab (schon ein Beitrag zum Thema), die anderen nehmen an: der Auftrag wartet, YouTube steht
+    einmal mit Satz in kanal_fehler - auch nach einem Neustart vor dem Standwechsel."""
+    _video_datei("wb-11111111-video-f1.mp4")
+    alt = json.loads(server.kanal_post_entwurf("youtube", TITEL, "Frueher", titel="Frueher",
+                                               medien_dateien="wb-11111111-video-f1.mp4"))
+    assert "draft_id" in alt
+    aid = _video(buch)
+    _durchgang(buch)
+    a = buch.auftraege[aid]
+    assert a["stand"] == "wartet_freigabe"
+    assert set(a["ergebnis"]["entwuerfe"]) == {"mastodon", "discord", "linkedin"}
+    assert a["ergebnis"]["kanal_fehler"] == {"youtube": "Zu diesem Thema gibt es dort schon einen Beitrag."}
+    a["stand"] = "erzeugt"                                 # Neustart vor dem Standwechsel
+    _durchgang(buch)
+    assert len([t for _, t in buch.mischungen if "kanal_fehler" in t]) == 1
+    assert len(_video_entwuerfe(aid)) == 3 and a["stand"] == "wartet_freigabe"
+
+
+def test_video_kein_kanal_zurueck_auf_werkbank(buch, monkeypatch):
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch, fassung=2)
+    os.remove(os.path.join(medien.ERZEUGT_VERZEICHNIS, _wb(aid, 2)))        # kein Kanal kann sie anhaengen
+    _durchgang(buch)
+    a = buch.auftraege[aid]
+    assert a["stand"] == "werkbank" and a["fehler"] is None and _entwuerfe() == []
+    assert a["ergebnis"]["kein_kanal"] == ("Kein Kanal nimmt dieses Video: Mastodon: Die Reel-Datei ließ sich "
+                                           "nicht anhängen.; Discord: Die Reel-Datei ließ sich nicht anhängen.")
+    assert ab.KEIN_KANAL == "Kein Kanal nimmt dieses Video: {gruende}"
+    # Marketing liest kein_kanal_fassung als JSON-Zahl (ein String blendet den Hinweis still aus)
+    teil = [t for _, t in buch.mischungen if "kein_kanal" in t]
+    assert len(teil) == 1 and teil[0]["kein_kanal_fassung"] == 2
+    assert type(teil[0]["kein_kanal_fassung"]) is int
+    assert '"kein_kanal_fassung": 2' in json.dumps(teil[0])
+    assert "entwuerfe" not in a["ergebnis"]
+
+
+@pytest.mark.parametrize("fassung_im_ergebnis", ["3", None])
+def test_video_kein_kanal_fassung_immer_als_zahl(buch, monkeypatch, fassung_im_ergebnis):
+    """Steht die Fassung als Text oder gar nicht im Ergebnis, zaehlt die Nummer der Datei - als Zahl."""
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch, fassung=3)
+    buch.auftraege[aid]["ergebnis"]["fassung"] = fassung_im_ergebnis
+    os.remove(os.path.join(medien.ERZEUGT_VERZEICHNIS, _wb(aid, 3)))
+    _durchgang(buch)
+    wert = buch.auftraege[aid]["ergebnis"]["kein_kanal_fassung"]
+    assert type(wert) is int and wert == 3
+
+
+def test_video_ohne_verbundenen_kanal_zurueck(buch, monkeypatch):
+    for kanal in ("mastodon", "discord", "youtube"):
+        kanaele.status_schreiben(server._q, kanal, False, None)
+    monkeypatch.delenv("LINKEDIN_POST_LEAD_ID")
+    aid = _video(buch)
+    _durchgang(buch)
+    a = buch.auftraege[aid]
+    assert a["stand"] == "werkbank" and _entwuerfe() == []
+    assert a["ergebnis"]["kein_kanal"] == "Kein Kanal nimmt dieses Video: kein Video-Kanal verbunden"
+    assert a["ergebnis"]["kein_kanal_fassung"] == 1
+
+
+def test_video_kein_neuer_versuch_je_takt(buch, monkeypatch, ziele_gezaehlt):
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch)
+    os.remove(os.path.join(medien.ERZEUGT_VERZEICHNIS, _wb(aid)))
+    _durchgang(buch)
+    assert buch.auftraege[aid]["stand"] == "werkbank" and len(ziele_gezaehlt) == 1
+    vorher = list(buch.mischungen)
+    _durchgang(buch, T0 + timedelta(minutes=1))
+    _durchgang(buch, T0 + timedelta(minutes=2))
+    assert len(ziele_gezaehlt) == 1                         # kein neuer Versuch, solange Marketing nichts tut
+    assert buch.mischungen == vorher and buch.auftraege[aid]["stand"] == "werkbank"
+    assert buch.auftraege[aid]["ergebnis"]["kein_kanal"].startswith("Kein Kanal nimmt dieses Video: ")
+
+
+@pytest.mark.parametrize("art", ["clip", "fremd", "hf", "reel", "leer", "pfad", "mov", "gross", "zeilenende"])
+def test_video_falsche_datei_meldet_problem(buch, caplog, log_frisch, ziele_gezaehlt, art):
+    """Nur das fertige Video DIESES Auftrags (wb-<eigene 8 hex>-video-f<n>.mp4): Clipnamen, ein fremder Praefix
+    und alles andere bleiben in `erzeugt`, mit ergebnis.freigabe_problem und einmal im Log; kein Entwurf."""
+    aid = _video(buch)
+    k = aid[:8]
+    datei = {"clip": f"wb-{k}-s01-f1.mp4", "fremd": "wb-99999999-video-f1.mp4", "hf": f"wb-{k}-h01-f1.mp4",
+             "reel": DATEI, "leer": "", "pfad": f"../media/wb-{k}-video-f1.mp4", "mov": f"wb-{k}-video-f1.mov",
+             "gross": f"WB-{k.upper()}-VIDEO-F1.MP4", "zeilenende": f"wb-{k}-video-f1.mp4\n"}[art]
+    if datei and "/" not in datei and "\n" not in datei:
+        _video_datei(datei)
+    buch.auftraege[aid]["ergebnis"]["datei"] = datei
     _durchgang(buch)
     _durchgang(buch)
     a = buch.auftraege[aid]
     assert a["stand"] == "erzeugt" and a["fehler"] is None and a["ergebnis"]["freigabe_problem"] == "datei"
-    assert _eintraege() == [] and len([r for r in caplog.records if aid[:8] in r.getMessage()]) == 1
+    assert _entwuerfe() == [] and ziele_gezaehlt == []
+    assert [m for m in buch.mischungen if m[0] == aid] == [(aid, {"freigabe_problem": "datei"})]     # einmal
+    assert len([r for r in caplog.records if aid[:8] in r.getMessage()]) == 1
 
 
-def test_fehlender_eintrag_wird_einmal_gemeldet_und_neu_angelegt(buch, caplog, log_frisch):
-    """M16: der Eintrag fehlt (z. B. von Hand geloescht): einmal ins Log, zurueck nach `erzeugt`, im naechsten
-    Durchgang ein neuer Eintrag - keine Warnung je Minute."""
+def test_video_problem_verschwindet_mit_der_richtigen_datei(buch, monkeypatch, log_frisch):
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch)
+    a = buch.auftraege[aid]
+    a["ergebnis"]["datei"] = f"wb-{aid[:8]}-s01-f1.mp4"
+    _durchgang(buch)
+    assert a["ergebnis"]["freigabe_problem"] == "datei"
+    a["ergebnis"]["datei"] = _wb(aid)
+    _durchgang(buch)
+    assert a["stand"] == "wartet_freigabe" and not a["ergebnis"].get("freigabe_problem")
+    assert len(_video_entwuerfe(aid)) == 2
+
+
+def test_video_wartet_fertig_wenn_einer_gesendet(buch, monkeypatch):
+    _zwei_ziele(monkeypatch)
     aid = _video(buch)
     _durchgang(buch)
-    alt = buch.auftraege[aid]["ergebnis"]["freigabe"]
-    server._q("delete from freigabe_eintraege where kennung = %s returning id", (alt,))
-    _durchgang(buch)
-    assert buch.auftraege[aid]["stand"] == "erzeugt"
-    _durchgang(buch)
-    neu = _eintraege()
-    assert len(neu) == 1 and neu[0]["kennung"] != alt and buch.auftraege[aid]["stand"] == "wartet_freigabe"
-    assert buch.auftraege[aid]["ergebnis"]["freigabe"] == neu[0]["kennung"]
-    assert len([r for r in caplog.records if "kein Eintrag" in r.getMessage()]) == 1
+    _status("mastodon", "sent")
+    _beleg("mastodon", beitrag="1101", url="https://social.example/@haus/1101")
+    assert _durchgang(buch)["abgeschlossen"] == 0          # discord wartet noch
+    _status("discord", "rejected")
+    assert _durchgang(buch)["abgeschlossen"] == 1
+    a = buch.auftraege[aid]
+    assert a["stand"] == "fertig" and a["ergebnis"]["gesendet"] is True
+    assert a["ergebnis"]["beitraege"] == {"mastodon": "https://social.example/@haus/1101"}
 
 
-def test_ueberholter_eintrag_macht_den_auftrag_nicht_abgebrochen(buch, log_frisch):
-    """I6: ein als ueberholt geschlossener Eintrag ist kein Verwerfen des Betreibers."""
+def test_video_wartet_abgebrochen_wenn_alle_verworfen(buch, monkeypatch):
+    _zwei_ziele(monkeypatch)
     aid = _video(buch)
     _durchgang(buch)
-    fe.schliessen(ab.VIDEO_HERKUNFT, aid, "verworfen", "auftrag-bote", vermerk=ab.VIDEO_UEBERHOLT)
+    _status("mastodon", "rejected")
+    _status("discord", "rejected")
+    assert _durchgang(buch)["abgeschlossen"] == 1
+    a = buch.auftraege[aid]
+    assert a["stand"] == "abgebrochen" and "gesendet" not in a["ergebnis"] and "beitraege" not in a["ergebnis"]
+
+
+def test_video_wartet_setzt_gesendet(buch, monkeypatch):
+    """Sobald ein Entwurf gesendet ist, steht ergebnis.gesendet = true (JSON-Wahrheitswert): Marketing sperrt dann
+    Verbessern, Ganz neu und Fertig. Einmal geschrieben, nicht in jedem Takt."""
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch)
     _durchgang(buch)
-    assert buch.auftraege[aid]["stand"] == "erzeugt"
     _durchgang(buch)
-    assert buch.auftraege[aid]["stand"] == "wartet_freigabe" and len(_eintraege()) == 1
+    assert "gesendet" not in buch.auftraege[aid]["ergebnis"]
+    _status("discord", "sent")
+    for minuten in (1, 2, 3):
+        _durchgang(buch, T0 + timedelta(minutes=minuten))
+    a = buch.auftraege[aid]
+    assert a["stand"] == "wartet_freigabe" and a["ergebnis"]["gesendet"] is True
+    assert [t for _, t in buch.mischungen if "gesendet" in t] == [{"gesendet": True}]
+    assert json.dumps({"gesendet": a["ergebnis"]["gesendet"]}) == '{"gesendet": true}'
+
+
+def test_video_wartet_kanal_fehler_und_erinnerung(buch, monkeypatch):
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch)
+    _durchgang(buch)
+    _status("discord", "failed", "Discord: HTTP 500")
+    _durchgang(buch)
+    assert buch.auftraege[aid]["ergebnis"]["kanal_fehler"] == {"discord": ab.VERSAND_FEHLGESCHLAGEN}
+    assert _durchgang(buch, T0 + timedelta(hours=47))["erinnert"] == 0
+    assert _durchgang(buch, T0 + timedelta(hours=49))["erinnert"] == 1
+    assert _durchgang(buch, T0 + timedelta(hours=72))["erinnert"] == 0
+
+
+def _alter_eintrag(aid: str) -> str:
+    """Ein Eintrag im Freigabe-Eingang aus der Zeit vor dem Selbstlauf (direkt in die Tabelle)."""
+    kennung = fe.kennung_neu()
+    server._q("insert into freigabe_eintraege (kennung, herkunft, art, quelle_ref, titel) "
+              "values (%s, %s, 'marketing_video', %s, 'Video: KI im Vertrieb') returning id",
+              (kennung, ab.VIDEO_HERKUNFT, aid))
+    return kennung
+
+
+def test_video_wartet_ohne_entwuerfe_zurueck_nach_erzeugt_und_schliesst_alten_eingang(buch, monkeypatch):
+    """Altbestand: ein Video wartet noch im Freigabe-Eingang, Entwuerfe gibt es keine. Es geht zurueck nach
+    `erzeugt` (nicht abgebrochen), der alte Eintrag wird geschlossen, der naechste Takt legt die Entwuerfe an."""
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch, stand="wartet_freigabe", freigabe="fg-abcdefghij")
+    kennung = _alter_eintrag(aid)
+    assert _durchgang(buch)["abgeschlossen"] == 0
+    a = buch.auftraege[aid]
+    assert a["stand"] == "erzeugt"
+    z = server._q("select status, geschlossen_von, vermerk from freigabe_eintraege where kennung = %s",
+                  (kennung,))[0]
+    assert z["status"] == "verworfen" and z["geschlossen_von"] == "auftrag-bote" and z["vermerk"] == ab.VIDEO_ABGELOEST
+    _durchgang(buch, T0 + timedelta(minutes=1))
+    assert a["stand"] == "wartet_freigabe" and len(_video_entwuerfe(aid)) == 2
+
+
+def test_video_werkbank_raeumt_ungesendete_ab_und_gibt_index_frei(buch, monkeypatch):
+    """Marketing oeffnet eine Szene, der Auftrag steht wieder auf `werkbank`: ungesendete Entwuerfe werden
+    verworfen und vom Auftrag geloest (Index auftrag+kanal frei), das Ergebnis vergisst Entwuerfe und Kanalfehler.
+    Die naechste Fassung bekommt wieder je Kanal einen Entwurf - ohne UniqueViolation."""
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch)
+    _durchgang(buch)
+    alt = {e["channel"]: str(e["id"]) for e in _video_entwuerfe(aid)}
+    _status("discord", "failed", "Discord: HTTP 500")
+    _durchgang(buch)
+    _status("discord", "rejected", "Discord: HTTP 500")      # vom Betreiber verworfen, haengt noch am Auftrag
+    a = buch.auftraege[aid]
+    assert a["ergebnis"]["kanal_fehler"] == {"discord": ab.VERSAND_FEHLGESCHLAGEN}
+    a["stand"] = "werkbank"                                  # Marketing: Szene geoeffnet
+    _durchgang(buch)
+    zeilen = server._q("select id, channel, status, auftrag from drafts order by channel")
+    assert [(z["channel"], z["status"], z["auftrag"]) for z in zeilen] == [("discord", "rejected", None),
+                                                                           ("mastodon", "rejected", None)]
+    assert {z["channel"]: str(z["id"]) for z in zeilen} == alt
+    assert a["ergebnis"]["entwuerfe"] is None and a["ergebnis"]["kanal_fehler"] is None
+    assert a["ergebnis"]["gesendet"] is None and a["stand"] == "werkbank"
+    zahl = len(buch.mischungen)
+    _durchgang(buch, T0 + timedelta(minutes=1))              # nichts mehr zu tun: kein Schreiben je Takt
+    assert len(buch.mischungen) == zahl
+    # Marketing baut Fassung 2 und gibt sie an Sales
+    _video_datei(_wb(aid, 2))
+    a["stand"], a["ergebnis"]["datei"], a["ergebnis"]["fassung"] = "erzeugt", _wb(aid, 2), 2
+    zaehler = _durchgang(buch, T0 + timedelta(minutes=2))
+    neu = _video_entwuerfe(aid)
+    assert zaehler["entwuerfe"] == 2 and [e["channel"] for e in neu] == ["discord", "mastodon"]
+    assert all(e["media_ref"] == _wb(aid, 2) and e["status"] == "pending" and str(e["id"]) not in alt.values()
+               for e in neu)
+    assert a["stand"] == "wartet_freigabe" and a["ergebnis"]["entwuerfe"] == {e["channel"]: str(e["id"]) for e in neu}
+
+
+def test_video_erzeugt_raeumt_entwuerfe_alter_fassung_ab(buch, monkeypatch):
+    """Der Bote lief nicht, waehrend Marketing Fassung 2 baute und weitergab: die Entwuerfe von Fassung 1 haengen
+    noch am Auftrag. Ungesendete davon werden abgeraeumt, jeder Kanal bekommt die neue Datei; alte Kanalfehler
+    gelten nicht mehr."""
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch)
+    _durchgang(buch)
+    _status("discord", "failed", "Discord: HTTP 500")
+    _durchgang(buch)
+    a = buch.auftraege[aid]
+    assert a["ergebnis"]["kanal_fehler"] == {"discord": ab.VERSAND_FEHLGESCHLAGEN}
+    _video_datei(_wb(aid, 2))
+    a["stand"], a["ergebnis"]["datei"], a["ergebnis"]["fassung"] = "erzeugt", _wb(aid, 2), 2
+    _durchgang(buch, T0 + timedelta(minutes=5))
+    neu = _video_entwuerfe(aid)
+    assert [(e["channel"], e["media_ref"], e["status"]) for e in neu] == [("discord", _wb(aid, 2), "pending"),
+                                                                          ("mastodon", _wb(aid, 2), "pending")]
+    alt = server._q("select status from drafts where auftrag is null and media_ref = %s", (_wb(aid),))
+    assert [z["status"] for z in alt] == ["rejected", "rejected"]
+    assert a["stand"] == "wartet_freigabe" and a["ergebnis"]["kanal_fehler"] is None
+
+
+def test_video_werkbank_laesst_gesendete_und_laufende_stehen(buch, monkeypatch):
+    """Gesendet, in Zustellung oder ungewiss ist nicht "ungesendet": diese Entwuerfe bleiben am Auftrag, und ein
+    gesendeter setzt ergebnis.gesendet (der Takt in `wartet_freigabe` hat es vielleicht nicht mehr gesehen)."""
+    aid = _video(buch)
+    _durchgang(buch)
+    _status("mastodon", "sent")
+    _status("discord", "failed", "in Zustellung seit 2026-11-10T12:01:00+00:00 (dispatcher 1a2b3c4d)")
+    _status("youtube", "failed", "UNGEWISS: Antwort verloren, der Beitrag KANN oeffentlich stehen")
+    a = buch.auftraege[aid]
+    a["stand"] = "werkbank"
+    _durchgang(buch)
+    zeilen = {z["channel"]: z for z in server._q("select channel, status, auftrag from drafts")}
+    assert {k: (z["status"], z["auftrag"] is not None) for k, z in zeilen.items()} == {
+        "mastodon": ("sent", True), "discord": ("failed", True), "youtube": ("failed", True),
+        "linkedin": ("rejected", False)}
+    assert a["ergebnis"]["gesendet"] is True and a["ergebnis"]["entwuerfe"] is not None
+    _durchgang(buch, T0 + timedelta(minutes=1))
+    assert [t for _, t in buch.mischungen if "gesendet" in t] == [{"gesendet": True}]
+
+
+def test_video_werkbank_schliesst_alten_eingang(buch):
+    aid = _video(buch, stand="werkbank")
+    kennung = _alter_eintrag(aid)
+    _durchgang(buch)
+    z = server._q("select status, geschlossen_von, vermerk from freigabe_eintraege where kennung = %s",
+                  (kennung,))[0]
+    # I6: es gibt keinen Status "ueberholt"; der Status bleibt verworfen, der Vermerk sagt, warum
+    assert z["status"] == "verworfen" and z["geschlossen_von"] == "auftrag-bote" and z["vermerk"] == ab.VIDEO_UEBERHOLT
+    assert buch.auftraege[aid]["stand"] == "werkbank"
+
+
+def test_video_werkbank_ohne_entwuerfe_tut_nichts(buch):
+    aid = _video(buch, stand="werkbank")
+    assert _durchgang(buch) == {"abgelaufen": 0, "entwuerfe": 0, "abgeschlossen": 0, "erinnert": 0}
+    assert buch.auftraege[aid]["stand"] == "werkbank" and buch.mischungen == []
 
 
 def test_video_wird_von_sales_nie_auf_fehler_gesetzt(buch, monkeypatch, log_frisch):
-    """R7/M13: Sales setzt fuer Videos nur die Freigabe-Uebergaenge."""
-    monkeypatch.delenv("UI_BASIS_URL")
+    """R7/M13: Sales setzt fuer Videos nie `fehler` (098); kein Kanal heisst zurueck an die Werkbank."""
+    _zwei_ziele(monkeypatch)
     gesetzt = []
     echt = buch.stand_setzen
     monkeypatch.setattr(buch, "stand_setzen", lambda q, aid, von, nach, fehler=None:
                         gesetzt.append((von, nach)) or echt(q, aid, von, nach, fehler))
     _video(buch)
     _video(buch, datei="")
+    ohne = _video(buch)
+    os.remove(os.path.join(medien.ERZEUGT_VERZEICHNIS, _wb(ohne)))
     _durchgang(buch)
-    assert gesetzt == []
+    assert sorted(gesetzt) == [("erzeugt", "wartet_freigabe"), ("erzeugt", "werkbank")]
+    assert all(nach != "fehler" for _, nach in gesetzt)
 
 
 def test_ein_kaputtes_video_haelt_ein_reel_nicht_auf(buch):
@@ -672,13 +881,15 @@ def test_ein_kaputtes_video_haelt_ein_reel_nicht_auf(buch):
     assert buch.auftraege[reel]["stand"] == "wartet_freigabe"
 
 
-def test_reel_zweige_unveraendert_neben_einem_video(buch):
+def test_reel_und_video_nebeneinander(buch, monkeypatch):
+    _zwei_ziele(monkeypatch)
     reel, video = buch.neu(), _video(buch)
     zaehler = _durchgang(buch)
-    assert zaehler["entwuerfe"] == 2 and len(_entwuerfe()) == 2
-    assert all(str(e["auftrag"]) == reel for e in _entwuerfe())
-    assert buch.auftraege[video]["stand"] == "wartet_freigabe" and len(_eintraege()) == 1
-    assert _eintraege("sales") == [] and _eintraege("marketing") == []
+    assert zaehler["entwuerfe"] == 4
+    assert {e["media_ref"] for e in _video_entwuerfe(reel)} == {DATEI}
+    assert {e["media_ref"] for e in _video_entwuerfe(video)} == {_wb(video)}
+    assert buch.auftraege[video]["stand"] == "wartet_freigabe" and buch.auftraege[reel]["stand"] == "wartet_freigabe"
+    assert fe.offene() == []
 
 
 # --- Werkbank im Selbstlauf (10.12.2026): offene Uebergaben aus Rowboat werden je Takt nachgeholt ---------------

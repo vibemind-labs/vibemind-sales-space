@@ -318,6 +318,17 @@ def werkbankdatei(basis: str) -> bool:
     return bool(WERKBANK_MUSTER.match(basis or ""))
 
 
+# Werkbank im Selbstlauf (10.12.2026): das fertige Video eines Auftrags geht als Anhang an die Kanal-Entwuerfe des
+# Auftrag-Boten. Nur diese Form, genau (fullmatch, kein Zeilenende); Clips, Uebergaenge und Standbilder bleiben
+# gesperrt. In Listen, Picker und Namenswahl bleibt es verborgen (`verborgen`), /medien/datei zeigt es nur fuer
+# einen eigenen Auftrag (ui.medien_datei).
+WERKBANK_VIDEO_MUSTER = re.compile(r"^wb-[0-9a-f]{8}-video-f[0-9]{1,3}\.mp4$")
+
+
+def werkbank_video(basis: str) -> bool:
+    return bool(WERKBANK_VIDEO_MUSTER.fullmatch(basis or ""))
+
+
 _WERKBANK_LOCKER = re.compile(WERKBANK_MUSTER.pattern, re.IGNORECASE)
 
 # Higgsfield-Uebergaenge der Werkbank (24.11.2026; vibemind-os Migration 102): der Uebergang
@@ -370,8 +381,8 @@ def angebot_pdf(basis: str) -> bool:
 
 def verborgen(basis: str) -> bool:
     """Entwurfsbild, Bildstueck, Reel-, Werkbank-Datei oder Angebots-PDF: kein Medium (Listen, Picker,
-    Namenswahl; als Anhang sperrt `pruefe_anhang` alle ausser dem Reel-MP4 und dem Angebots-PDF an
-    seiner Angebots-Mail)."""
+    Namenswahl; als Anhang sperrt `pruefe_anhang` alle ausser dem Reel-MP4, dem fertigen Werkbank-Video und
+    dem Angebots-PDF an seiner Angebots-Mail)."""
     return (entwurfsbild(basis) or mailstueck(basis) or reeldatei(basis) or werkbankdatei(basis)
             or bool(_WERKBANK_LOCKER.match(basis or "")) or bool(_WERKBANK_HF_LOCKER.match(basis or ""))
             or angebot_pdf(basis))
@@ -406,7 +417,9 @@ def pruefe_anhang(name: str, angebot_erlaubt: bool = False):
     if reel_vorschaubild(basis):
         return None, (f"'{basis}' ist das Vorschaubild eines Reels und kein Medium - "
                       f"es geht nicht als Anhang.")
-    if werkbankdatei(basis) or werkbank_hf_datei(basis):
+    # Das fertige Video eines Auftrags geht (Kanal-Entwuerfe des Auftrag-Boten), jede andere Werkbank-Datei nicht -
+    # auch nicht in anderer Gross-/Kleinschreibung (Windows-Bind-Mount: dieselbe Datei).
+    if ((_WERKBANK_LOCKER.match(basis) or _WERKBANK_HF_LOCKER.match(basis)) and not werkbank_video(basis)):
         return None, (f"'{basis}' ist ein Clip oder Video der Video-Werkbank und kein Medium - "
                       f"es geht nicht als Anhang.")
     if intern(basis):
