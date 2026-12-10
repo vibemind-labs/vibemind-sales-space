@@ -3360,7 +3360,7 @@ async def medien_datei(request):
         return _fehlerseite(404, "Nicht gefunden", _e(fehler))
     _endpunkt, mimetyp = server.medien.endpunkt_und_typ(basis)
     if werkbank_video and basis == roh:
-        # Bis 200 MiB: von der Platte gestreamt statt ganz in den Speicher, mit Range (Vorspulen im Player).
+        # Bis 50 MiB: von der Platte gestreamt statt ganz in den Speicher, mit Range (Vorspulen im Player).
         # Dieselben Kopfzeilen wie unten; die Eigentumspruefung oben ist schon durch.
         ziel = server.medien.pfad(basis)
         try:

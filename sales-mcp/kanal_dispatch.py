@@ -29,6 +29,7 @@ from typing import Mapping
 
 import psycopg
 
+import auftrag_buch
 import dispatch
 import kanal_adapter
 import medien
@@ -108,7 +109,7 @@ def claim(kanal: str, draft_id: str) -> dict | None:
         "update drafts set status = 'failed', error = %s "
         "where id = %s and status = 'approved' and channel = %s "
         "and recipient = 'eigenes-profil' "
-        "returning id, lead_id, subject, body, media_ref, thema",
+        "returning id, lead_id, subject, body, media_ref, thema, auftrag",
         (marke, draft_id, kanalwert))
     if not zeilen:
         return None
@@ -283,6 +284,10 @@ def _verarbeite(kanal: str, draft_id: str) -> tuple[str, str | None]:
                                 f"raus.")
     if grund:
         return fehler("zu_lang", f"{grund} - es ging NICHTS raus.")
+    # Werkbank-Video eines Auftrags: erst im Auftrag vermerken (Marketing sperrt das Video), nur in wartet_freigabe
+    tor = auftrag_buch.video_tor(server._q, geclaimt.get("auftrag"), [m.name for m in liste])
+    if tor:
+        return fehler(*tor)
 
     art = _medienart(liste)
     try:

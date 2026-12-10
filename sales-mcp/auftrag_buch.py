@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 
+import medien
+
 log = logging.getLogger(__name__)
 
 # Satz fuer einen Versand, dessen Ausgang unklar ist (kanal_dispatch: error "UNGEWISS: ..."); der Beitrag KANN online sein.
@@ -76,3 +78,31 @@ def gemeldet(q, aid: str, stand: str) -> bool:
 def erinnert(q, aid: str) -> bool:
     z = q("select auftrag.sales_erinnert(%s::uuid) as ok", (aid,))
     return bool(z and z[0]["ok"])
+
+
+# Abschlusspruefung F1 (Migration 112): ein Entwurf mit dem fertigen Werkbank-Video eines Auftrags geht nur hinaus,
+# solange der Auftrag auf die Freigabe wartet. Der Versanddienst ruft das nach dem Beanspruchen und vor dem Senden.
+VIDEO_NICHT_SENDEN = ("Nicht gesendet: Das Video wird gerade verbessert oder der Auftrag ist beendet. "
+                      "Es ging NICHTS raus.")
+VIDEO_NICHT_PRUEFBAR = ("Nicht gesendet: Der Auftrag zum Video liess sich nicht pruefen. Es ging NICHTS raus – "
+                        "bitte spaeter neu freigeben.")
+
+
+def video_senden(q, aid: str) -> bool | None:
+    """Vermerkt im Auftrag, dass Sales jetzt sendet (ergebnis.gesendet; Marketing sperrt das Video). True: darf
+    senden. False: der Auftrag wartet nicht mehr auf die Freigabe. None: kein Video-Auftrag von Sales."""
+    z = q("select auftrag.sales_video_senden(%s::uuid) as ok", (aid,))
+    return z[0]["ok"] if z else None
+
+
+def video_tor(q, auftrag, namen) -> tuple[str, str] | None:
+    """Tor vor dem Senden: None, wenn der Entwurf hinaus darf. Sonst (Ausgang, Satz) und es geht NICHTS hinaus.
+    Nur ein Entwurf mit Auftrag, der ein fertiges Werkbank-Video traegt, fragt das Auftragsbuch."""
+    if not auftrag or not any(medien.werkbank_video(n) for n in namen):
+        return None
+    try:
+        ok = video_senden(q, str(auftrag))
+    except Exception as e:  # noqa: BLE001 - jeder DB-Fehler: lieber nicht senden
+        log.warning("auftrag.sales_video_senden fehlgeschlagen: %s", type(e).__name__)
+        return "fehler", VIDEO_NICHT_PRUEFBAR
+    return None if ok is True else ("auftrag_zu", VIDEO_NICHT_SENDEN)

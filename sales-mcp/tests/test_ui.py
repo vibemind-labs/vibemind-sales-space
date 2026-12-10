@@ -2854,13 +2854,13 @@ def test_medien_datei_zeigt_eigenes_werkbank_video_fremdes_404(monkeypatch, capl
 def test_medien_datei_streamt_eigenes_werkbank_video_ueber_15_mib(monkeypatch):
     """Fix-Runde Task 7: der Betreiber sieht das Video in /freigaben, bevor er sendet. Das eigene Werkbank-Video
     geht bis medien.WERKBANK_VIDEO_MAX_BYTES und wird von der Platte gestreamt (nie ganz in den Speicher, Range
-    geht); fremder Praefix, Reel ueber 15 MB und alles ueber 200 MiB bleiben 404."""
+    geht); fremder Praefix, Reel ueber 15 MB und alles ueber 50 MiB bleiben 404."""
     import auftrag_buch
     mib = 1024 * 1024
     ordner = server.medien.ERZEUGT_VERZEICHNIS
     eigen, riesig = "wb-0123abcd-video-f2.mp4", "wb-0123abcd-video-f3.mp4"
     fremd, reel = "wb-99998888-video-f1.mp4", "vid-0123abcd-langes-reel.mp4"
-    for name, groesse in ((eigen, 16 * mib), (riesig, 200 * mib + 1), (fremd, 16 * mib), (reel, 16 * mib)):
+    for name, groesse in ((eigen, 16 * mib), (riesig, 50 * mib + 1), (fremd, 16 * mib), (reel, 16 * mib)):
         with open(os.path.join(ordner, name), "wb") as f:
             f.write(b"MP4-")
             f.truncate(groesse)                             # duenn besetzt

@@ -221,7 +221,7 @@ def test_signatur_und_registrierung():
 
 # --- Fix-Runde Task 7: fertiges Werkbank-Video auf den Beitragskanaelen -------------------------------------------
 # Fuer wb-<8 hex>-video-f<n>.mp4 gilt auf diesen Wegen nicht die 15-MB-Grenze (WhatsApp), sondern die des Kanals
-# (video_max_bytes), hoechstens 200 MiB; LinkedIn hat keine eigene und bekommt die 200 MiB. YouTube nimmt nur Shorts:
+# (video_max_bytes), hoechstens 50 MiB (F3); LinkedIn hat keine eigene und bekommt die 50 MiB. YouTube nimmt nur Shorts:
 # ein Werkbank-Video, das keins sein kann (quer oder ueber 180 s), wird schon beim Anlegen abgelehnt.
 import struct  # noqa: E402
 
@@ -252,11 +252,11 @@ def _video(name, sekunden, breite, hoehe):
         f.write(_mp4(sekunden, breite, hoehe))
 
 
-@pytest.mark.parametrize("kanal, grenze", [("mastodon", 40 * MIB), ("telegram_kanal", 50 * MIB),
-                                           ("discord", 10 * MIB)])
-def test_werkbank_video_60_mib_zu_gross_fuer_den_kanal(kanal, grenze):
+# telegram_kanal (50 MiB) faellt mit der Obergrenze zusammen: dort spricht schon die Obergrenze.
+@pytest.mark.parametrize("kanal, grenze", [("mastodon", 40 * MIB), ("discord", 10 * MIB)])
+def test_werkbank_video_45_mib_zu_gross_fuer_den_kanal(kanal, grenze):
     kanaele.status_schreiben(server._q, kanal, True, None)
-    _gross(WB, 60 * MIB)
+    _gross(WB, 45 * MIB)
     antwort = _kp(kanal, "Werkbank-Video", "Ein Video aus der Werkbank.", medien_dateien=WB)
     assert antwort["fehler"] == (f"{kanaele.KANAELE[kanal].anzeige}: {WB} ist zu groß "
                                  f"(höchstens {grenze} Bytes je Video)")
@@ -270,18 +270,18 @@ def test_werkbank_video_unter_der_kanalgrenze_geht_ueber_15_mib():
     assert "draft_id" in antwort, antwort
 
 
-def test_werkbank_video_60_mib_geht_an_linkedin_ueber_200_nirgends():
-    _gross(WB, 60 * MIB)
+def test_werkbank_video_45_mib_geht_an_linkedin_ueber_50_nirgends():
+    _gross(WB, 45 * MIB)
     antwort = json.loads(server.post_entwurf_erstellen("Werkbank-Video", "Ein Video.", WB))
     assert "draft_id" in antwort and antwort["medien_datei"] == WB, antwort
     riesig = "wb-0123abcd-video-f2.mp4"
-    _gross(riesig, 200 * MIB + 1)
+    _gross(riesig, 50 * MIB + 1)
     antwort = json.loads(server.post_entwurf_erstellen("Riesig", "Ein Video.", riesig))
-    assert "hoechstens 200 MB" in antwort["fehler"]
+    assert "hoechstens 50 MB" in antwort["fehler"]
     for kanal in ("mastodon", "youtube"):
         kanaele.status_schreiben(server._q, kanal, True, None)
         antwort = _kp(kanal, "Riesig", "Ein Video.", titel="Riesig", medien_dateien=riesig)
-        assert "hoechstens 200 MB" in antwort["fehler"], kanal
+        assert "hoechstens 50 MB" in antwort["fehler"], kanal
     assert _anzahl() == 1
 
 

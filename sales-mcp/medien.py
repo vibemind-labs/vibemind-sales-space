@@ -62,7 +62,8 @@ MAX_BYTES = 15 * 1024 * 1024
 # Das fertige Video eines Werkbank-Auftrags (werkbank_video) geht nie ueber WhatsApp, sondern nur an die
 # Beitragskanaele (pruefe_anhang mit beitragskanal=True). Dort entscheidet die Grenze des Kanals
 # (kanaele.video_max_bytes); das hier ist nur die Obergrenze fuer alle - und LinkedIns Grenze, das keine eigene hat.
-WERKBANK_VIDEO_MAX_BYTES = 200 * 1024 * 1024
+# 50 MiB (Abschlusspruefung F3, vorher 200 MiB): die Versanddienste lesen das Video ganz in den Speicher.
+WERKBANK_VIDEO_MAX_BYTES = 50 * 1024 * 1024
 
 # Whitelist: Endung -> (OpenWA-Endpunkt, MIME-Typ). Was hier nicht steht, wird
 # nicht angehaengt — keine Herleitung aus dem Dateiinhalt, keine Ausnahmen.

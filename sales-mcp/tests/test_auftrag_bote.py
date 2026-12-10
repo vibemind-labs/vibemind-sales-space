@@ -41,9 +41,11 @@ class Buch:
     UEBERGAENGE = {("erzeugt", "wartet_freigabe"), ("erzeugt", "fehler"), ("wartet_freigabe", "fertig"),
                    ("wartet_freigabe", "abgebrochen"), ("wartet_freigabe", "fehler")}
     # Migration 098 (R7/M13): fuer Videos darf Sales nur diese Uebergaenge setzen; 112: dazu erzeugt -> werkbank
-    # (kein Kanal nimmt das Video, Rueckgabe an die Werkbank)
+    # (kein Kanal nimmt das Video, Rueckgabe an die Werkbank) und werkbank -> fertig (nur mit ergebnis.gesendet: ein
+    # Entwurf ging hinaus, waehrend das Video in der Werkbank lag)
     UEBERGAENGE_VIDEO = {("erzeugt", "wartet_freigabe"), ("wartet_freigabe", "fertig"),
-                         ("wartet_freigabe", "abgebrochen"), ("wartet_freigabe", "erzeugt"), ("erzeugt", "werkbank")}
+                         ("wartet_freigabe", "abgebrochen"), ("wartet_freigabe", "erzeugt"), ("erzeugt", "werkbank"),
+                         ("werkbank", "fertig")}
 
     def __init__(self):
         self.auftraege: dict[str, dict] = {}
@@ -99,6 +101,8 @@ class Buch:
         a = self.auftraege[aid]
         erlaubt = self.UEBERGAENGE_VIDEO if a["art"] == "video" else self.UEBERGAENGE
         if a["stand"] != von or (von, nach) not in erlaubt:
+            return False
+        if (von, nach) == ("werkbank", "fertig") and a["ergebnis"].get("gesendet") is not True:
             return False
         a["stand"], a["fehler"] = nach, fehler or a["fehler"]
         a["verlauf"].append({"stand": nach, "zeit": self.jetzt.isoformat()})
@@ -856,6 +860,38 @@ def test_video_werkbank_laesst_gesendete_und_laufende_stehen(buch, monkeypatch):
     assert a["ergebnis"]["gesendet"] is True and a["ergebnis"]["entwuerfe"] is not None
     _durchgang(buch, T0 + timedelta(minutes=1))
     assert [t for _, t in buch.mischungen if "gesendet" in t] == [{"gesendet": True}]
+    # F1c: solange einer noch zugestellt wird oder ungewiss ist, bleibt der Auftrag in der Werkbank stehen ...
+    assert a["stand"] == "werkbank"
+    # ... ist alles am Auftrag gesendet (der ungewisse vom Betreiber verworfen), ist er fertig, mit den Links
+    _status("discord", "sent")
+    _beleg("discord", beitrag="2202", url="https://discord.example/2202")
+    _status("youtube", "rejected")
+    zaehler = _durchgang(buch, T0 + timedelta(minutes=2))
+    assert a["stand"] == "fertig" and zaehler["abgeschlossen"] == 1
+    assert a["ergebnis"]["beitraege"] == {"mastodon": "gesendet", "discord": "https://discord.example/2202"}
+
+
+def test_video_gesendet_waehrend_werkbank_wird_fertig(buch, monkeypatch):
+    """F1: Senden auf LinkedIn (Upload laeuft), gleichzeitig Verbessern in Marketing: der Auftrag steht auf werkbank,
+    der Entwurf geht danach hinaus. Frueher blieb der Auftrag fuer immer in der Werkbank (Marketing gesperrt, kein
+    Weg nach fertig). Jetzt raeumt der Bote die ungesendeten ab und setzt werkbank -> fertig."""
+    _zwei_ziele(monkeypatch)
+    aid = _video(buch)
+    _durchgang(buch)
+    _status("mastodon", "failed", "in Zustellung seit 2026-11-10T12:01:00+00:00 (dispatcher 1a2b3c4d)")
+    a = buch.auftraege[aid]
+    a["stand"] = "werkbank"                                  # Marketing: Verbessern
+    a["ergebnis"]["gesendet"] = True                         # der Versanddienst hat den Versand vermerkt
+    _durchgang(buch)
+    assert a["stand"] == "werkbank"
+    assert [(z["channel"], z["status"], z["auftrag"] is not None)
+            for z in server._q("select channel, status, auftrag from drafts order by channel")] == [
+        ("discord", "rejected", False), ("mastodon", "failed", True)]
+    _status("mastodon", "sent")
+    _beleg("mastodon", beitrag="1101", url="https://social.example/@haus/1101")
+    assert _durchgang(buch, T0 + timedelta(minutes=1))["abgeschlossen"] == 1
+    assert a["stand"] == "fertig" and a["ergebnis"]["beitraege"] == {"mastodon": "https://social.example/@haus/1101"}
+    assert _durchgang(buch, T0 + timedelta(minutes=2))["abgeschlossen"] == 0
 
 
 def test_video_werkbank_schliesst_alten_eingang(buch):

@@ -170,7 +170,8 @@ def test_werkbank_video_ist_anhang_clip_nicht(tmp_path, monkeypatch):
 
 
 # Fix-Runde Task 7 (Groessengrenze): auf den Beitragskanal-Wegen (beitragskanal=True) gilt fuer das fertige
-# Werkbank-Video statt der 15 MB (WhatsApp) die Obergrenze 200 MiB; die Grenze des Kanals (video_max_bytes) prueft
+# Werkbank-Video statt der 15 MB (WhatsApp) die Obergrenze 50 MiB (Abschlusspruefung F3: der Versand liest das Video
+# ganz in den Speicher, vorher 200 MiB); die Grenze des Kanals (video_max_bytes) prueft
 # danach kanaele.pruefe_entwurf. Alles andere - Reels, sonstige Anhaenge, WhatsApp und Mail - bleibt bei 15 MB.
 MIB = 1024 * 1024
 
@@ -180,15 +181,15 @@ def _gross(ordner, name, groesse):
         f.truncate(groesse)
 
 
-def test_werkbank_video_auf_beitragskanaelen_bis_200_mib(tmp_path, monkeypatch):
+def test_werkbank_video_auf_beitragskanaelen_bis_50_mib(tmp_path, monkeypatch):
     erzeugt = tmp_path / "erzeugt"
     erzeugt.mkdir()
     monkeypatch.setattr(medien, "MEDIA_VERZEICHNIS", str(tmp_path))
     monkeypatch.setattr(medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
-    assert medien.WERKBANK_VIDEO_MAX_BYTES == 200 * MIB
-    _gross(erzeugt, WB_VIDEO, 60 * MIB)
-    _gross(erzeugt, "wb-0123abcd-video-f2.mp4", 200 * MIB)
-    _gross(erzeugt, "wb-0123abcd-video-f3.mp4", 200 * MIB + 1)
+    assert medien.WERKBANK_VIDEO_MAX_BYTES == 50 * MIB
+    _gross(erzeugt, WB_VIDEO, 45 * MIB)
+    _gross(erzeugt, "wb-0123abcd-video-f2.mp4", 50 * MIB)
+    _gross(erzeugt, "wb-0123abcd-video-f3.mp4", 50 * MIB + 1)
     _gross(erzeugt, "vid-0123abcd-langes-reel.mp4", 16 * MIB)
     _gross(erzeugt, "film.mp4", 16 * MIB)
     assert medien.pruefe_anhang(WB_VIDEO, beitragskanal=True) == (WB_VIDEO, None)
@@ -197,7 +198,7 @@ def test_werkbank_video_auf_beitragskanaelen_bis_200_mib(tmp_path, monkeypatch):
                         ("vid-0123abcd-langes-reel.mp4", True), ("film.mp4", True)):
         basis, fehler = medien.pruefe_anhang(name, beitragskanal=kanal)
         assert basis is None and "MB gross" in fehler, (name, kanal)
-    assert "hoechstens 200 MB" in medien.pruefe_anhang("wb-0123abcd-video-f3.mp4", beitragskanal=True)[1]
+    assert "hoechstens 50 MB" in medien.pruefe_anhang("wb-0123abcd-video-f3.mp4", beitragskanal=True)[1]
     assert "hoechstens 15 MB" in medien.pruefe_anhang(WB_VIDEO)[1]
 
 

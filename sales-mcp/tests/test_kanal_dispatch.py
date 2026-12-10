@@ -473,7 +473,7 @@ def test_nul_im_beleg_des_anbieters(umgebung, monkeypatch):
     assert beleg["beitrag"] == "at://x//1" and beleg["url"] == BS_URL
 
 
-# Fix-Runde Task 7: das fertige Werkbank-Video beim Versand - Kanalgrenze statt 15 MB, hoechstens 200 MiB.
+# Fix-Runde Task 7: das fertige Werkbank-Video beim Versand - Kanalgrenze statt 15 MB, hoechstens 50 MiB (F3).
 def _duenn(name, groesse):
     with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
         f.truncate(groesse)
@@ -481,15 +481,91 @@ def _duenn(name, groesse):
 
 def test_medien_laden_werkbank_video_nach_kanalgrenze():
     mib = 1024 * 1024
-    _duenn("wb-0123abcd-video-f1.mp4", 60 * mib)
+    _duenn("wb-0123abcd-video-f1.mp4", 45 * mib)
     with pytest.raises(kd.BeitragFehler, match="zu groß"):
         kd.medien_laden("mastodon", "wb-0123abcd-video-f1.mp4")
     _duenn("wb-0123abcd-video-f2.mp4", 20 * mib)
     (medium,) = kd.medien_laden("mastodon", "wb-0123abcd-video-f2.mp4")
     assert medium.art == "video" and len(medium.daten) == 20 * mib
-    _duenn("wb-0123abcd-video-f3.mp4", 200 * mib + 1)
-    with pytest.raises(kd.BeitragFehler, match="hoechstens 200 MB"):
+    _duenn("wb-0123abcd-video-f3.mp4", 50 * mib + 1)
+    with pytest.raises(kd.BeitragFehler, match="hoechstens 50 MB"):
         kd.medien_laden("youtube", "wb-0123abcd-video-f3.mp4")
     _duenn("vid-0123abcd-langes-reel.mp4", 16 * mib)
     with pytest.raises(kd.BeitragFehler, match="hoechstens 15 MB"):
         kd.medien_laden("mastodon", "vid-0123abcd-langes-reel.mp4")
+
+
+# Abschlusspruefung F1: ein Entwurf mit dem fertigen Werkbank-Video eines Auftrags geht nur hinaus, solange der Auftrag
+# auf die Freigabe wartet - und vorher steht der Versand im Auftrag (ergebnis.gesendet, Marketing sperrt das Video).
+# Das Auftragsbuch gibt es in keiner Test-DB: auftrag_buch.video_senden ist hier ein Stub.
+import uuid  # noqa: E402
+
+import auftrag_buch  # noqa: E402
+
+
+@pytest.fixture
+def buchung(monkeypatch):
+    """Antwort von auftrag.sales_video_senden je Auftrag; jeder Aufruf steht in `reihe` (vor dem Senden?)."""
+    stand = {"antwort": True, "reihe": [], "auftraege": []}
+
+    def video_senden(q, aid):
+        stand["auftraege"].append(aid)
+        stand["reihe"].append("markiert")
+        if isinstance(stand["antwort"], Exception):
+            raise stand["antwort"]
+        return stand["antwort"]
+    monkeypatch.setattr(auftrag_buch, "video_senden", video_senden)
+    return stand
+
+
+def _video_entwurf(kanal, auftrag, datei="wb-0123abcd-video-f1.mp4"):
+    _duenn(datei, 1024)
+    d = _entwurf(kanal, media_ref=datei, body="KI im Vertrieb", subject="KI im Vertrieb")
+    server._q("update drafts set auftrag = %s where id = %s returning id", (auftrag, d))
+    return d
+
+
+def test_werkbank_video_wird_vor_dem_senden_im_auftrag_markiert(umgebung, buchung, monkeypatch):
+    aid = str(uuid.uuid4())
+    d = _video_entwurf("mastodon", aid)
+    echt = kanal_adapter.SENDER["mastodon"]
+
+    def senden(*a):
+        buchung["reihe"].append("gesendet")
+        return echt(*a)
+    monkeypatch.setitem(kanal_adapter.SENDER, "mastodon", senden)
+    assert kd.verarbeite_draft("mastodon", d) == "veroeffentlicht"
+    assert buchung["reihe"] == ["markiert", "gesendet"] and buchung["auftraege"] == [aid]
+    assert _draft(d)["status"] == "sent"
+
+
+@pytest.mark.parametrize("antwort", [False, None])
+def test_werkbank_video_ohne_wartenden_auftrag_geht_nicht_raus(umgebung, buchung, antwort):
+    """Das Video ist wieder in der Werkbank (Verbessern) oder der Auftrag ist beendet: nichts geht hinaus, der Entwurf
+    bleibt mit einem klaren Satz stehen (failed, ohne Zustell-Marke)."""
+    buchung["antwort"] = antwort
+    d = _video_entwurf("mastodon", str(uuid.uuid4()))
+    assert kd.verarbeite_draft("mastodon", d) == "auftrag_zu"
+    assert umgebung.aufrufe["mastodon"] == [] and _belege(d) == []
+    assert _draft(d) == {"status": "failed", "error": auftrag_buch.VIDEO_NICHT_SENDEN}
+
+
+def test_werkbank_video_auftrag_nicht_pruefbar_geht_nicht_raus(umgebung, buchung):
+    buchung["antwort"] = psycopg.OperationalError("weg")
+    d = _video_entwurf("mastodon", str(uuid.uuid4()))
+    assert kd.verarbeite_draft("mastodon", d) == "fehler"
+    assert umgebung.aufrufe["mastodon"] == []
+    z = _draft(d)
+    assert z["status"] == "failed" and "NICHTS raus" in z["error"] and "weg" not in z["error"]
+
+
+def test_reel_und_video_ohne_auftrag_brauchen_keine_markierung(umgebung, buchung):
+    """Ein Reel-Entwurf eines Auftrags und ein Werkbank-Video ohne Auftrag fragen das Auftragsbuch nicht."""
+    _duenn("vid-0123abcd-drei-fehler.mp4", 1024)
+    reel = _entwurf("mastodon", media_ref="vid-0123abcd-drei-fehler.mp4")
+    server._q("update drafts set auftrag = %s where id = %s returning id", (str(uuid.uuid4()), reel))
+    assert kd.verarbeite_draft("mastodon", reel) == "veroeffentlicht"
+    _duenn("wb-0123abcd-video-f2.mp4", 1024)
+    ohne = _entwurf("mastodon", media_ref="wb-0123abcd-video-f2.mp4")
+    assert kd.verarbeite_draft("mastodon", ohne) == "veroeffentlicht"
+    assert buchung["auftraege"] == []

@@ -38,7 +38,8 @@ Videos (Video-Werkbank im Selbstlauf, art == "video"): wie Reels, mit drei Unter
   Takt: erst wenn Marketing das Video wieder an Sales gibt.
 - Sobald ein Entwurf gesendet ist, steht ergebnis.gesendet = true (Marketing sperrt dann Aenderungen). Steht der
   Auftrag wieder auf `werkbank` (eine Szene wurde geoeffnet), werden ungesendete Entwuerfe verworfen und vom Auftrag
-  geloest; ist nichts gesendet, vergisst das Ergebnis Entwuerfe, Kanalfehler und gesendet.
+  geloest; ist nichts gesendet, vergisst das Ergebnis Entwuerfe, Kanalfehler und gesendet. Ist dort alles gesendet
+  (ein Versand lief, waehrend das Video in die Werkbank ging), wird der Auftrag fertig (werkbank -> fertig, 112).
 Ein Video in `wartet_freigabe` ohne Entwuerfe (Altbestand aus dem Freigabe-Eingang) geht zurueck nach `erzeugt`, sein
 alter Eingangs-Eintrag wird geschlossen.
 """
@@ -454,12 +455,14 @@ def _video_wartet(q, a: dict, jetzt: datetime, zaehler: dict) -> None:
     _wartet(q, a, jetzt, zaehler)
 
 
-def _video_werkbank(q, a: dict) -> None:
+def _video_werkbank(q, a: dict, zaehler: dict) -> None:
     """Das Video ist wieder in der Werkbank (eine Szene geoeffnet, Ganz neu, oder kein Kanal nahm es). Ungesendete
     Entwuerfe sind ueberholt: verworfen und vom Auftrag geloest, damit die naechste Fassung je Kanal wieder einen
     Entwurf bekommt (Index drafts_auftrag_kanal_uidx). Gesendet, in Zustellung oder ungewiss bleibt am Auftrag; ein
-    gesendeter setzt ergebnis.gesendet. Ist nichts mehr am Auftrag, vergisst das Ergebnis Entwuerfe, Kanalfehler und
-    gesendet. Ein noch offener Eingangs-Eintrag aus der Zeit vor dem Selbstlauf wird als ueberholt geschlossen."""
+    gesendeter setzt ergebnis.gesendet. Ist alles am Auftrag gesendet (ein Versand lief, waehrend das Video in die
+    Werkbank ging), ist der Auftrag fertig: Links in ergebnis.beitraege, werkbank -> fertig (112, nur mit gesendet).
+    Ist nichts mehr am Auftrag, vergisst das Ergebnis Entwuerfe, Kanalfehler und gesendet. Ein noch offener
+    Eingangs-Eintrag aus der Zeit vor dem Selbstlauf wird als ueberholt geschlossen."""
     aid = str(a["id"])
     ergebnis = a.get("ergebnis") if isinstance(a.get("ergebnis"), dict) else {}
     fe.schliessen(VIDEO_HERKUNFT, aid, "verworfen", "auftrag-bote", vermerk=VIDEO_UEBERHOLT)
@@ -468,6 +471,9 @@ def _video_werkbank(q, a: dict) -> None:
     if any(z["status"] == "sent" for z in rest):
         if ergebnis.get("gesendet") is not True:
             auftrag_buch.ergebnis_mischen(q, aid, {"gesendet": True})
+        if all(z["status"] == "sent" for z in rest):
+            auftrag_buch.ergebnis_mischen(q, aid, {"beitraege": _beitraege(q, rest)})
+            zaehler["abgeschlossen"] += 1 if auftrag_buch.stand_setzen(q, aid, "werkbank", "fertig") else 0
     elif not rest and any(ergebnis.get(k) is not None for k in ("entwuerfe", "kanal_fehler", "gesendet")):
         auftrag_buch.ergebnis_mischen(q, aid, {"entwuerfe": None, "kanal_fehler": None, "gesendet": None})
 
@@ -519,7 +525,7 @@ def durchgang(q, jetzt: datetime | None = None) -> dict:
                 fehler = _einzeln(lambda: _video_wartet(q, a, jetzt, zaehler), a) or fehler
         for a in auftrag_buch.eigene(q, laden, ["werkbank"]):
             if a.get("art") == "video":
-                fehler = _einzeln(lambda: _video_werkbank(q, a), a) or fehler
+                fehler = _einzeln(lambda: _video_werkbank(q, a, zaehler), a) or fehler
     except Exception as e:  # noqa: BLE001
         LOG.error("Durchgang abgebrochen: %s", type(e).__name__)
         fehler = type(e).__name__
