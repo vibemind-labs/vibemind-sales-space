@@ -702,3 +702,5 @@ def test_compose_gibt_die_marketing_anzeige_weiter():
     ui_env = dienste["sales-ui"]["environment"]
     assert f"{video_uebergabe.MARKETING_ANZEIGE_ENV}={eintrag}" in ui_env
     assert dienste["sales-mcp"]["environment"][video_uebergabe.MARKETING_ANZEIGE_ENV] == eintrag
+    # Der Auftrag-Bote baut seit dem Selbstlauf keinen Sales-Link mehr und bekommt UI_BASIS_URL nicht.
+    assert not any(str(z).startswith("UI_BASIS_URL=") for z in dienste["auftrag-bote"]["environment"])

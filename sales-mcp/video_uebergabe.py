@@ -33,13 +33,15 @@ import json
 import logging
 import os
 import re
-import urllib.parse
 from typing import NamedTuple
 
 import psycopg
 
 import auftrag_buch
 import server
+# Link und id-Pruefung leben in marketing_anzeige (ohne `import server`, s. dort); hier weitergereicht.
+from marketing_anzeige import MARKETING_ANZEIGE_ENV, werkbank_link  # noqa: F401 (Wiederausfuhr)
+from marketing_anzeige import volle_id as _gueltig
 import video_konzept
 from konzept_lesen import js_trim
 
@@ -75,11 +77,9 @@ SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA})
 # Staende eines Auftrags, der noch laeuft (alle ausser fertig, abgebrochen, fehler, abgelaufen; 096/098).
 LAUFENDE_STAENDE = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe")
 
-MARKETING_ANZEIGE_ENV = "MARKETING_ANZEIGE_URL"
 NACHHOLUNG = "nachholung"                # entschieden_von der nachgeholten Uebergaben
 
 _LAEUFT = re.compile(r"^Dieses Konzept läuft schon als Auftrag [0-9a-f]{8}\.$")
-_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 class Anlage(NamedTuple):
@@ -101,21 +101,6 @@ def ist_tagesgrenze(satz) -> bool:
 def ist_laeuft(satz) -> bool:
     """Ist das der Satz des Doppelschutzes (SATZ_LAEUFT mit Kurz-id)?"""
     return isinstance(satz, str) and bool(_LAEUFT.fullmatch(satz))
-
-
-def werkbank_link(aid) -> str | None:
-    """Link auf die Werkbank-Seite dieses Auftrags in Marketing: `{MARKETING_ANZEIGE_URL}/oberflaeche/werkbank/{aid}`.
-    None ohne gueltige http(s)-Adresse in der Env (ohne Abfrage und Anker) oder ohne volle Auftrags-id."""
-    if not _gueltig(aid):
-        return None
-    basis = os.environ.get(MARKETING_ANZEIGE_ENV, "").strip().rstrip("/")
-    if not basis or any(z.isspace() for z in basis):
-        return None
-    teile = urllib.parse.urlsplit(basis)
-    if teile.scheme.lower() not in ("http", "https") or not teile.netloc or teile.query or teile.fragment \
-            or "?" in basis or "#" in basis:
-        return None
-    return f"{basis}/oberflaeche/werkbank/{aid}"
 
 
 def _sperre(conn) -> None:
@@ -200,10 +185,6 @@ def zustand(kennung) -> dict | None:
         return None
     z = server._q("select status, auftrag_id, fehler from video_uebergabe where id = %s", (kennung,))
     return z[0] if z else None
-
-
-def _gueltig(kennung) -> bool:
-    return isinstance(kennung, str) and bool(_UUID.fullmatch(kennung))
 
 
 def warum_nicht(kennung, conn=None) -> tuple[str, str]:

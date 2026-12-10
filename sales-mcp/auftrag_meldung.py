@@ -21,7 +21,7 @@ Videos (art == "video", Video-Werkbank): zusaetzlich zum Endstand je Anlass eine
 Hinweise kommen schon im Stand `in_arbeit` (die Gliederung entsteht dort, M1); im Stand `erzeugt` meldet eine Zeile
 einmal, dass der Auftrag-Bote das Video nicht in die Freigabe stellen kann (ergebnis.freigabe_problem, I2). Seit der
 Werkbank im Selbstlauf (10.12.2026): im Stand `werkbank` einmal je Fassung "Rohvideo fertig" mit dem Link auf die
-Werkbank-Seite in Marketing (video_uebergabe.werkbank_link), in `wartet_freigabe` einmal je Fassung "Entwuerfe warten
+Werkbank-Seite in Marketing (marketing_anzeige.werkbank_link), in `wartet_freigabe` einmal je Fassung "Entwuerfe warten
 in Sales"; der Endtext `fertig` ist "ist gesendet." ohne Sales-Link. Die
 Markierung ist EIN Objekt `ergebnis.werkbank_gemeldet` = {runde, erinnert, hinweise: [key...], rohvideo_fassung,
 freigabe_fassung, freigabe_problem},
@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 import auftrag_buch
-import video_uebergabe
+import marketing_anzeige
 
 log = logging.getLogger(__name__)
 
@@ -178,7 +178,7 @@ def _video_zeilen(a: dict, ergebnis: dict, jetzt: datetime) -> list[tuple[str, s
     # Werkbank im Selbstlauf: das Rohvideo einer Fassung liegt in Marketing (Stand werkbank), einmal je Fassung.
     # Geht der Auftrag mit derselben Fassung zurueck (kein Kanal nahm das Video), kommt keine zweite Zeile.
     if stand == WERKBANK and fassung > 0 and gemeldet.get("rohvideo_fassung") != fassung:
-        link = video_uebergabe.werkbank_link(aid)
+        link = marketing_anzeige.werkbank_link(aid)
         text = (f"{kopf}: Das Rohvideo (Fassung {fassung}) ist fertig. Ansehen und verbessern: {link}" if link
                 else f"{kopf}: Das Rohvideo (Fassung {fassung}) ist fertig. Ansehen und verbessern in Marketing.")
         zeilen.append((aid, "werkbank_rohvideo", text,

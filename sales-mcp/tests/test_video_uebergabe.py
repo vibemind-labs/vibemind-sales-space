@@ -499,6 +499,15 @@ def test_werkbank_link_nur_fuer_eine_volle_id(monkeypatch):
     assert vu.werkbank_link(AID) is None
 
 
+def test_werkbank_link_kommt_aus_marketing_anzeige():
+    """Der Link lebt in marketing_anzeige (ohne `import server`), damit auftrag_meldung ihn in sales-mcp nutzen kann,
+    ohne server.py ein zweites Mal zu laden (tests/test_server_als_main.py). video_uebergabe reicht ihn weiter."""
+    import marketing_anzeige
+    assert vu.werkbank_link is marketing_anzeige.werkbank_link
+    assert vu.MARKETING_ANZEIGE_ENV is marketing_anzeige.MARKETING_ANZEIGE_ENV
+    assert vu._gueltig is marketing_anzeige.volle_id
+
+
 # --- Nachholen ------------------------------------------------------------------------------------------------
 
 def _roh(k, stunden=0, status="offen"):

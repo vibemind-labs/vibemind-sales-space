@@ -4291,18 +4291,20 @@ enthalten nur gekürzte uid, Anzahlen und die Art von Fehlern – keine Titel, N
 
 ## Video-Werkbank: Betrieb (seit 12.11.2026)
 
-Lange Erklärvideos (3 bis 5 Minuten) für den Laden. Der Betreiber bestellt im Chat ("Video zu Thema X"),
-Marketing baut Szene für Szene, der Betreiber segnet jedes Stück ab. Seit dem Selbstlauf (10.12.2026) liegt das
-Rohvideo auf der Werkbank-Seite in Marketing; nach „Fertig, an Sales“ wartet es als Entwurf in jedem passenden Kanal
-und wird aus Sales gesendet. Eine Werkbank-Seite und eine Video-Freigabe gibt es in Sales nicht mehr.
+Lange Erklärvideos (3 bis 5 Minuten) für den Laden. Der Betreiber bestellt im Chat ("Video zu Thema X") oder
+übergibt ein Konzept aus Rowboat. Seit dem Selbstlauf (10.12.2026) baut der Werkbank-Arbeiter Gliederung, Szenen
+und Clips ohne Zwischenklick bis zum Rohvideo; er entscheidet selbst, das Tor ist die Belegprüfung jeder Szene. Der
+Betreiber sieht sich das Rohvideo auf der Werkbank-Seite in Marketing an, trägt Wünsche ein und drückt „Verbessern“
+(oder „Ganz neu ab Gliederung“), bis es passt, dann „Fertig, an Sales“. Danach wartet das Video als Entwurf in jedem
+passenden Kanal und wird aus Sales gesendet. Eine Werkbank-Seite und eine Video-Freigabe gibt es in Sales nicht mehr.
 
 **Wer macht was**
 
 | Teil | Wo | Aufgabe |
 |---|---|---|
 | `auftrag_geben(art="video")` | `sales-mcp` | legt den Auftrag ins Auftragsbuch (höchstens zwei Videos je Laden und Tag) |
-| Werkbank-Arbeiter :8155 | PC | schreibt Gliederung und Texte, spricht, rendert Folien, fügt zusammen |
-| `marketing-werkbank-bote` | VM, systemd | stellt jedes Tor als Vorschlag in Rowboat ein und liest die Antwort |
+| Werkbank-Arbeiter :8155 | PC | schreibt Gliederung und Texte, spricht, rendert Folien, fügt zusammen; entscheidet selbst |
+| `marketing-werkbank-bote` | VM, systemd | stellt im Selbstlauf nichts mehr zur Abstimmung in Rowboat ein (darf weiterlaufen) |
 | Werkbank-Seite `/oberflaeche/werkbank/<auftrag>` | Marketing | Rohvideo ansehen, verbessern, „Fertig, an Sales“ |
 | `sales-auftrag-bote` | VM, Container | holt offene Übergaben nach (je Takt); legt nach „Fertig, an Sales“ die Kanal-Entwürfe an |
 | Cron `postfach-check` | Gateway | meldet den Stand im Chat (9, 12, 15, 18, 21 Uhr) |
@@ -4314,36 +4316,35 @@ Auftrag auf `erzeugt`, der Auftrag-Bote legt die Entwürfe an (`wartet_freigabe`
 Sales auf Senden.“). Nimmt kein Kanal das Video, geht der Auftrag zurück nach `werkbank`. Nach dem Senden meldet der
 Chat „… ist gesendet.“.
 
-**Absegnen.** In Rowboat steht immer nur ein Block: erst wenn kein Vorschlag mehr offen ist, kommt der nächste.
-Der Ersatz für eine zurückgegebene Szene kommt sofort. Auf der Werkbank-Seite in Marketing ist alles sofort
-sichtbar. Ein Änderungswunsch geht nur dort (Rowboat-Vorschläge haben kein Textfeld).
+**Verbessern.** Es gibt kein Absegnen je Stück mehr. Wünsche je Szene trägt der Betreiber auf der Werkbank-Seite in
+Marketing ein (sie bleiben gespeichert); „Verbessern“ wendet alle an, und die neue Fassung läuft wieder ohne Klick
+durch. „Ganz neu ab Gliederung“ schreibt mit einem Wunsch alle Szenen neu (eine ganze Runde Abo und Rendern).
 
 **Prüfen**
 
 ```bash
-systemctl is-active marketing-werkbank-bote
-journalctl -u marketing-werkbank-bote --since "-10 min" --no-pager | tail -5   # "Durchgang: {...}" je Minute
 docker logs --since 10m sales-auftrag-bote | tail -5
 curl -s http://127.0.0.1:8155/healthz        # am PC: letzter_lauf, letztes_ergebnis
 ```
 
-`letztes_ergebnis` am Arbeiter: `leer` (nichts zu tun), `wartet` (der Betreiber ist dran), `gliederung`, `text`,
-`clip`, `video`.
+`letztes_ergebnis` am Arbeiter: `leer` (nichts zu tun), `wartet` (das Werk hält an, z. B. an der Aufrufgrenze einer
+Fassung; weiter nach „Verbessern“ oder „Ganz neu“), `gliederung`, `text`, `clip`, `video`.
 
 **Störungen**
 
 - *Nichts passiert nach der Bestellung:* Läuft der Arbeiter am PC (`/healthz`)? Er startet über die geplante
   Aufgabe `VibeMind-Marketing-Dienste`. Ist das Tagesbudget `marketing-werkbank` verbraucht, pausiert er bis zum
   nächsten Tag.
-- *Kein Vorschlag in Rowboat:* Bote-Log ansehen. Fehlt `WERKBANK_UI_BASIS_URL` in `~/marketing-api.env`, fasst
-  der Bote nichts an. 403 heißt: dem engen Rowboat-Schlüssel (`~/marketing-werkbank/rowboat-key`) fehlt ein Kanal.
+- *Kein Rohvideo, das Werk hält an:* Die Aufrufgrenze der Fassung ist erreicht (Hinweis im Chat). Auf der
+  Werkbank-Seite in Marketing „Verbessern“ oder „Ganz neu ab Gliederung“ drücken.
 - *"Das Video ließ sich nicht zusammenfügen":* steht auf der Werkbank-Seite in Marketing. Ursache beheben (meist fehlt ein Clip
   in `~/sales-claw/media-erzeugt/`), dann "Video neu zusammenfügen" drücken.
 - *Eine Szene ist "aufgegeben":* Der Arbeiter hat den Text nach mehreren Versuchen nicht durch die Belegprüfung
-  bekommen (jede Zahl braucht eine Quelle). Auf der Werkbank-Seite in Marketing einen neuen Wunsch schreiben.
+  bekommen (jede Zahl braucht eine Quelle). Auf der Werkbank-Seite in Marketing einen Wunsch eintragen und
+  „Verbessern“ drücken.
 
-**Not-Aus.** `sudo systemctl stop marketing-werkbank-bote` (keine Vorschläge mehr) und am PC den Prozess auf
-Port 8155 beenden. Laufende Aufträge bleiben in `werkbank` liegen und gehen nach dem Start weiter.
+**Not-Aus.** Am PC den Prozess auf Port 8155 beenden: der Arbeiter baut dann nichts mehr. Laufende Aufträge bleiben
+in `werkbank` liegen und gehen nach dem Start weiter. Der `marketing-werkbank-bote` hat im Selbstlauf nichts zu tun.
 
 **Dateien.** Clips `wb-<auftrag8>-s<nr>-f<variante>.mp4`, Video `wb-<auftrag8>-video-f<n>.mp4` in
 `~/sales-claw/media-erzeugt/`. Alte Fassungen räumt der Arbeiter weg.
@@ -4364,8 +4365,9 @@ Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auf
 
 - **Doppelschutz:** Läuft zu demselben Konzept schon ein Auftrag, antwortet die Annahme 409 mit dessen Nummer (und
   Link); dasselbe Konzept kann nicht zweimal gleichzeitig offen sein.
-- **Tagesgrenze** (zwei Videos je Laden und Tag): die Übergabe bleibt offen (429) und wird am nächsten Tag
-  angelegt. Höchstens **5 offene** Übergaben je Laden, die sechste bekommt 429.
+- **Tagesgrenze** (zwei Videos je Laden und Tag): die Übergabe bleibt offen (429), und der Auftrag-Bote legt sie an,
+  sobald die Grenze es zulässt. Greift die Grenze nach 24 Stunden immer noch, verfällt die Übergabe (sie wird nicht
+  mehr nachgeholt); dann das Konzept neu übergeben. Höchstens **5 offene** Übergaben je Laden, die sechste bekommt 429.
 - **Nachholen:** Bleibt eine Übergabe bei einer Störung offen (503 „Ob der Auftrag angelegt wurde, ist unklar …“),
   holt der Auftrag-Bote sie je Takt nach.
 - Fehlt die Tabelle im Schema des Ladens, antwortet die Annahme 503 „Die Übergabe ist auf diesem Laden noch nicht
@@ -4422,7 +4424,8 @@ diesem Laden noch nicht eingerichtet.“).
    löschen).
 7. Abnahme am echten System: „Gib es an die Werkbank“ in Rowboat, Auftragsnummer und Link aus der Antwort prüfen,
    Werkbank-Seite in Marketing öffnen (zeigt auch, dass `sales_app` `auftrag.sales_anlegen` ausführen darf). Das
-   dritte Video am selben Tag: Rowboat bekommt den Satz zur Tagesgrenze, die Übergabe wird am nächsten Tag angelegt.
+   dritte Video am selben Tag: Rowboat bekommt den Satz zur Tagesgrenze, die Übergabe wird angelegt, sobald die
+   Grenze es zulässt; greift sie nach 24 Stunden noch, verfällt die Übergabe.
 
 **Zurückrollen.** Den Werkbank-Arbeiter **nicht** zurückrollen, solange ein Auftrag mit Konzept in Arbeit ist (seine
 Gliederung zitiert die Quelle `konzept`); erst beenden oder abbrechen. Aufträge ohne Konzept sind in beiden Fällen
