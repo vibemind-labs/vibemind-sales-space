@@ -4,6 +4,8 @@ Stufe A: nur VibeMind-Laden (Schema sales; sales_test fuer die Suite). Weitere L
 Rechte auf das Auftragsbuch; dort wartet der Bote, ohne einen Durchgang zu machen.
 
 Je Durchgang (Takt 60 s):
+0. Offene Video-Uebergaben aus Rowboat nachholen (video_uebergabe.nachholen; eine Stoerung bei der Annahme liess
+   sie offen). Ein Fehler dabei steht im Herzschlag, haelt den Durchgang aber nicht auf.
 1. Auftraege nach Fristende auf `abgelaufen` (auftrag.ablaufen).
 2. Eigene Auftraege im Stand `erzeugt`: je Ziel-Kanal (eingabe.kanaele geschnitten mit reel_teilen.ziele) ein
    Entwurf ueber dieselben Werkzeuge wie "Auf Kanaelen teilen" der Reels-Seite, mit drafts.auftrag = Auftrag.
@@ -55,6 +57,7 @@ import kanaele
 import medien
 import reel_teilen
 import server
+import video_uebergabe
 
 LOG = logging.getLogger("auftrag-bote")
 
@@ -407,10 +410,20 @@ def _einzeln(schritt, a: dict) -> str | None:
     return None
 
 
+def _uebergaben_nachholen() -> str | None:
+    """Schritt 0: offene Uebergaben werden Auftraege. -> Fehlermarke fuer den Herzschlag oder None."""
+    try:
+        ergebnisse = video_uebergabe.nachholen()
+    except Exception as e:  # noqa: BLE001
+        LOG.error("Nachholen abgebrochen: %s", type(e).__name__)
+        return f"Nachholen.{type(e).__name__}"
+    return "Nachholen.Stoerung" if any(e.get("ergebnis") == "stoerung" for e in ergebnisse) else None
+
+
 def durchgang(q, jetzt: datetime | None = None) -> dict:
     jetzt = jetzt or datetime.now(timezone.utc)
     zaehler = {"abgelaufen": 0, "entwuerfe": 0, "abgeschlossen": 0, "erinnert": 0}
-    fehler = None
+    fehler = _uebergaben_nachholen()
     try:
         zaehler["abgelaufen"] = auftrag_buch.ablaufen(q)
         laden = _laden()

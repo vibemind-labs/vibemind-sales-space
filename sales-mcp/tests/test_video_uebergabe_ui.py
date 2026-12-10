@@ -120,9 +120,9 @@ def konzept(**ueber):
 
 def vorbereiten(**ueber):
     k = konzept(**ueber)
-    vorgang, satz = vu.anlegen(k, video_konzept.block_hash(k))
-    assert satz is None
-    return vorgang
+    anlage = vu.anlegen(k, video_konzept.block_hash(k))
+    assert anlage.satz is None
+    return anlage.kennung[:8]
 
 
 def kennung():

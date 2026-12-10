@@ -1,13 +1,15 @@
-"""Annahme `POST /api/auftraege/video`: Rowboat bereitet die Uebergabe eines Videokonzepts an die Video-Werkbank vor.
+"""Annahme `POST /api/auftraege/video`: Rowboat uebergibt ein Videokonzept an die Video-Werkbank in Marketing.
 
 Eigener Bearer-Schluessel (Herkunft `rowboat`, s. freigabe_eingang), keine Sitzung, kein CSRF; die
-Anmelde-Wache in ui.py laesst genau diesen Pfad durch. Die Annahme legt KEINEN Auftrag an, sondern eine
-vorbereitete Uebergabe (video_uebergabe.py). Das verbindliche Ja gibt der Betreiber auf der Werkbank-Seite
-unter seinem Login; erst dann entsteht der Auftrag (mit Tagesgrenze). Der Rowboat-Schluessel kann diese
-Aktionen nicht ausloesen: sie haengen an der Sitzung und an der CSRF-Marke der Seite.
+Anmelde-Wache in ui.py laesst genau diesen Pfad durch. Seit dem Selbstlauf (10.12.2026) wird die Uebergabe sofort
+ein Auftrag, ohne Klick in Sales: `video_uebergabe.anlegen` legt die Zeile an, `video_uebergabe.bestaetigen`
+(von "rowboat") legt im selben Zug den Auftrag an - mit denselben Pruefungen und derselben Tagesgrenze wie das Ja.
 
-Antworten: 200 {status: "vorbereitet", vorgang: <8 Hex>, link}; Fehler {fehler: "<Satz>"} mit 400 (Pruefung),
-401 (Schluessel), 409 (schon vorbereitet), 413 (Rumpf), 429 (5 Uebergaben offen), 503 (Tabelle fehlt). Weder Schluessel noch Rumpf
+Antworten: 200 {status: "angelegt", auftrag: <8 Hex>, link?}; Fehler {fehler: "<Satz>"} mit 400 (Pruefung),
+401 (Schluessel), 409 (schon offen, laeuft schon als Auftrag - dann mit link? -, oder vom Auftragsbuch abgelehnt;
+die Uebergabe ist dann verworfen), 413 (Rumpf), 429 (5 Uebergaben offen oder Tagesgrenze), 503 (Stoerung; die
+Uebergabe bleibt offen und der Auftrag-Bote holt sie nach). `link` ist die Werkbank-Seite des Auftrags in Marketing
+(video_uebergabe.werkbank_link, Env MARKETING_ANZEIGE_URL); ohne gueltige Env fehlt er. Weder Schluessel noch Rumpf
 gelangen ins Log.
 """
 from __future__ import annotations
@@ -35,6 +37,15 @@ SATZ_UNGUELTIG = "Der Rumpf enthält ungültige Zeichen."
 
 def _fehler(status: int, satz: str) -> JSONResponse:
     return JSONResponse({"fehler": satz}, status_code=status)
+
+
+def _mit_link(daten: dict, aid: str, status: int = 200) -> JSONResponse:
+    link = video_uebergabe.werkbank_link(aid)
+    return JSONResponse({**daten, **({"link": link} if link else {})}, status_code=status)
+
+
+def _angelegt(aid: str) -> JSONResponse:
+    return _mit_link({"status": "angelegt", "auftrag": aid[:8]}, aid)
 
 
 def _keine_konstante(name: str):
@@ -123,14 +134,34 @@ def routen(ui) -> list[Route]:
         konzept = video_konzept.bereinigen(konzept)           # nur bekannte Felder werden gespeichert
         sha = video_konzept.block_hash(konzept)
         try:
-            vorgang, satz = await run_in_threadpool(video_uebergabe.anlegen, konzept, sha)
+            anlage = await run_in_threadpool(video_uebergabe.anlegen, konzept, sha)
         except video_uebergabe.NICHT_EINGERICHTET as f:      # Tabelle oder Recht fehlt: Ausfall, keine Ablehnung
             LOG.error("Uebergabe nicht eingerichtet: %s", type(f).__name__)
             return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
-        if satz:
-            return _fehler(409 if satz == video_uebergabe.SATZ_DOPPELT else 429, satz)
-        basis = ui.UI_BASIS_URL.rstrip("/")
-        return JSONResponse({"status": "vorbereitet", "vorgang": vorgang,
-                             "link": f"{basis}{ui._freigaben_url('marketing', 'uebergaben')}#uebergaben"})
+        if anlage.laeuft:                                     # Doppelschutz: dasselbe Konzept laeuft noch
+            return _mit_link({"fehler": anlage.satz}, anlage.laeuft, 409)
+        if anlage.satz:
+            return _fehler(409 if anlage.satz == video_uebergabe.SATZ_DOPPELT else 429, anlage.satz)
+        try:
+            art, wert = await run_in_threadpool(video_uebergabe.bestaetigen, anlage.kennung, HERKUNFT,
+                                                ablehnung_verwirft=True)
+        except Exception as f:                              # noqa: BLE001 - Stoerung: die Uebergabe bleibt offen
+            LOG.error("Uebergabe nicht bestaetigt: %s", type(f).__name__)
+            if isinstance(f, video_uebergabe.NICHT_EINGERICHTET):
+                return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
+            return _fehler(503, video_uebergabe.SATZ_UNKLAR)
+        if art == "ok":
+            return _angelegt(wert["id"])
+        if art == "abgelehnt":
+            return _fehler(429 if video_uebergabe.ist_tagesgrenze(wert) else 409, wert)
+        # Dazwischen hat der Auftrag-Bote die Uebergabe nachgeholt: dann ist der Auftrag schon da.
+        try:
+            z = await run_in_threadpool(video_uebergabe.zustand, anlage.kennung)
+        except Exception as f:                              # noqa: BLE001 - nicht lesbar: der Satz von bestaetigen
+            LOG.error("Uebergabe nicht lesbar: %s", type(f).__name__)
+            z = None
+        if z and z.get("status") == "bestaetigt" and z.get("auftrag_id"):
+            return _angelegt(str(z["auftrag_id"]))
+        return _fehler(409, wert)
 
     return [Route(PFAD, video, methods=["POST"])]

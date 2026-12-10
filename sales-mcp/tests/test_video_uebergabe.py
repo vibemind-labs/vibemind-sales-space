@@ -1,8 +1,9 @@
-"""Vorbereitete Video-Uebergaben (video_uebergabe.py) gegen die echte Tabelle `sales_test.video_uebergabe`.
+"""Video-Uebergaben (video_uebergabe.py) gegen die echte Tabelle `sales_test.video_uebergabe`.
 
 NUR IN DER CI lauffaehig (Postgres mit db/video-uebergabe.sql fuer sales_test). Das Schema `auftrag` gibt es in
-keiner Test-DB: `auftrag_buch.anlegen` wird durch einen Ersatz ersetzt, der die Bestellung aufzeichnet oder wie
-das Auftragsbuch ablehnt. Der Ersatz schreibt nichts in ein echtes Auftragsbuch.
+keiner Test-DB: `auftrag_buch.anlegen` und `auftrag_buch.eigene` werden durch einen Ersatz ersetzt, der die
+Bestellung aufzeichnet oder wie das Auftragsbuch ablehnt und die Staende der Auftraege im Speicher haelt. Der Ersatz
+schreibt nichts in ein echtes Auftragsbuch.
 """
 import json
 import logging
@@ -45,6 +46,9 @@ class Bestellungen:
         self.ausfall = None          # Ausnahme, wie bei einem DB-Fehler
         self.dauer = 0.0
         self.drin = threading.Event()   # gesetzt, sobald ein Aufruf im Auftragsbuch steckt (haelt dann die Zeilensperre)
+        self.staende = {}            # Auftrags-id -> Stand (fuer auftrag_buch.eigene)
+        self.eigene_aufrufe = []     # (laden, staende)
+        self.ids = []                # vorgegebene ids der naechsten Auftraege (sonst AID)
 
     def __call__(self, q, laden, mandant, art, eingabe):
         self.drin.set()
@@ -54,13 +58,20 @@ class Bestellungen:
         if self.ausfall:
             raise self.ausfall
         self.aufrufe.append((laden, mandant, art, eingabe))
-        return AID
+        aid = self.ids.pop(0) if self.ids else AID
+        self.staende[aid] = "offen"
+        return aid
+
+    def eigene(self, q, laden, staende):
+        self.eigene_aufrufe.append((laden, list(staende)))
+        return [{"id": aid, "laden": laden, "stand": st} for aid, st in self.staende.items() if st in staende]
 
 
 @pytest.fixture
 def buch(monkeypatch):
     b = Bestellungen()
     monkeypatch.setattr(auftrag_buch, "anlegen", b)
+    monkeypatch.setattr(auftrag_buch, "eigene", b.eigene)
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
     return b
@@ -104,10 +115,10 @@ def altern(stunden, kennung=None):
 # --- Anlegen --------------------------------------------------------------------------------------------
 
 def test_anlegen_legt_genau_eine_offene_uebergabe_an(buch):
-    vorgang, satz = vorbereiten()
-    assert satz is None and len(vorgang) == 8 and set(vorgang) <= set("0123456789abcdef")
+    anlage = vorbereiten()
+    assert anlage.satz is None and anlage.laeuft is None
     z = zeile()
-    assert str(z["id"]).startswith(vorgang) and z["status"] == "offen"
+    assert str(z["id"]) == anlage.kennung and z["status"] == "offen"
     assert z["konzept"] == konzept() and z["konzept_sha"] == video_konzept.block_hash(konzept())
     assert z["auftrag_id"] is None and z["entschieden_am"] is None
     assert buch.aufrufe == []                                    # keine Bestellung
@@ -115,7 +126,7 @@ def test_anlegen_legt_genau_eine_offene_uebergabe_an(buch):
 
 def test_gleicher_hash_solange_offen_409(buch):
     assert vorbereiten()[1] is None
-    assert vorbereiten() == ("", vu.SATZ_DOPPELT)
+    assert vorbereiten() == vu.Anlage("", vu.SATZ_DOPPELT, None)
     assert vorbereiten(name="anders", pfad="knowledge/Konzepte/anders.html", auftrag="abcd1234")[1] == vu.SATZ_DOPPELT
     assert server._q("select count(*) as n from video_uebergabe")[0]["n"] == 1
 
@@ -126,6 +137,7 @@ def test_nach_nein_ja_und_verfall_wieder_moeglich(buch):
     assert vorbereiten()[1] is None                              # nach Nein
     kennung = [str(r["id"]) for r in server._q("select id from video_uebergabe where status = 'offen'")][0]
     assert vu.bestaetigen(kennung, "mira")[0] == "ok"
+    buch.staende[AID] = "fertig"                                 # Doppelschutz nur solange der Auftrag laeuft
     assert vorbereiten()[1] is None                              # nach Ja
     altern(25)
     assert vorbereiten()[1] is None                              # nach Verfall
@@ -136,7 +148,7 @@ def test_nach_nein_ja_und_verfall_wieder_moeglich(buch):
 def test_sechste_offene_uebergabe_429(buch):
     for i in range(5):
         assert vorbereiten(hook=f"Hook {i}")[1] is None
-    assert vorbereiten(hook="Hook 6") == ("", vu.SATZ_VOLL)
+    assert vorbereiten(hook="Hook 6") == vu.Anlage("", vu.SATZ_VOLL, None)
     assert vu.verwerfen(eine_id(), "mira")
     assert vorbereiten(hook="Hook 7")[1] is None                 # Platz ist wieder frei
     assert vu.SATZ_VOLL == "Es sind schon 5 Übergaben offen. Bitte erst in Sales entscheiden."
@@ -162,7 +174,7 @@ def test_gleichzeitige_anlagen_an_der_grenze_ergeben_hoechstens_fuenf(buch):
         f.start()
     for f in faeden:
         f.join()
-    assert sorted(s for _, s in ergebnisse if s) == [vu.SATZ_VOLL]
+    assert sorted(e.satz for e in ergebnisse if e.satz) == [vu.SATZ_VOLL]
     assert server._q("select count(*) as n from video_uebergabe where status = 'offen'")[0]["n"] == 5
 
 
@@ -173,7 +185,7 @@ def test_gleichzeitig_derselbe_hash_ergibt_eine_uebergabe(buch):
         f.start()
     for f in faeden:
         f.join()
-    assert sorted(s or "" for _, s in ergebnisse) == ["", vu.SATZ_DOPPELT, vu.SATZ_DOPPELT]
+    assert sorted(e.satz or "" for e in ergebnisse) == ["", vu.SATZ_DOPPELT, vu.SATZ_DOPPELT]
     assert server._q("select count(*) as n from video_uebergabe")[0]["n"] == 1
 
 
@@ -193,6 +205,7 @@ def test_offene_nennt_fruehere_bestaetigung_desselben_konzepts(buch):
     vorbereiten()
     assert vu.offene()[0]["frueher_auftrag"] is None
     assert vu.bestaetigen(eine_id(), "mira")[0] == "ok"
+    buch.staende[AID] = "fertig"                                   # Doppelschutz nur solange der Auftrag laeuft
     vorbereiten()                                                  # gleicher Inhalt noch einmal
     (z,) = vu.offene()
     assert str(z["frueher_auftrag"]) == AID
@@ -349,3 +362,232 @@ def test_log_nennt_nur_kennung_status_und_hash_anfang(buch, caplog):
     assert "video-uebergabe status=vorbereitet" in text and "video-uebergabe status=bestaetigt" in text
     assert kennung[:8] in text
     assert "geheime" not in text and "fett" not in text and "Entscheider" not in text
+
+
+# --- Werkbank im Selbstlauf (10.12.2026): volle id, Doppelschutz ueber laufende Auftraege, Verwerfen, Nachholen --
+
+AID2 = "0123abcd-0000-4000-8000-000000000002"
+
+
+def bestaetigte(**ueber):
+    """Uebergabe anlegen und sofort bestaetigen (wie die Annahme) -> volle Auftrags-id."""
+    anlage = vorbereiten(**ueber)
+    art, wert = vu.bestaetigen(anlage.kennung, "rowboat", ablehnung_verwirft=True)
+    assert art == "ok"
+    return wert["id"]
+
+
+def test_anlegen_liefert_volle_id(buch):
+    anlage = vorbereiten()
+    assert isinstance(anlage, vu.Anlage) and anlage.satz is None and anlage.laeuft is None
+    assert vu._gueltig(anlage.kennung) and anlage.kennung == eine_id()
+
+
+def test_anlegen_doppelschutz_solange_der_auftrag_laeuft(buch):
+    aid = bestaetigte()
+    for stand in ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe"):
+        buch.staende[aid] = stand
+        anlage = vorbereiten()
+        assert anlage == vu.Anlage("", vu.SATZ_LAEUFT.format(kurz=aid[:8]), aid), stand
+    assert vu.SATZ_LAEUFT.format(kurz=aid[:8]) == f"Dieses Konzept läuft schon als Auftrag {aid[:8]}."
+    assert server._q("select count(*) as n from video_uebergabe")[0]["n"] == 1
+    assert len(buch.aufrufe) == 1
+    laden, staende = buch.eigene_aufrufe[-1]
+    assert laden == "ivan" and set(staende) == {"offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe"}
+
+
+@pytest.mark.parametrize("stand", ["fertig", "abgebrochen", "fehler", "abgelaufen"])
+def test_anlegen_nach_ende_des_auftrags_wieder_erlaubt(buch, stand):
+    aid = bestaetigte()
+    buch.staende[aid] = stand
+    anlage = vorbereiten()
+    assert anlage.satz is None and anlage.laeuft is None and vu._gueltig(anlage.kennung)
+
+
+def test_anlegen_doppelschutz_fragt_nur_die_juengste_bestaetigung(buch):
+    buch.ids = [AID, AID2]
+    erster = bestaetigte()
+    buch.staende[erster] = "fertig"
+    zweiter = bestaetigte()                                         # derselbe Inhalt nach dem Ende des ersten
+    assert zweiter == AID2
+    assert vorbereiten().laeuft == AID2
+
+
+def test_anlegen_ohne_frueheren_auftrag_fragt_das_buch_nicht(buch):
+    vorbereiten()
+    assert buch.eigene_aufrufe == []
+
+
+def test_bestaetigen_mit_verwerfen_setzt_verworfen_und_fehler(buch):
+    anlage = vorbereiten()
+    buch.ablehnung = TAGESGRENZE
+    assert vu.bestaetigen(anlage.kennung, "rowboat", ablehnung_verwirft=True) == ("abgelehnt", TAGESGRENZE)
+    z = zeile(anlage.kennung)
+    assert z["status"] == "verworfen" and z["fehler"] == TAGESGRENZE and z["auftrag_id"] is None
+    assert z["entschieden_von"] == "rowboat" and z["entschieden_am"] is not None
+    buch.ablehnung = None
+    assert vorbereiten().satz is None                              # ein neuer Versuch ist moeglich
+
+
+def test_bestaetigen_mit_verwerfen_laesst_laden_saetze_offen(buch, monkeypatch):
+    # Fehlt dem Laden die Firma, liegt es nicht am Konzept: die Zeile bleibt offen (nichts geht verloren).
+    anlage = vorbereiten()
+    monkeypatch.setenv("MARKETING_MANDANT", "")
+    assert vu.bestaetigen(anlage.kennung, "nachholung", ablehnung_verwirft=True) == ("abgelehnt", vu.SATZ_KEINE_FIRMA)
+    assert zeile(anlage.kennung)["status"] == "offen"
+
+
+def test_bestaetigen_alter_egal_ueberspringt_die_24_stunden(buch):
+    anlage = vorbereiten()
+    altern(30, anlage.kennung)
+    assert vu.bestaetigen(anlage.kennung, "nachholung", alter_egal=True)[0] == "ok"
+    assert zeile(anlage.kennung)["status"] == "bestaetigt"
+
+
+def test_bestaetigen_doppelschutz_auch_beim_ja(buch):
+    aid = bestaetigte()
+    k = konzept()
+    server._q("insert into video_uebergabe (konzept, konzept_sha) values (%s::jsonb, %s) returning id",
+              (json.dumps(k), video_konzept.block_hash(k)))         # am Annahme-Weg vorbei
+    kennung = str(server._q("select id from video_uebergabe where status = 'offen'")[0]["id"])
+    satz = vu.SATZ_LAEUFT.format(kurz=aid[:8])
+    assert vu.bestaetigen(kennung, "nachholung", ablehnung_verwirft=True) == ("abgelehnt", satz)
+    assert zeile(kennung)["status"] == "verworfen" and zeile(kennung)["fehler"] == satz
+    assert len(buch.aufrufe) == 1
+
+
+def test_tagesgrenze_saetze_des_auftragsbuchs_werden_erkannt():
+    for text in ("Tagesgrenze erreicht: hoechstens 2 Video-Auftraege je Laden pro Tag",
+                 "Tagesgrenze erreicht: hoechstens 5 Auftraege je Absender und Laden pro Tag"):
+        assert vu.ist_tagesgrenze(auftrag_buch._satz(Exception(text)))
+    assert not vu.ist_tagesgrenze("Das Auftragsbuch hat den Auftrag nicht angenommen.")
+    assert not vu.ist_tagesgrenze(vu.SATZ_FIRMA)
+
+
+@pytest.mark.parametrize("wert,link", [
+    ("https://marketing.example:8443", "https://marketing.example:8443/oberflaeche/werkbank/" + AID),
+    ("http://127.0.0.1:5510/", "http://127.0.0.1:5510/oberflaeche/werkbank/" + AID),
+    (" HTTPS://m.example ", "HTTPS://m.example/oberflaeche/werkbank/" + AID),
+    ("", None), ("marketing.example", None), ("ftp://m.example", None), ("https://", None),
+    ("https://m.example/?x=1", None), ("https://m.example/#a", None), ("https://m .example", None),
+    ("javascript:alert(1)", None),
+])
+def test_werkbank_link(monkeypatch, wert, link):
+    monkeypatch.setenv(vu.MARKETING_ANZEIGE_ENV, wert)
+    assert vu.MARKETING_ANZEIGE_ENV == "MARKETING_ANZEIGE_URL"
+    assert vu.werkbank_link(AID) == link
+
+
+def test_werkbank_link_nur_fuer_eine_volle_id(monkeypatch):
+    monkeypatch.setenv(vu.MARKETING_ANZEIGE_ENV, "https://m.example")
+    for falsch in ("", AID[:8], "../x", None, AID.upper()):
+        assert vu.werkbank_link(falsch) is None
+    monkeypatch.delenv(vu.MARKETING_ANZEIGE_ENV)
+    assert vu.werkbank_link(AID) is None
+
+
+# --- Nachholen ------------------------------------------------------------------------------------------------
+
+def _roh(k, stunden=0, status="offen"):
+    """Zeile am Annahme-Weg vorbei (so liegen gebliebene Uebergaben aus), mit Alter und Status."""
+    return str(server._q("insert into video_uebergabe (konzept, konzept_sha, status, erstellt_am) "
+                         "values (%s::jsonb, %s, %s, now() - make_interval(hours => %s)) returning id",
+                         (json.dumps(k), video_konzept.block_hash(k), status, stunden))[0]["id"])
+
+
+def test_nachholen_bestaetigt_offene(buch):
+    buch.ids = [AID, AID2]
+    a = _roh(konzept(hook="A"), stunden=2)
+    b = _roh(konzept(hook="B"), stunden=1)
+    ergebnisse = vu.nachholen()
+    assert [e["kennung8"] for e in ergebnisse] == [a[:8], b[:8]]                 # aelteste zuerst
+    assert [e["ergebnis"] for e in ergebnisse] == ["ok", "ok"]
+    assert [e["auftrag"] for e in ergebnisse] == [AID[:8], AID2[:8]]
+    assert all(e["status"] == "offen" and e["erstellt_am"] is not None for e in ergebnisse)
+    assert zeile(a)["status"] == zeile(b)["status"] == "bestaetigt"
+    assert zeile(a)["entschieden_von"] == "nachholung" and len(buch.aufrufe) == 2
+    assert vu.nachholen() == []                                                     # nichts mehr offen
+
+
+def test_nachholen_abgelehnte_werden_verworfen(buch):
+    a = _roh(konzept(firma="andere-firma"))
+    (e,) = vu.nachholen()
+    assert e["ergebnis"] == "abgelehnt" and e["satz"] == vu.SATZ_FIRMA
+    assert zeile(a)["status"] == "verworfen" and zeile(a)["fehler"] == vu.SATZ_FIRMA
+
+
+def test_nachholen_stoppt_bei_stoerung(buch):
+    a = _roh(konzept(hook="A"), stunden=2)
+    b = _roh(konzept(hook="B"), stunden=1)
+    buch.ausfall = RuntimeError("Datenbank weg")
+    ergebnisse = vu.nachholen()
+    assert [(e["kennung8"], e["ergebnis"]) for e in ergebnisse] == [(a[:8], "stoerung")]
+    assert zeile(a)["status"] == zeile(b)["status"] == "offen"
+    assert zeile(a)["entschieden_von"] is None and buch.aufrufe == []
+
+
+def test_nachholen_stoppt_an_der_tagesgrenze(buch):
+    a = _roh(konzept(hook="A"), stunden=2)
+    b = _roh(konzept(hook="B"), stunden=1)
+    buch.ablehnung = TAGESGRENZE
+    ergebnisse = vu.nachholen()
+    assert [(e["kennung8"], e["ergebnis"]) for e in ergebnisse] == [(a[:8], "abgelehnt")]
+    assert zeile(a)["status"] == "verworfen" and zeile(b)["status"] == "offen"    # der Rest wartet auf morgen
+
+
+def test_nachholen_stoppt_bei_einem_laden_satz(buch, monkeypatch):
+    a = _roh(konzept(hook="A"), stunden=2)
+    b = _roh(konzept(hook="B"), stunden=1)
+    monkeypatch.setenv("MARKETING_MANDANT", "")
+    ergebnisse = vu.nachholen()
+    assert [(e["kennung8"], e["satz"]) for e in ergebnisse] == [(a[:8], vu.SATZ_KEINE_FIRMA)]
+    assert zeile(a)["status"] == zeile(b)["status"] == "offen"
+
+
+def test_nachholen_liste_ohne_ausfuehren_aendert_nichts(buch):
+    a = _roh(konzept(hook="A"), stunden=2)
+    b = _roh(konzept(hook="B"), stunden=30)                           # offen, aber ueber 24 h
+    alt = _roh(konzept(hook="C"), stunden=24 * 3, status="abgelaufen")
+    vorher = server._q("select id, status, fehler, entschieden_am from video_uebergabe order by id")
+    assert vu.nachholen(ausfuehren=False) == [
+        {"kennung8": a[:8], "status": "offen", "erstellt_am": zeile(a)["erstellt_am"]}]
+    liste = vu.nachholen(alte_tage=14, ausfuehren=False)
+    assert [(e["kennung8"], e["status"]) for e in liste] == [
+        (alt[:8], "abgelaufen"), (b[:8], "offen"), (a[:8], "offen")]                # aelteste zuerst
+    assert all(set(e) == {"kennung8", "status", "erstellt_am"} for e in liste)
+    assert server._q("select id, status, fehler, entschieden_am from video_uebergabe order by id") == vorher
+    assert buch.aufrufe == []
+
+
+def test_nachholen_abgelaufene_14_tage_nur_mit_alte_tage(buch):
+    buch.ids = [AID, AID2]
+    drei = _roh(konzept(hook="drei"), stunden=24 * 3, status="abgelaufen")
+    fuenfzehn = _roh(konzept(hook="fuenfzehn"), stunden=24 * 15, status="abgelaufen")
+    assert vu.nachholen() == []                                       # der Bote holt nur `offen` nach
+    assert zeile(drei)["status"] == "abgelaufen"
+    ergebnisse = vu.nachholen(alte_tage=14)
+    assert [(e["kennung8"], e["status"], e["ergebnis"]) for e in ergebnisse] == [(drei[:8], "abgelaufen", "ok")]
+    z = zeile(drei)
+    assert z["status"] == "bestaetigt" and str(z["auftrag_id"]) == AID and z["entschieden_von"] == "nachholung"
+    assert zeile(fuenfzehn)["status"] == "abgelaufen"                 # 15 Tage alt: bleibt
+    assert len(buch.aufrufe) == 1
+
+
+def test_nachholen_abgelaufene_mit_gleichem_konzept_ergibt_einen_auftrag(buch):
+    buch.ids = [AID, AID2]
+    erste = _roh(konzept(), stunden=24 * 5, status="abgelaufen")
+    zweite = _roh(konzept(), stunden=24 * 4, status="abgelaufen")
+    ergebnisse = vu.nachholen(alte_tage=14)
+    assert [e["ergebnis"] for e in ergebnisse] == ["ok", "abgelehnt"]
+    assert ergebnisse[1]["satz"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert zeile(erste)["status"] == "bestaetigt" and zeile(zweite)["status"] == "verworfen"
+    assert len(buch.aufrufe) == 1
+
+
+def test_nachholen_abgelaufene_neben_einer_offenen_desselben_konzepts(buch):
+    alt = _roh(konzept(), stunden=24 * 5, status="abgelaufen")
+    neu = _roh(konzept(), stunden=1)                                  # dasselbe Konzept liegt noch offen
+    ergebnisse = vu.nachholen(alte_tage=14)
+    assert [(e["kennung8"], e["ergebnis"]) for e in ergebnisse] == [(alt[:8], "doppelt"), (neu[:8], "ok")]
+    assert zeile(alt)["status"] == "abgelaufen" and zeile(neu)["status"] == "bestaetigt"
+    assert len(buch.aufrufe) == 1

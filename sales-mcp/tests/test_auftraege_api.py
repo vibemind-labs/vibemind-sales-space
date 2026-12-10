@@ -1,10 +1,11 @@
-"""Annahme POST /api/auftraege/video (Rowboat -> vorbereitete Uebergabe, Spec 14).
+"""Annahme POST /api/auftraege/video (Rowboat -> Uebergabe, die sofort ein Auftrag wird; Spec 14, Selbstlauf 10.12.).
 
-Die Annahme legt KEINEN Auftrag an. Das Schema `auftrag` existiert in keiner Test-DB: `server._q` wird durch
-einen Rekorder ersetzt (wie in test_auftrag_geben.py), der die Schluessel-Abfrage beantwortet (der echte Aufloeser
-`freigabe_eingang.schluessel_herkunft` laeuft mit) und jeden Zugriff auf das Auftragsbuch aufzeichnet - bei der
-Annahme bleibt er leer. `video_uebergabe.anlegen` (braucht die Tabelle) wird durch einen Ersatz ersetzt; die
-Tabelle selbst pruefen test_video_uebergabe.py und test_video_uebergabe_ui.py (nur in der CI, mit sales_test).
+Die Annahme legt die Uebergabe an und bestaetigt sie gleich (`video_uebergabe.anlegen` + `bestaetigen`). Das
+Schema `auftrag` existiert in keiner Test-DB: `server._q` wird durch einen Rekorder ersetzt (wie in
+test_auftrag_geben.py), der die Schluessel-Abfrage beantwortet (der echte Aufloeser
+`freigabe_eingang.schluessel_herkunft` laeuft mit) und jeden Zugriff auf das Auftragsbuch aufzeichnet.
+`video_uebergabe.anlegen` und `bestaetigen` (brauchen die Tabelle) werden durch Ersatz ersetzt; den echten Weg
+gegen SQL pruefen test_video_uebergabe.py und test_video_uebergabe_sql.py (nur in der CI, mit sales_test).
 Diese Datei braucht keine Datenbank."""
 import json
 import logging
@@ -30,19 +31,26 @@ URL = "/api/auftraege/video"
 SCHLUESSEL = "test-schluessel-rowboat-nur-fuer-die-suite"
 FREMD = "test-schluessel-debugger-nur-fuer-die-suite"
 AID = "0123abcd-0000-4000-8000-000000000001"
+UID = "fedc4321-0000-4000-8000-0000000000aa"           # id der Uebergabe (nicht des Auftrags)
+ANZEIGE = "https://marketing.example:8443"
 KERN = "Geheime Kernaussage fuer den Logtest."
 
 
 class Buch:
     """Faengt server._q ab: Schluesseltabelle; auftrag.* wird aufgezeichnet (`buch_aufrufe`) und beantwortet.
-    `anlegen` sammelt, was die vorbereitete Uebergabe (Ersatz fuer video_uebergabe.anlegen) bekommen hat:
-    Paare (konzept, sha)."""
+    `anlegen` sammelt, was die Uebergabe (Ersatz fuer video_uebergabe.anlegen) bekommen hat: Paare (konzept, sha).
+    `bestaetigungen` sammelt die Aufrufe von video_uebergabe.bestaetigen: (kennung, von, Argumente, Schluesselwoerter)."""
 
     def __init__(self):
         self.anlegen = []
         self.buch_aufrufe = []
         self.satz = None             # erzwungene Antwort der Uebergabe (Fehlersatz)
+        self.laeuft = None           # erzwungener Doppelschutz: volle id des laufenden Auftrags
         self.fehler = None
+        self.bestaetigungen = []
+        self.antwort = ("ok", {"auftrag": AID[:8], "id": AID})     # Antwort von bestaetigen
+        self.ausfall = None          # Ausnahme in bestaetigen
+        self.zustand = None          # Antwort von video_uebergabe.zustand
         self.schluessel = [{"herkunft": "rowboat", "hash": fe._hash(SCHLUESSEL)},
                            {"herkunft": "debugger-claw", "hash": fe._hash(FREMD)}]
 
@@ -57,12 +65,20 @@ class Buch:
         raise AssertionError(f"unerwartete Abfrage: {sql}")
 
     def vorbereiten(self, konzept, sha):
+        if self.laeuft:
+            return video_uebergabe.Anlage("", video_uebergabe.SATZ_LAEUFT.format(kurz=self.laeuft[:8]), self.laeuft)
         if self.satz:
-            return "", self.satz
+            return video_uebergabe.Anlage("", self.satz, None)
         if any(s == sha for _, s in self.anlegen):
-            return "", video_uebergabe.SATZ_DOPPELT
+            return video_uebergabe.Anlage("", video_uebergabe.SATZ_DOPPELT, None)
         self.anlegen.append((konzept, sha))
-        return AID[:8], None
+        return video_uebergabe.Anlage(UID, None, None)
+
+    def bestaetigen(self, kennung, von, *args, **kw):
+        self.bestaetigungen.append((kennung, von, args, kw))
+        if self.ausfall:
+            raise self.ausfall
+        return self.antwort
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -75,6 +91,9 @@ def buch(monkeypatch):
     b = Buch()
     monkeypatch.setattr(server, "_q", b)
     monkeypatch.setattr(video_uebergabe, "anlegen", b.vorbereiten)
+    monkeypatch.setattr(video_uebergabe, "bestaetigen", b.bestaetigen)
+    monkeypatch.setattr(video_uebergabe, "zustand", lambda kennung: b.zustand)
+    monkeypatch.delenv("MARKETING_ANZEIGE_URL", raising=False)
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
     monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
@@ -115,15 +134,14 @@ def rumpf(k=None, **ueber):
     return r
 
 
-def test_gueltig_bereitet_nur_vor_und_legt_keinen_auftrag_an(client, buch):
+def test_gueltig_legt_an_und_bestaetigt_sofort(client, buch):
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "vorbereitet", "vorgang": AID[:8],
-                        "link": "http://laden.example:8792/freigaben?tab=marketing&art=uebergaben#uebergaben"}
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8]}          # ohne MARKETING_ANZEIGE_URL kein Link
     (gespeichert, sha), = buch.anlegen
     assert gespeichert == konzept()
     assert sha == video_konzept.block_hash(konzept())
-    assert buch.buch_aufrufe == []                         # das Auftragsbuch bleibt unberuehrt
+    assert buch.bestaetigungen == [(UID, "rowboat", (), {"ablehnung_verwirft": True})]   # volle id der Uebergabe
 
 
 @pytest.mark.parametrize("ueber", [
@@ -159,6 +177,7 @@ def test_unbekannte_felder_werden_nicht_gespeichert(client, buch):
 def test_unbekannte_felder_aendern_den_hash_nicht(client, buch):
     assert client.post(URL, json=rumpf(), headers=KOPF).status_code == 200
     assert client.post(URL, json=rumpf(konzept(zusatz="x")), headers=KOPF).status_code == 409
+    assert len(buch.bestaetigungen) == 1
 
 
 def test_konzept_ohne_auftrag_und_firma_wird_ergaenzt_bzw_weggelassen(client, buch):
@@ -362,10 +381,10 @@ def test_fuenf_offene_429(client, buch):
     assert r.status_code == 429 and r.json() == {"fehler": buch.satz}
 
 
-def test_ohne_sitzungsgeheimnis_bereitet_die_annahme_weiter_vor(client, buch, monkeypatch):
-    monkeypatch.setattr(ui, "UI_SESSION_SECRET", "")                # Oberflaeche ohne Anmeldung: Annahme nur vorbereitend
+def test_ohne_sitzungsgeheimnis_legt_die_annahme_weiter_an(client, buch, monkeypatch):
+    monkeypatch.setattr(ui, "UI_SESSION_SECRET", "")                # Oberflaeche ohne Anmeldung: Annahme wie sonst
     r = client.post(URL, json=rumpf(), headers=KOPF)
-    assert r.status_code == 200 and r.json()["status"] == "vorbereitet" and buch.buch_aufrufe == []
+    assert r.status_code == 200 and r.json()["status"] == "angelegt" and len(buch.bestaetigungen) == 1
 
 
 def test_fehlende_tabelle_ist_503_keine_ablehnung(client, buch, monkeypatch):
@@ -377,10 +396,10 @@ def test_fehlende_tabelle_ist_503_keine_ablehnung(client, buch, monkeypatch):
     assert r.json() == {"fehler": "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."}
 
 
-def test_tagesgrenze_wird_hier_nicht_geprueft(client, buch):
+def test_tagesgrenze_prueft_nur_das_ja_nicht_die_annahme_selbst(client, buch):
     buch.fehler = RuntimeError("Tagesgrenze erreicht: hoechstens 2 Video-Auftraege je Laden pro Tag")
-    assert client.post(URL, json=rumpf(), headers=KOPF).status_code == 200      # erst das Ja fragt das Buch
-    assert buch.buch_aufrufe == []
+    assert client.post(URL, json=rumpf(), headers=KOPF).status_code == 200      # das Buch fragt nur bestaetigen
+    assert buch.buch_aufrufe == [] and len(buch.bestaetigungen) == 1
 
 
 def test_log_ohne_schluessel_und_rumpf(client, buch, caplog):
@@ -547,3 +566,82 @@ def test_firma_mit_feff_am_rand_gilt_als_dieselbe_firma(client, buch):
 def test_firma_mit_u0085_am_rand_ist_eine_andere_firma(client, buch):
     r = client.post(URL, json=rumpf(konzept(firma="\x85fin2gether")), headers=KOPF)
     assert r.status_code == 400 and "anderen Firma" in r.json()["fehler"]
+
+
+# --- Werkbank im Selbstlauf (10.12.2026): Antwort `angelegt`, Link, Doppelschutz, Ablehnung, Stoerung ---------------
+
+def test_annahme_angelegt_mit_link(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE + "/")
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 200
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+    assert r.json()["link"].endswith("/oberflaeche/werkbank/" + AID)            # volle id des Auftrags
+
+
+@pytest.mark.parametrize("wert", [None, "", "marketing.example", "ftp://marketing.example"])
+def test_annahme_ohne_env_ohne_link(client, buch, monkeypatch, wert):
+    if wert is not None:
+        monkeypatch.setenv("MARKETING_ANZEIGE_URL", wert)
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8]}
+
+
+def test_annahme_doppelt_409_mit_link(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    buch.laeuft = AID
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 409
+    assert r.json() == {"fehler": f"Dieses Konzept läuft schon als Auftrag {AID[:8]}.",
+                        "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+    assert buch.bestaetigungen == []                                             # kein zweiter Auftrag
+
+
+def test_annahme_doppelt_ohne_env_nur_der_satz(client, buch):
+    buch.laeuft = AID
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 409 and r.json() == {"fehler": f"Dieses Konzept läuft schon als Auftrag {AID[:8]}."}
+
+
+def test_annahme_abgelehnt_409_mit_satz(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    buch.antwort = ("abgelehnt", "Das Auftragsbuch hat den Auftrag nicht angenommen.")
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 409 and r.json() == {"fehler": "Das Auftragsbuch hat den Auftrag nicht angenommen."}
+
+
+@pytest.mark.parametrize("satz", ["Heute sind schon zwei Videos bestellt – morgen wieder.",
+                                  "Die Tagesgrenze für Aufträge ist erreicht – morgen wieder."])
+def test_annahme_tagesgrenze_429(client, buch, satz):
+    buch.antwort = ("abgelehnt", satz)
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 429 and r.json() == {"fehler": satz}
+
+
+@pytest.mark.parametrize("ausfall,satz", [
+    (psycopg.errors.InsufficientPrivilege("permission denied"),
+     "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."),
+    (RuntimeError("Netz weg"), "Ob der Auftrag angelegt wurde, ist unklar. Bitte die Werkbank-Liste prüfen."),
+])
+def test_annahme_stoerung_503(client, buch, ausfall, satz, caplog):
+    buch.ausfall = ausfall
+    with caplog.at_level(logging.DEBUG):
+        r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 503 and r.json() == {"fehler": satz}
+    assert "Netz weg" not in caplog.text and "permission denied" not in caplog.text
+
+
+def test_annahme_schon_nachgeholt_gilt_als_angelegt(client, buch, monkeypatch):
+    # Der Bote war schneller (nachholen): die Uebergabe ist schon bestaetigt, der Auftrag existiert.
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    buch.antwort = ("entschieden", video_uebergabe.SATZ_ENTSCHIEDEN)
+    buch.zustand = {"status": "bestaetigt", "auftrag_id": AID, "fehler": None}
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 200
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+
+
+def test_annahme_sonst_entschieden_409(client, buch):
+    buch.antwort = ("entschieden", video_uebergabe.SATZ_ENTSCHIEDEN)
+    buch.zustand = {"status": "verworfen", "auftrag_id": None, "fehler": "x"}
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 409 and r.json() == {"fehler": video_uebergabe.SATZ_ENTSCHIEDEN}

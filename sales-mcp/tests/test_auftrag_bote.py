@@ -127,6 +127,8 @@ def buch(monkeypatch):
     b = Buch()
     monkeypatch.setattr(ab, "auftrag_buch", b)
     monkeypatch.setattr(marketing_pult, "anfrage", b.pult)
+    # Nachholen der Uebergaben (video_uebergabe) hat eigene Tests; hier fasst der Bote die Tabelle nicht an.
+    monkeypatch.setattr(ab.video_uebergabe, "nachholen", lambda *a, **kw: [])
     return b
 
 
@@ -677,3 +679,34 @@ def test_reel_zweige_unveraendert_neben_einem_video(buch):
     assert all(str(e["auftrag"]) == reel for e in _entwuerfe())
     assert buch.auftraege[video]["stand"] == "wartet_freigabe" and len(_eintraege()) == 1
     assert _eintraege("sales") == [] and _eintraege("marketing") == []
+
+
+# --- Werkbank im Selbstlauf (10.12.2026): offene Uebergaben aus Rowboat werden je Takt nachgeholt ---------------
+
+def test_bote_holt_offene_uebergaben_nach(buch, monkeypatch):
+    aufrufe = []
+    monkeypatch.setattr(ab.video_uebergabe, "nachholen", lambda *a, **kw: aufrufe.append((a, kw)) or [
+        {"kennung8": "0123abcd", "status": "offen", "erstellt_am": T0, "ergebnis": "ok", "auftrag": "fedc4321"}])
+    _durchgang(buch)
+    _durchgang(buch, T0 + timedelta(minutes=1))
+    assert aufrufe == [((), {}), ((), {})]                 # je Takt einmal, nur `offen` (keine alten Tage)
+    h = fe.herzschlag_lesen(jetzt=T0 + timedelta(minutes=1), schluessel=ab.EINSTELLUNG_HERZSCHLAG)
+    assert h["zustand"] == "ok" and h["fehler"] is None
+
+
+def test_bote_stoerung_beim_nachholen_haelt_den_takt_nicht_auf(buch, monkeypatch):
+    def weg(*a, **kw):
+        raise RuntimeError("Uebergaben weg")
+    monkeypatch.setattr(ab.video_uebergabe, "nachholen", weg)
+    reel = buch.neu()
+    assert _durchgang(buch)["entwuerfe"] == 2 and buch.auftraege[reel]["stand"] == "wartet_freigabe"
+    h = fe.herzschlag_lesen(jetzt=T0, schluessel=ab.EINSTELLUNG_HERZSCHLAG)
+    assert h["fehler"] == "Nachholen.RuntimeError"
+
+
+def test_bote_gestoertes_nachholen_steht_im_herzschlag(buch, monkeypatch):
+    monkeypatch.setattr(ab.video_uebergabe, "nachholen", lambda *a, **kw: [
+        {"kennung8": "0123abcd", "status": "offen", "erstellt_am": T0, "ergebnis": "stoerung"}])
+    _durchgang(buch)
+    h = fe.herzschlag_lesen(jetzt=T0, schluessel=ab.EINSTELLUNG_HERZSCHLAG)
+    assert h["fehler"] == "Nachholen.Stoerung"
