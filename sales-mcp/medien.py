@@ -59,6 +59,10 @@ CHAT_EINGANG_VERZEICHNIS = os.environ.get("CHAT_EINGANG_DIR", "/chat-eingang")
 # eine WhatsApp-Nachricht ist kein Dateiserver, und die Schranke soll sprechen,
 # bevor der Empfaengerdienst es tut.
 MAX_BYTES = 15 * 1024 * 1024
+# Das fertige Video eines Werkbank-Auftrags (werkbank_video) geht nie ueber WhatsApp, sondern nur an die
+# Beitragskanaele (pruefe_anhang mit beitragskanal=True). Dort entscheidet die Grenze des Kanals
+# (kanaele.video_max_bytes); das hier ist nur die Obergrenze fuer alle - und LinkedIns Grenze, das keine eigene hat.
+WERKBANK_VIDEO_MAX_BYTES = 200 * 1024 * 1024
 
 # Whitelist: Endung -> (OpenWA-Endpunkt, MIME-Typ). Was hier nicht steht, wird
 # nicht angehaengt — keine Herleitung aus dem Dateiinhalt, keine Ausnahmen.
@@ -181,8 +185,11 @@ def endpunkt_und_typ(basis: str):
     return ERLAUBT[os.path.splitext(basis)[1].lower()]
 
 
-def pruefe(name: str):
+def pruefe(name: str, grenze: int | None = None):
     """Darf diese Datei an einen Entwurf? -> (basisname, None) | (None, fehler).
+
+    `grenze`: hoechste Groesse in Bytes, sonst MAX_BYTES (zur Laufzeit gelesen); nur pruefe_anhang hebt sie an
+    (fertiges Werkbank-Video).
 
     Die Reihenfolge ist Absicht: erst der Name (ohne jeden Dateizugriff), dann
     die Endung, dann das Dateisystem. Ein Traversal-Versuch beruehrt so nie
@@ -238,9 +245,10 @@ def pruefe(name: str):
         return None, f"Medienordner nicht lesbar ({type(e).__name__})."
     if groesse == 0:
         return None, f"Datei '{basis}' ist leer (0 Bytes)."
-    if groesse > MAX_BYTES:
+    grenze = MAX_BYTES if grenze is None else grenze
+    if groesse > grenze:
         return None, (f"Datei '{basis}' ist {groesse / 1048576:.1f} MB gross — "
-                      f"erlaubt sind hoechstens {MAX_BYTES // 1048576} MB.")
+                      f"erlaubt sind hoechstens {grenze // 1048576} MB.")
     return basis, None
 
 
@@ -393,7 +401,7 @@ def intern(basis: str) -> bool:
     return bool(INTERN_MUSTER.match(basis or ""))
 
 
-def pruefe_anhang(name: str, angebot_erlaubt: bool = False):
+def pruefe_anhang(name: str, angebot_erlaubt: bool = False, beitragskanal: bool = False):
     """`pruefe` plus die Kundenanhang-Regel -> (basisname, None) | (None, fehler).
 
     Fuer jeden Weg, auf dem eine Datei an einen Entwurf oder in einen
@@ -402,8 +410,14 @@ def pruefe_anhang(name: str, angebot_erlaubt: bool = False):
 
     `angebot_erlaubt`: ein Angebots-PDF geht nur, wenn der Aufrufer belegt hat, dass es zu genau
     diesem Entwurf gehoert (sales-mail ueber angebot_mails). Jeder andere Weg laesst den Schalter aus.
+
+    `beitragskanal`: nur die Wege der Beitragskanaele (Mastodon, Telegram, Discord, YouTube, LinkedIn) setzen ihn.
+    Dann gilt fuer das fertige Werkbank-Video WERKBANK_VIDEO_MAX_BYTES statt MAX_BYTES; die Grenze des Kanals
+    prueft der Aufrufer danach (kanaele.pruefe_entwurf). Reels, alle anderen Dateien, WhatsApp und Mail: MAX_BYTES.
     """
-    basis, fehler = pruefe(name)
+    werkbank = beitragskanal is True and werkbank_video(str(name or "").strip())
+    grenze = WERKBANK_VIDEO_MAX_BYTES if werkbank else None
+    basis, fehler = pruefe(name, grenze)
     if fehler:
         return None, fehler
     if angebot_pdf(basis):

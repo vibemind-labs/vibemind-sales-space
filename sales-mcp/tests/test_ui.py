@@ -2805,7 +2805,7 @@ def test_medien_datei_ohne_laden_inline(medienordner, abfrage):
     assert antwort.headers["content-disposition"] == 'inline; filename="clip.mp4"'
 
 
-def test_medien_datei_zeigt_eigenes_werkbank_video_fremdes_404(monkeypatch):
+def test_medien_datei_zeigt_eigenes_werkbank_video_fremdes_404(monkeypatch, caplog):
     """Werkbank im Selbstlauf: die Kanal-Entwuerfe eines Videos zeigen ihr Video ueber /medien/datei - aber nur,
     wenn ein eigener Video-Auftrag (auftrag_buch.eigene, Laden dieses Sales) diesen Praefix hat. Clips der
     Werkbank, fremde Auftraege, Reel-Auftraege und jede andere Lesart des Namens bleiben 404."""
@@ -2829,16 +2829,26 @@ def test_medien_datei_zeigt_eigenes_werkbank_video_fremdes_404(monkeypatch):
     assert antwort.headers["content-disposition"] == f'inline; filename="{eigen}"'
     assert aufrufe and all(laden == "testladen" and "wartet_freigabe" in s and "fertig" in s for laden, s in aufrufe)
     # Kodierte Lesarten desselben Namens (%77b) sind dieselbe Adresse und gehen durch dieselbe Eigentumspruefung.
-    for pfad in (fremd, reel, clip, eigen.upper(), f"%20{eigen}", f"{eigen}%20", f"{eigen}%0A",
-                 f"%2520{eigen}"):
+    # Erwarteter Status je Lesart fest (Fix-Runde Task 7): 404 aus der Eigentumspruefung, 307 nur dort, wo
+    # Starlette den Pfad vorher umleitet.
+    erwartet = {fremd: 404, reel: 404, clip: 404, eigen.upper(): 404, f"%20{eigen}": 404, f"{eigen}%20": 404,
+                f"{eigen}%0A": 404, f"%2520{eigen}": 404}
+    gesehen = {}
+    for pfad in erwartet:
         r = _get(f"/medien/datei/{pfad}")
-        assert r.status_code in (404, 307) and not r.content.startswith(b"MP4-"), pfad
+        gesehen[pfad] = r.status_code
+        assert not r.content.startswith(b"MP4-"), pfad
+    assert gesehen == erwartet
 
     def kaputt(q, laden, staende):
-        raise RuntimeError("Auftragsbuch weg")
+        raise RuntimeError("Auftragsbuch weg: geheimer Wert")
     monkeypatch.setattr(auftrag_buch, "eigene", kaputt)
+    caplog.set_level("WARNING", logger="sales-ui")
     r = _get(f"/medien/datei/{eigen}")
     assert r.status_code == 503 and not r.content.startswith(b"MP4-")
+    meldungen = [z.getMessage() for z in caplog.records if z.name == "sales-ui"]
+    assert any("RuntimeError" in m and "Auftragsbuch" in m for m in meldungen), meldungen
+    assert not any("geheimer Wert" in m for m in meldungen)       # nur die Fehlerart, kein Wert
 
 
 def test_loeschen_zeigt_erst_die_warnseite(medienordner):

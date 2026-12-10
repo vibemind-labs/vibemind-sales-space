@@ -804,3 +804,22 @@ def test_der_einmal_modus_bleibt_erhalten(umgebung, sammel, monkeypatch):
     monkeypatch.setattr(ld, "DRAFT_ID", kennung)
     assert ld.eine_runde() == "veroeffentlicht"
     assert umgebung.beitraege[0]["text"] == "Von Hand."
+
+
+# Fix-Runde Task 7: LinkedIn hat keine eigene Grenze - das fertige Werkbank-Video geht bis 200 MiB, ein Reel und
+# jede andere Datei bleibt bei 15 MB.
+def _duenn(name, groesse):
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+        f.truncate(groesse)
+
+
+def test_medien_aufteilen_werkbank_video_bis_200_mib():
+    mib = 1024 * 1024
+    _duenn("wb-0123abcd-video-f1.mp4", 60 * mib)
+    assert ld.medien_aufteilen("wb-0123abcd-video-f1.mp4") == ([], "wb-0123abcd-video-f1.mp4")
+    _duenn("wb-0123abcd-video-f2.mp4", 200 * mib + 1)
+    with pytest.raises(ld.BeitragFehler, match="hoechstens 200 MB"):
+        ld.medien_aufteilen("wb-0123abcd-video-f2.mp4")
+    _duenn("vid-0123abcd-langes-reel.mp4", 16 * mib)
+    with pytest.raises(ld.BeitragFehler, match="hoechstens 15 MB"):
+        ld.medien_aufteilen("vid-0123abcd-langes-reel.mp4")

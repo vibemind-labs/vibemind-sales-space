@@ -3356,7 +3356,8 @@ async def medien_datei(request):
             zeilen = await run_in_threadpool(auftrag_buch.eigene, server._q, laden,
                                              ["in_arbeit", "werkbank", "erzeugt", "wartet_freigabe", "fertig",
                                               "abgebrochen"])
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("Auftragsbuch für /medien/datei nicht erreichbar (%s)", type(e).__name__)
             return _fehlerseite(503, "Auftragsbuch nicht erreichbar", "Bitte gleich noch einmal versuchen.")
         if not any(isinstance(z, dict) and z.get("art") == "video" and str(z.get("id") or "").startswith(basis[3:11])
                    for z in zeilen):

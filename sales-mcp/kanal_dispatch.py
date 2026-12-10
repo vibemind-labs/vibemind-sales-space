@@ -186,7 +186,8 @@ def medien_laden(kanal: str, media_ref: str | None) -> list[Medium]:
     namen = [t.strip() for t in (media_ref or "").split(",") if t.strip()]
     gefunden: list[tuple[str, str, str]] = []
     for name in namen:
-        basis, fehler = medien.pruefe_anhang(name)
+        # Werkbank-Video: bis medien.WERKBANK_VIDEO_MAX_BYTES, die Kanalgrenze prueft pruefe_entwurf unten.
+        basis, fehler = medien.pruefe_anhang(name, beitragskanal=True)
         if fehler:
             raise BeitragFehler(f"{fehler} Es ging NICHTS raus.")
         endpunkt, mimetyp = medien.endpunkt_und_typ(basis)

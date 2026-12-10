@@ -1371,3 +1371,17 @@ def test_podcast_mp3_als_entwurf_und_als_audio_anhang(tmp_path, monkeypatch):
     anhaenge = [t for t in nachricht.iter_attachments()]
     assert len(anhaenge) == 1 and anhaenge[0].get_content_type() == "audio/mpeg"
     assert anhaenge[0].get_filename() == "pod-0123abcd-herbst.mp3"
+
+
+def test_werkbank_video_bleibt_bei_whatsapp_und_mail_draussen():
+    """Fix-Runde Task 7: die 200 MiB fuer das Werkbank-Video gelten nur auf den Beitragskanaelen. WhatsApp behaelt
+    die 15 MB (OpenWA), die Mail kennt .mp4 gar nicht."""
+    name = "wb-0123abcd-video-f1.mp4"
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+        f.truncate(20 * 1024 * 1024)
+    lead = str(_lead())
+    whatsapp = json.loads(server.entwurf_erstellen(lead, "whatsapp", "Text", medien_datei=name))
+    assert "hoechstens 15 MB" in whatsapp["fehler"]
+    mail = json.loads(server.entwurf_erstellen(lead, "email", "Text", medien_datei=name))
+    assert "fehler" in mail
+    assert server._q("select id from drafts where media_ref = %s", (name,)) == []

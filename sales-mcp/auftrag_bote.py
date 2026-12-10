@@ -89,10 +89,12 @@ VERSAND_FEHLGESCHLAGEN = "Der Versand ist fehlgeschlagen."
 VERSAND_HAENGT = "Der Versand hängt seit über 30 Minuten."
 NICHT_VERBUNDEN = "Der Kanal ist nicht verbunden."
 UNBEKANNT_ABGELEHNT = "Kanal hat den Entwurf abgelehnt"
+KEIN_SHORT = "Das Video ist kein Short (quer, länger als 3 Minuten oder nicht lesbar)."
 # Bekannte Ablehnungen der Werkzeuge (kanal_post_entwurf, post_entwurf_erstellen, medien.pruefe_anhang,
 # kanaele.pruefe_entwurf) -> Satz. Erster Treffer gewinnt; der Werkzeugtext selbst wird nie gespeichert.
 _ABLEHNUNGEN = (
     (("schon einen Beitrag",), "Zu diesem Thema gibt es dort schon einen Beitrag."),
+    (("kein Short",), KEIN_SHORT),
     (("nicht verbunden",), NICHT_VERBUNDEN),
     (("fuer den Bot gesperrt",), "Die Reel-Datei ist in den Medien für den Bot gesperrt."),
     (("Sammelkontakt", "LINKEDIN_POST_LEAD_ID"), "Der Sammelkontakt für Beiträge fehlt."),
@@ -117,11 +119,12 @@ def _zeit(wert) -> datetime | None:
     return z if z.tzinfo else z.replace(tzinfo=timezone.utc)
 
 
-def ablehnung_satz(grund: str) -> str:
-    """Werkzeugtext -> kurzer Satz fuer den Betreiber (hoechstens 120 Zeichen)."""
+def ablehnung_satz(grund: str, video: bool = False) -> str:
+    """Werkzeugtext -> kurzer Satz fuer den Betreiber (hoechstens 120 Zeichen). `video`: das fertige Video eines
+    Werkbank-Auftrags - die Saetze sagen dann Video-Datei statt Reel-Datei."""
     for muster, satz in _ABLEHNUNGEN:
         if any(m in grund for m in muster):
-            return satz
+            return satz.replace("Die Reel-Datei", "Die Video-Datei") if video else satz
     return UNBEKANNT_ABGELEHNT
 
 
@@ -170,7 +173,7 @@ def _eigenes_reel(a: dict, datei: str) -> str | None:
     return None
 
 
-def _anlegen(info, thema: str, ergebnis: dict, datei: str) -> tuple[str | None, str]:
+def _anlegen(info, thema: str, ergebnis: dict, datei: str, video: bool = False) -> tuple[str | None, str]:
     """(draft_id, "") oder (None, Satz fuer den Betreiber). LinkedIn geht wie auf der Reels-Seite ueber
     post_entwurf_erstellen."""
     titel, text = reel_teilen.fassung(info, thema, ergebnis)
@@ -182,7 +185,7 @@ def _anlegen(info, thema: str, ergebnis: dict, datei: str) -> tuple[str | None, 
     if isinstance(antwort, dict) and antwort.get("draft_id"):
         return str(antwort["draft_id"]), ""
     grund = antwort.get("fehler") if isinstance(antwort, dict) else None
-    return None, ablehnung_satz(str(grund or ""))
+    return None, ablehnung_satz(str(grund or ""), video=video)
 
 
 def _zuruecknehmen(q, aid: str, draft_id: str, kanal: str) -> None:
@@ -402,7 +405,7 @@ def _video_erzeugt(q, a: dict, zaehler: dict) -> None:
         if alt and _zuordnen(q, aid, alt):
             vorhanden[info.name] = alt
             continue
-        draft_id, satz = _anlegen(info, thema, texte, datei)
+        draft_id, satz = _anlegen(info, thema, texte, datei, video=True)
         if draft_id is None:
             abgelehnt[info.name] = satz
             continue

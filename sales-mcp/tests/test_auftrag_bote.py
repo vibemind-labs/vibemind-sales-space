@@ -6,6 +6,7 @@ dieselben Werkzeuge wie "Auf Kanaelen teilen" (server.kanal_post_entwurf / post_
 """
 import json
 import os
+import struct
 import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -473,7 +474,23 @@ def test_linkedin_urn_wird_zum_link(buch):
 TITEL = "KI im Vertrieb: drei Schritte"
 BESCHREIBUNG = "Wie ein kleines Team KI im Vertrieb nutzt, ohne den Kunden aus dem Blick zu verlieren."
 GEHEIM = "Geheimer Wunsch des Betreibers"
-MP4 = b"\x00\x00\x00\x18ftypisom" + b"0" * 20
+
+
+def _box(typ: bytes, inhalt: bytes) -> bytes:
+    return struct.pack(">I", 8 + len(inhalt)) + typ + inhalt
+
+
+def _mp4(sekunden: float = 60, breite: int = 1080, hoehe: int = 1920) -> bytes:
+    """Kleinstes lesbares MP4 (mvhd + tkhd, wie in test_kanal_youtube): YouTube vermisst Werkbank-Videos schon
+    beim Anlegen (Fix-Runde Task 7)."""
+    mvhd = _box(b"mvhd", struct.pack(">I", 0) + struct.pack(">IIII", 0, 0, 1000, int(sekunden * 1000)) + b"\x00" * 80)
+    tkhd = _box(b"tkhd", struct.pack(">I", 0) + struct.pack(">IIIII", 0, 0, 1, 0, 0) + b"\x00" * 52
+                + struct.pack(">II", breite << 16, hoehe << 16))
+    return (_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41") + _box(b"moov", mvhd + _box(b"trak", tkhd))
+            + _box(b"mdat", b"\x00" * 64))
+
+
+MP4 = _mp4()
 
 
 @pytest.fixture(autouse=True)
@@ -602,8 +619,8 @@ def test_video_kein_kanal_zurueck_auf_werkbank(buch, monkeypatch):
     _durchgang(buch)
     a = buch.auftraege[aid]
     assert a["stand"] == "werkbank" and a["fehler"] is None and _entwuerfe() == []
-    assert a["ergebnis"]["kein_kanal"] == ("Kein Kanal nimmt dieses Video: Mastodon: Die Reel-Datei ließ sich "
-                                           "nicht anhängen.; Discord: Die Reel-Datei ließ sich nicht anhängen.")
+    assert a["ergebnis"]["kein_kanal"] == ("Kein Kanal nimmt dieses Video: Mastodon: Die Video-Datei ließ sich "
+                                           "nicht anhängen.; Discord: Die Video-Datei ließ sich nicht anhängen.")
     assert ab.KEIN_KANAL == "Kein Kanal nimmt dieses Video: {gruende}"
     # Marketing liest kein_kanal_fassung als JSON-Zahl (ein String blendet den Hinweis still aus)
     teil = [t for _, t in buch.mischungen if "kein_kanal" in t]
@@ -921,3 +938,45 @@ def test_bote_gestoertes_nachholen_steht_im_herzschlag(buch, monkeypatch):
     _durchgang(buch)
     h = fe.herzschlag_lesen(jetzt=T0, schluessel=ab.EINSTELLUNG_HERZSCHLAG)
     assert h["fehler"] == "Nachholen.Stoerung"
+
+
+# --- Fix-Runde Task 7: YouTube schon beim Anlegen, Saetze fuer Videos -------------------------------------------
+
+@pytest.mark.parametrize("sekunden, breite, hoehe", [(60, 1920, 1080), (241, 1080, 1920)])
+def test_video_youtube_lehnt_kein_short_schon_beim_anlegen_ab(buch, monkeypatch, sekunden, breite, hoehe):
+    """Quer oder ueber 3 Minuten: YouTube nimmt es nie. Der Grund steht sofort in kanal_fehler, nicht erst nach
+    dem Klick auf Senden."""
+    monkeypatch.delenv("LINKEDIN_POST_LEAD_ID")
+    aid = _video(buch)
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, _wb(aid)), "wb") as f:
+        f.write(_mp4(sekunden, breite, hoehe))
+    _durchgang(buch)
+    a = buch.auftraege[aid]
+    assert a["stand"] == "wartet_freigabe"
+    assert set(a["ergebnis"]["entwuerfe"]) == {"mastodon", "discord"}
+    assert a["ergebnis"]["kanal_fehler"] == {"youtube": ab.KEIN_SHORT}
+    assert {e["channel"] for e in _video_entwuerfe(aid)} == {"mastodon", "discord"}
+
+
+def test_video_nur_youtube_und_kein_short_zurueck_auf_werkbank(buch, monkeypatch):
+    for kanal in ("mastodon", "discord"):
+        kanaele.status_schreiben(server._q, kanal, False, None)
+    monkeypatch.delenv("LINKEDIN_POST_LEAD_ID")
+    aid = _video(buch)
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, _wb(aid)), "wb") as f:
+        f.write(_mp4(60, 1920, 1080))
+    _durchgang(buch)
+    a = buch.auftraege[aid]
+    assert a["stand"] == "werkbank" and _entwuerfe() == []
+    assert a["ergebnis"]["kein_kanal"] == f"Kein Kanal nimmt dieses Video: YouTube: {ab.KEIN_SHORT}"
+
+
+def test_ablehnung_satz_video_sagt_video_datei():
+    grund = "Datei 'wb-0123abcd-video-f1.mp4' liegt nicht im Medienordner."
+    assert ab.ablehnung_satz(grund) == "Die Reel-Datei ließ sich nicht anhängen."
+    assert ab.ablehnung_satz(grund, video=True) == "Die Video-Datei ließ sich nicht anhängen."
+    gesperrt = "Die Datei 'wb-0123abcd-video-f1.mp4' ist fuer den Bot gesperrt — der Schalter ..."
+    assert ab.ablehnung_satz(gesperrt, video=True) == "Die Video-Datei ist in den Medien für den Bot gesperrt."
+    assert ab.ablehnung_satz("etwas ganz anderes", video=True) == ab.UNBEKANNT_ABGELEHNT
+    assert ab.ablehnung_satz("YouTube: das Video ist quer (1920x1080), kein Short möglich") == ab.KEIN_SHORT
+    assert len(ab.KEIN_SHORT) <= 120 and "Reel" not in ab.KEIN_SHORT

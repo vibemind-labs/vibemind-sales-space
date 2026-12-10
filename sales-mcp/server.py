@@ -3190,7 +3190,8 @@ def post_entwurf_erstellen(thema: str, text: str, medien_datei: str = "",
             f"der Datenbank — LINKEDIN_POST_LEAD_ID in der .env pruefen.")})
     basis = None
     if (medien_datei or "").strip():
-        basis, fehler = medien.pruefe_anhang(medien_datei)
+        # LinkedIn hat keine eigene Videogrenze: das fertige Werkbank-Video geht bis WERKBANK_VIDEO_MAX_BYTES.
+        basis, fehler = medien.pruefe_anhang(medien_datei, beitragskanal=True)
         if fehler:
             return _json({"fehler": fehler})
         gesperrt = _anhang_gesperrt(basis)
@@ -3221,12 +3222,34 @@ def post_entwurf_erstellen(thema: str, text: str, medien_datei: str = "",
 _KANAL_MEDIENART = {"send-image": "bild", "send-video": "video"}
 
 
+def _kein_short(basis: str) -> str | None:
+    """YouTube nimmt nur Shorts (kanal_adapter.senden_youtube). Fuer das fertige Werkbank-Video schon beim Anlegen
+    pruefen, damit der Grund in der Freigabe steht und nicht erst nach dem Klick auf Senden kommt."""
+    import kanal_adapter
+    try:
+        eckdaten = kanal_adapter.mp4_eckdaten(medien.lies(basis))
+    except OSError as e:
+        return f"YouTube: {basis} ist nicht lesbar ({type(e).__name__}) – kein Short möglich."
+    if eckdaten is None:
+        return (f"YouTube: {basis} ist als MP4 nicht lesbar (Dauer oder Bildgröße fehlen) – kein Short "
+                f"möglich.")
+    sekunden, breite, hoehe = eckdaten
+    if breite > hoehe:
+        return (f"YouTube: das Video ist quer ({breite}x{hoehe}), ein Short ist hochkant oder quadratisch – "
+                f"kein Short möglich.")
+    if sekunden > kanal_adapter.YOUTUBE_SHORT_MAX_S:
+        return f"YouTube: das Video dauert {sekunden:.0f} s, ein Short höchstens 3 Minuten – kein Short möglich."
+    return None
+
+
 def _kanal_medien(info, roh: str):
     """Komma-Liste -> (basisnamen, [(name, art, bytes)], fehler). Jeder Name
-    durch pruefe_anhang und den Bot-Schalter; nur Bilder und Videos."""
+    durch pruefe_anhang und den Bot-Schalter; nur Bilder und Videos. Das
+    fertige Werkbank-Video darf hier ueber 15 MB (bis medien.WERKBANK_VIDEO_MAX_BYTES,
+    dann die Kanalgrenze in kanaele.pruefe_entwurf); auf YouTube muss es ein Short sein."""
     basen, medien_liste = [], []
     for name in [t.strip() for t in (roh or "").split(",") if t.strip()]:
-        basis, fehler = medien.pruefe_anhang(name)
+        basis, fehler = medien.pruefe_anhang(name, beitragskanal=True)
         if fehler:
             return None, None, fehler
         gesperrt = _anhang_gesperrt(basis)
@@ -3238,6 +3261,10 @@ def _kanal_medien(info, roh: str):
             return None, None, (
                 f"'{basis}' passt nicht zu einem Beitrag auf {info.anzeige} - "
                 f"nur Bilder oder ein Video.")
+        if info.name == "youtube" and art == "video" and medien.werkbank_video(basis):
+            grund = _kein_short(basis)
+            if grund:
+                return None, None, grund
         basen.append(basis)
         medien_liste.append((basis, art, os.path.getsize(medien.pfad(basis))))
     return basen, medien_liste, None

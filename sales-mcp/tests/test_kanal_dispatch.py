@@ -471,3 +471,25 @@ def test_nul_im_beleg_des_anbieters(umgebung, monkeypatch):
     assert kd.verarbeite_draft("bluesky", d) == "veroeffentlicht"
     (beleg,) = _belege(d)
     assert beleg["beitrag"] == "at://x//1" and beleg["url"] == BS_URL
+
+
+# Fix-Runde Task 7: das fertige Werkbank-Video beim Versand - Kanalgrenze statt 15 MB, hoechstens 200 MiB.
+def _duenn(name, groesse):
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+        f.truncate(groesse)
+
+
+def test_medien_laden_werkbank_video_nach_kanalgrenze():
+    mib = 1024 * 1024
+    _duenn("wb-0123abcd-video-f1.mp4", 60 * mib)
+    with pytest.raises(kd.BeitragFehler, match="zu groß"):
+        kd.medien_laden("mastodon", "wb-0123abcd-video-f1.mp4")
+    _duenn("wb-0123abcd-video-f2.mp4", 20 * mib)
+    (medium,) = kd.medien_laden("mastodon", "wb-0123abcd-video-f2.mp4")
+    assert medium.art == "video" and len(medium.daten) == 20 * mib
+    _duenn("wb-0123abcd-video-f3.mp4", 200 * mib + 1)
+    with pytest.raises(kd.BeitragFehler, match="hoechstens 200 MB"):
+        kd.medien_laden("youtube", "wb-0123abcd-video-f3.mp4")
+    _duenn("vid-0123abcd-langes-reel.mp4", 16 * mib)
+    with pytest.raises(kd.BeitragFehler, match="hoechstens 15 MB"):
+        kd.medien_laden("mastodon", "vid-0123abcd-langes-reel.mp4")
