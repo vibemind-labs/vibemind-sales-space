@@ -2851,6 +2851,41 @@ def test_medien_datei_zeigt_eigenes_werkbank_video_fremdes_404(monkeypatch, capl
     assert not any("geheimer Wert" in m for m in meldungen)       # nur die Fehlerart, kein Wert
 
 
+def test_medien_datei_streamt_eigenes_werkbank_video_ueber_15_mib(monkeypatch):
+    """Fix-Runde Task 7: der Betreiber sieht das Video in /freigaben, bevor er sendet. Das eigene Werkbank-Video
+    geht bis medien.WERKBANK_VIDEO_MAX_BYTES und wird von der Platte gestreamt (nie ganz in den Speicher, Range
+    geht); fremder Praefix, Reel ueber 15 MB und alles ueber 200 MiB bleiben 404."""
+    import auftrag_buch
+    mib = 1024 * 1024
+    ordner = server.medien.ERZEUGT_VERZEICHNIS
+    eigen, riesig = "wb-0123abcd-video-f2.mp4", "wb-0123abcd-video-f3.mp4"
+    fremd, reel = "wb-99998888-video-f1.mp4", "vid-0123abcd-langes-reel.mp4"
+    for name, groesse in ((eigen, 16 * mib), (riesig, 200 * mib + 1), (fremd, 16 * mib), (reel, 16 * mib)):
+        with open(os.path.join(ordner, name), "wb") as f:
+            f.write(b"MP4-")
+            f.truncate(groesse)                             # duenn besetzt
+    monkeypatch.setattr(auftrag_buch, "eigene", lambda q, laden, staende: [
+        {"id": "0123abcd-4444-4444-4444-444444444444", "art": "video", "stand": "wartet_freigabe"}])
+
+    def nie_ganz_lesen(basis):
+        raise AssertionError(f"{basis} ganz in den Speicher gelesen")
+    monkeypatch.setattr(server.medien, "lies", nie_ganz_lesen)
+
+    antwort = _get(f"/medien/datei/{eigen}")
+    assert antwort.status_code == 200 and len(antwort.content) == 16 * mib
+    assert antwort.content.startswith(b"MP4-")
+    assert antwort.headers["content-type"].startswith("video/mp4")
+    assert antwort.headers["content-disposition"] == f'inline; filename="{eigen}"'
+    assert antwort.headers["cache-control"] == "private, max-age=60"
+    assert antwort.headers["x-content-type-options"] == "nosniff"
+    stueck = CLIENT.get(f"/medien/datei/{eigen}", headers={"host": HOST_OK, "Range": "bytes=0-3"})
+    assert stueck.status_code == 206 and stueck.content == b"MP4-"
+    assert stueck.headers["content-range"] == f"bytes 0-3/{16 * mib}"
+    for name in (riesig, fremd, reel):
+        r = _get(f"/medien/datei/{name}")
+        assert r.status_code == 404 and not r.content.startswith(b"MP4-"), name
+
+
 def test_loeschen_zeigt_erst_die_warnseite(medienordner):
     (medienordner / "bild.png").write_bytes(b"x" * 64)
     antwort = _post("/medien/loeschen",

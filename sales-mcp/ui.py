@@ -201,7 +201,7 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware import Middleware
-from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 import historie
@@ -3343,7 +3343,10 @@ async def medien_datei(request):
     anderes interpretiert wird, als ihre Endung verspricht.
     """
     roh = request.path_params["name"]
-    basis, fehler = server.medien.pruefe(roh)
+    # Das fertige Werkbank-Video (genau so geschrieben) darf bis WERKBANK_VIDEO_MAX_BYTES gross sein - der Betreiber
+    # sieht es in /freigaben vor dem Senden. Ob es ein eigenes ist, prueft der Block darunter; alles andere: 15 MB.
+    werkbank_video = server.medien.werkbank_video(roh)
+    basis, fehler = server.medien.pruefe(roh, server.medien.WERKBANK_VIDEO_MAX_BYTES if werkbank_video else None)
     # Clips und Video der Werkbank gibt es hier nicht. Entschieden wird auf dem Namen, der geoeffnet wird (`basis`),
     # und auf jeder Lesart des rohen Werts. Einzige Ausnahme (Werkbank im Selbstlauf): das fertige Video, genau so
     # geschrieben, wenn ein eigener Video-Auftrag dieses Ladens den Praefix hat - die Kanal-Entwuerfe zeigen es.
@@ -3365,6 +3368,19 @@ async def medien_datei(request):
     if fehler:
         return _fehlerseite(404, "Nicht gefunden", _e(fehler))
     _endpunkt, mimetyp = server.medien.endpunkt_und_typ(basis)
+    if werkbank_video and basis == roh:
+        # Bis 200 MiB: von der Platte gestreamt statt ganz in den Speicher, mit Range (Vorspulen im Player).
+        # Dieselben Kopfzeilen wie unten; die Eigentumspruefung oben ist schon durch.
+        ziel = server.medien.pfad(basis)
+        try:
+            stand = await run_in_threadpool(os.stat, ziel)
+        except OSError as e:
+            return _fehlerseite(404, "Nicht lesbar", f"Datei nicht lesbar ({_e(type(e).__name__)}).")
+        return FileResponse(ziel, media_type=mimetyp, stat_result=stand, headers={
+            "Content-Disposition": f'{"attachment" if request.query_params.get("laden") == "1" else "inline"}; '
+                                   f'filename="{basis}"',
+            "Content-Security-Policy": _CSP_DATEI,
+            "Cache-Control": "private, max-age=60"})
     try:
         inhalt = server.medien.lies(basis)
     except OSError as e:
