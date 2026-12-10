@@ -14,7 +14,8 @@ Ohne --ausfuehren wird nur gelesen:
 
 Mit --ausfuehren: erst dieselbe Liste, dann video_uebergabe.nachholen(alte_tage=14) und je Zeile das Ergebnis. Es
 haelt bei einer Stoerung, an der Tagesgrenze und bei einem Satz an, der am Laden liegt; der Rest bleibt liegen
-(spaeter erneut aufrufen). Eine Zeile an der Tagesgrenze bleibt offen. Rueckgabe 1 bei Stoerung, sonst 0.
+(spaeter erneut aufrufen). Eine Zeile an der Tagesgrenze bleibt offen. Rueckgabe 1 bei Stoerung, sonst 0. Ist
+die Liste nicht vollstaendig lesbar, wird nichts ausgefuehrt (Rueckgabe 1).
 
 Ausgabe nur Kurz-ids, Status und Zeiten, kein Konzeptinhalt. Im Container von sales-mcp (dort stehen SALES_DB_URL,
 SALES_DB_SCHEMA, LADEN_PRAEFIX und MARKETING_MANDANT):
@@ -33,6 +34,7 @@ import server
 import video_uebergabe
 
 TAGE = 14
+SATZ_NICHT_AUSGEFUEHRT = "Die Liste war nicht vollstaendig lesbar: nichts ausgefuehrt."
 
 
 def _zeit(wert) -> str:
@@ -113,7 +115,10 @@ def main(argv: list[str]) -> int:
     if not args.ausfuehren:
         print("Nur gelesen, nichts geaendert. Mit --ausfuehren werden die Uebergaben nachgeholt.")
         return rc
-    return max(rc, _ausfuehren())
+    if rc != 0:
+        print(SATZ_NICHT_AUSGEFUEHRT)
+        return rc
+    return _ausfuehren()
 
 
 if __name__ == "__main__":

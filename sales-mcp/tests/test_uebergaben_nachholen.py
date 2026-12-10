@@ -195,6 +195,20 @@ def test_nachholen_skript_stoerung_gibt_1(buch, capsys):
     assert "Datenbank weg" not in aus
 
 
+def test_nachholen_skript_fuehrt_nicht_aus_wenn_die_liste_scheitert(buch, monkeypatch, capsys):
+    offen, drei, _ = _drei()
+
+    def kaputt(q, laden, staende):
+        raise RuntimeError("Auftragsbuch weg")
+
+    monkeypatch.setattr(auftrag_buch, "eigene", kaputt)
+    vorher = _stand()
+    assert skript.main(["--ausfuehren"]) == 1
+    aus = capsys.readouterr().out
+    assert _stand() == vorher and buch.aufrufe == []           # nichts nachgeholt
+    assert skript.SATZ_NICHT_AUSGEFUEHRT in aus and "Auftragsbuch weg" not in aus
+
+
 def test_nachholen_skript_hilfe_nennt_die_reihenfolge(capsys):
     with pytest.raises(SystemExit):
         skript.main(["--help"])
