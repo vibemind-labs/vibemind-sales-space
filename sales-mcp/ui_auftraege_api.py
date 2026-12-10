@@ -7,8 +7,10 @@ ein Auftrag, ohne Klick in Sales: `video_uebergabe.anlegen` legt die Zeile an, `
 
 Antworten: 200 {status: "angelegt", auftrag: <8 Hex>, link?}; Fehler {fehler: "<Satz>"} mit 400 (Pruefung),
 401 (Schluessel), 409 (schon offen, laeuft schon als Auftrag - dann mit link? -, oder vom Auftragsbuch abgelehnt;
-die Uebergabe ist dann verworfen), 413 (Rumpf), 429 (5 Uebergaben offen oder Tagesgrenze), 503 (Stoerung; die
-Uebergabe bleibt offen und der Auftrag-Bote holt sie nach). `link` ist die Werkbank-Seite des Auftrags in Marketing
+die Uebergabe ist dann verworfen), 413 (Rumpf), 429 (5 Uebergaben offen oder Tagesgrenze; an der Tagesgrenze bleibt
+die Uebergabe offen und der Auftrag-Bote legt den Auftrag an, sobald die Grenze es zulaesst), 503 (Stoerung; die
+Uebergabe bleibt offen und der Auftrag-Bote holt sie nach). Hat der Bote die Uebergabe schon entschieden, gilt
+dessen Ergebnis (Auftrag oder sein Satz). `link` ist die Werkbank-Seite des Auftrags in Marketing
 (video_uebergabe.werkbank_link, Env MARKETING_ANZEIGE_URL); ohne gueltige Env fehlt er. Weder Schluessel noch Rumpf
 gelangen ins Log.
 """
@@ -46,6 +48,23 @@ def _mit_link(daten: dict, aid: str, status: int = 200) -> JSONResponse:
 
 def _angelegt(aid: str) -> JSONResponse:
     return _mit_link({"status": "angelegt", "auftrag": aid[:8]}, aid)
+
+
+def _abgewiesen(satz: str, aid_laufend: str | None) -> JSONResponse:
+    """Ablehnung des Ja: 429 an der Tagesgrenze, sonst 409; der Doppelschutz mit Link auf den laufenden Auftrag."""
+    if aid_laufend and satz == video_uebergabe.SATZ_LAEUFT.format(kurz=aid_laufend[:8]):
+        return _mit_link({"fehler": satz}, aid_laufend, 409)
+    return _fehler(429 if video_uebergabe.ist_tagesgrenze(satz) else 409, satz)
+
+
+async def _abgelehnt(satz: str, kennung: str) -> JSONResponse:
+    aid = None
+    if video_uebergabe.ist_laeuft(satz):
+        try:
+            aid = await run_in_threadpool(video_uebergabe.laeuft_fuer, kennung)
+        except Exception as f:                              # noqa: BLE001 - dann nur der Satz, ohne Link
+            LOG.error("Laufender Auftrag nicht lesbar: %s", type(f).__name__)
+    return _abgewiesen(satz, aid)
 
 
 def _keine_konstante(name: str):
@@ -153,8 +172,8 @@ def routen(ui) -> list[Route]:
         if art == "ok":
             return _angelegt(wert["id"])
         if art == "abgelehnt":
-            return _fehler(429 if video_uebergabe.ist_tagesgrenze(wert) else 409, wert)
-        # Dazwischen hat der Auftrag-Bote die Uebergabe nachgeholt: dann ist der Auftrag schon da.
+            return await _abgelehnt(wert, anlage.kennung)
+        # Dazwischen hat der Auftrag-Bote die Uebergabe nachgeholt: dann gilt sein Ergebnis (Auftrag oder Satz).
         try:
             z = await run_in_threadpool(video_uebergabe.zustand, anlage.kennung)
         except Exception as f:                              # noqa: BLE001 - nicht lesbar: der Satz von bestaetigen
@@ -162,6 +181,8 @@ def routen(ui) -> list[Route]:
             z = None
         if z and z.get("status") == "bestaetigt" and z.get("auftrag_id"):
             return _angelegt(str(z["auftrag_id"]))
+        if z and z.get("fehler"):
+            return await _abgelehnt(z["fehler"], anlage.kennung)
         return _fehler(409, wert)
 
     return [Route(PFAD, video, methods=["POST"])]

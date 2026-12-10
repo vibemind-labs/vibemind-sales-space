@@ -295,7 +295,14 @@ def test_annahme_tagesgrenze_429(annahme):
     r = schicken(annahme)
     assert r.status_code == 429 and r.json() == {"fehler": TAGESGRENZE}
     (z,) = server._q("select * from video_uebergabe")
-    assert z["status"] == "verworfen" and z["fehler"] == TAGESGRENZE and len(auftraege()) == 2
+    assert z["status"] == "offen" and z["fehler"] == TAGESGRENZE and len(auftraege()) == 2   # wartet, nicht verworfen
+    assert vu.nachholen()[0]["ergebnis"] == "abgelehnt"                   # derselbe Tag: weiter offen
+    assert server._q("select status from video_uebergabe")[0]["status"] == "offen"
+    server._q("update auftrag.auftraege set angelegt = angelegt - interval '1 day' returning id")   # naechster Tag
+    (e,) = vu.nachholen()
+    assert e["ergebnis"] == "ok" and len(auftraege()) == 3
+    (z,) = server._q("select * from video_uebergabe")
+    assert z["status"] == "bestaetigt" and z["fehler"] is None and str(z["auftrag_id"]) == str(auftraege()[-1]["id"])
 
 
 def test_annahme_stoerung_bleibt_offen_503(annahme):

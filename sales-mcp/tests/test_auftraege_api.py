@@ -39,7 +39,8 @@ KERN = "Geheime Kernaussage fuer den Logtest."
 class Buch:
     """Faengt server._q ab: Schluesseltabelle; auftrag.* wird aufgezeichnet (`buch_aufrufe`) und beantwortet.
     `anlegen` sammelt, was die Uebergabe (Ersatz fuer video_uebergabe.anlegen) bekommen hat: Paare (konzept, sha).
-    `bestaetigungen` sammelt die Aufrufe von video_uebergabe.bestaetigen: (kennung, von, Argumente, Schluesselwoerter)."""
+    `bestaetigungen` sammelt die Aufrufe von video_uebergabe.bestaetigen:
+    (kennung, von, Argumente, Schluesselwoerter)."""
 
     def __init__(self):
         self.anlegen = []
@@ -51,6 +52,7 @@ class Buch:
         self.antwort = ("ok", {"auftrag": AID[:8], "id": AID})     # Antwort von bestaetigen
         self.ausfall = None          # Ausnahme in bestaetigen
         self.zustand = None          # Antwort von video_uebergabe.zustand
+        self.laeuft_fuer = None      # Antwort von video_uebergabe.laeuft_fuer (volle Auftrags-id)
         self.schluessel = [{"herkunft": "rowboat", "hash": fe._hash(SCHLUESSEL)},
                            {"herkunft": "debugger-claw", "hash": fe._hash(FREMD)}]
 
@@ -93,6 +95,7 @@ def buch(monkeypatch):
     monkeypatch.setattr(video_uebergabe, "anlegen", b.vorbereiten)
     monkeypatch.setattr(video_uebergabe, "bestaetigen", b.bestaetigen)
     monkeypatch.setattr(video_uebergabe, "zustand", lambda kennung: b.zustand)
+    monkeypatch.setattr(video_uebergabe, "laeuft_fuer", lambda kennung: b.laeuft_fuer)
     monkeypatch.delenv("MARKETING_ANZEIGE_URL", raising=False)
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
@@ -396,12 +399,6 @@ def test_fehlende_tabelle_ist_503_keine_ablehnung(client, buch, monkeypatch):
     assert r.json() == {"fehler": "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."}
 
 
-def test_tagesgrenze_prueft_nur_das_ja_nicht_die_annahme_selbst(client, buch):
-    buch.fehler = RuntimeError("Tagesgrenze erreicht: hoechstens 2 Video-Auftraege je Laden pro Tag")
-    assert client.post(URL, json=rumpf(), headers=KOPF).status_code == 200      # das Buch fragt nur bestaetigen
-    assert buch.buch_aufrufe == [] and len(buch.bestaetigungen) == 1
-
-
 def test_log_ohne_schluessel_und_rumpf(client, buch, caplog):
     with caplog.at_level(logging.DEBUG):
         client.post(URL, json=rumpf(), headers=KOPF)
@@ -641,7 +638,50 @@ def test_annahme_schon_nachgeholt_gilt_als_angelegt(client, buch, monkeypatch):
 
 
 def test_annahme_sonst_entschieden_409(client, buch):
+    # verworfen ohne Satz (etwa ein Nein in Sales): dann bleibt es beim Satz von bestaetigen
     buch.antwort = ("entschieden", video_uebergabe.SATZ_ENTSCHIEDEN)
-    buch.zustand = {"status": "verworfen", "auftrag_id": None, "fehler": "x"}
+    buch.zustand = {"status": "verworfen", "auftrag_id": None, "fehler": None}
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 409 and r.json() == {"fehler": video_uebergabe.SATZ_ENTSCHIEDEN}
+
+
+# --- Fix-Runde Task 6: Doppelschutz beim Ja mit Link, Ablehnung durch den Boten -------------------------------------
+
+def test_annahme_doppelschutz_beim_ja_409_mit_link(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    satz = video_uebergabe.SATZ_LAEUFT.format(kurz=AID[:8])
+    buch.antwort = ("abgelehnt", satz)
+    buch.laeuft_fuer = AID
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 409
+    assert r.json() == {"fehler": satz, "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+
+
+def test_annahme_doppelschutz_beim_ja_ohne_laufenden_auftrag_ohne_link(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    satz = video_uebergabe.SATZ_LAEUFT.format(kurz=AID[:8])
+    buch.antwort = ("abgelehnt", satz)
+    buch.laeuft_fuer = "fedc4321-0000-4000-8000-000000000bbb"      # passt nicht zur Kurz-id im Satz
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 409 and r.json() == {"fehler": satz}
+
+
+@pytest.mark.parametrize("fehler,status", [
+    ("Das Konzept gehört zu einer anderen Firma als dieser Laden.", 409),
+    ("Heute sind schon zwei Videos bestellt – morgen wieder.", 429),
+])
+def test_annahme_vom_boten_abgelehnt_gibt_dessen_satz(client, buch, fehler, status):
+    buch.antwort = ("entschieden", video_uebergabe.SATZ_ENTSCHIEDEN)
+    buch.zustand = {"status": "verworfen", "auftrag_id": None, "fehler": fehler}
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == status and r.json() == {"fehler": fehler}
+
+
+def test_annahme_vom_boten_wegen_doppelschutz_abgelehnt_mit_link(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    satz = video_uebergabe.SATZ_LAEUFT.format(kurz=AID[:8])
+    buch.antwort = ("entschieden", video_uebergabe.SATZ_ENTSCHIEDEN)
+    buch.zustand = {"status": "verworfen", "auftrag_id": None, "fehler": satz}
+    buch.laeuft_fuer = AID
+    r = client.post(URL, json=rumpf(), headers=KOPF)
+    assert r.status_code == 409 and r.json() == {"fehler": satz, "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}

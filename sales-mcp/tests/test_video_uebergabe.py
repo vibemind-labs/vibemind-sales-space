@@ -420,13 +420,25 @@ def test_anlegen_ohne_frueheren_auftrag_fragt_das_buch_nicht(buch):
 
 def test_bestaetigen_mit_verwerfen_setzt_verworfen_und_fehler(buch):
     anlage = vorbereiten()
-    buch.ablehnung = TAGESGRENZE
-    assert vu.bestaetigen(anlage.kennung, "rowboat", ablehnung_verwirft=True) == ("abgelehnt", TAGESGRENZE)
+    satz = "Das Auftragsbuch hat den Auftrag nicht angenommen."
+    buch.ablehnung = satz
+    assert vu.bestaetigen(anlage.kennung, "rowboat", ablehnung_verwirft=True) == ("abgelehnt", satz)
     z = zeile(anlage.kennung)
-    assert z["status"] == "verworfen" and z["fehler"] == TAGESGRENZE and z["auftrag_id"] is None
+    assert z["status"] == "verworfen" and z["fehler"] == satz and z["auftrag_id"] is None
     assert z["entschieden_von"] == "rowboat" and z["entschieden_am"] is not None
     buch.ablehnung = None
     assert vorbereiten().satz is None                              # ein neuer Versuch ist moeglich
+
+
+def test_bestaetigen_mit_verwerfen_laesst_die_tagesgrenze_offen(buch):
+    # Die Tagesgrenze ist voruebergehend, keine Absage an das Konzept: die Zeile bleibt offen, der Satz steht dabei.
+    anlage = vorbereiten()
+    buch.ablehnung = TAGESGRENZE
+    assert vu.bestaetigen(anlage.kennung, "rowboat", ablehnung_verwirft=True) == ("abgelehnt", TAGESGRENZE)
+    z = zeile(anlage.kennung)
+    assert z["status"] == "offen" and z["fehler"] == TAGESGRENZE and z["entschieden_von"] is None
+    buch.ablehnung = None                                          # am naechsten Tag ist Platz
+    assert vu.bestaetigen(anlage.kennung, "nachholung", ablehnung_verwirft=True)[0] == "ok"
 
 
 def test_bestaetigen_mit_verwerfen_laesst_laden_saetze_offen(buch, monkeypatch):
@@ -531,8 +543,13 @@ def test_nachholen_stoppt_an_der_tagesgrenze(buch):
     b = _roh(konzept(hook="B"), stunden=1)
     buch.ablehnung = TAGESGRENZE
     ergebnisse = vu.nachholen()
-    assert [(e["kennung8"], e["ergebnis"]) for e in ergebnisse] == [(a[:8], "abgelehnt")]
-    assert zeile(a)["status"] == "verworfen" and zeile(b)["status"] == "offen"    # der Rest wartet auf morgen
+    assert [(e["kennung8"], e["ergebnis"], e["satz"]) for e in ergebnisse] == [(a[:8], "abgelehnt", TAGESGRENZE)]
+    assert zeile(a)["status"] == zeile(b)["status"] == "offen"                     # beide warten auf morgen
+    assert zeile(a)["fehler"] == TAGESGRENZE and zeile(b)["fehler"] is None
+    buch.ablehnung = None                                            # naechster Tag: die Grenze laesst wieder zu
+    buch.ids = [AID, AID2]
+    assert [(e["kennung8"], e["ergebnis"]) for e in vu.nachholen()] == [(a[:8], "ok"), (b[:8], "ok")]
+    assert zeile(a)["status"] == zeile(b)["status"] == "bestaetigt" and zeile(a)["fehler"] is None
 
 
 def test_nachholen_stoppt_bei_einem_laden_satz(buch, monkeypatch):
@@ -591,3 +608,22 @@ def test_nachholen_abgelaufene_neben_einer_offenen_desselben_konzepts(buch):
     assert [(e["kennung8"], e["ergebnis"]) for e in ergebnisse] == [(alt[:8], "doppelt"), (neu[:8], "ok")]
     assert zeile(alt)["status"] == "abgelaufen" and zeile(neu)["status"] == "bestaetigt"
     assert len(buch.aufrufe) == 1
+
+
+def test_laeuft_fuer_nennt_den_laufenden_auftrag_des_konzepts(buch):
+    aid = bestaetigte()
+    k = konzept()
+    kennung = str(server._q("insert into video_uebergabe (konzept, konzept_sha) values (%s::jsonb, %s) returning id",
+                            (json.dumps(k), video_konzept.block_hash(k)))[0]["id"])
+    assert vu.laeuft_fuer(kennung) == aid
+    buch.staende[aid] = "fertig"
+    assert vu.laeuft_fuer(kennung) is None
+    assert vu.laeuft_fuer("kaputt") is None and vu.laeuft_fuer("0123abcd-0000-4000-8000-00000000ffff") is None
+
+
+def test_log_doppelschutz_nennt_den_auftrag_nicht_als_uebergabe(buch, caplog):
+    aid = bestaetigte()
+    with caplog.at_level(logging.DEBUG):
+        vorbereiten()
+    zeilen = [r.getMessage() for r in caplog.records if "status=laeuft" in r.getMessage()]
+    assert zeilen and all(f"auftrag={aid[:8]}" in z and "id=" not in z for z in zeilen)

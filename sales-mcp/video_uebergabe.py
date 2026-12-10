@@ -9,9 +9,11 @@ Rechte: db/video-uebergabe.sql, je Laden-Schema.
   Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine neue
   Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
   `offen`/`wird_uebergeben`, hoechstens OFFEN_MAX offen. Beides laeuft unter einer Beratungssperre je Schema.
-- Ablehnung des Auftragsbuchs (Tagesgrenze, Firma, Pruefer): mit `ablehnung_verwirft` wird die Uebergabe
-  `verworfen`, der Satz steht in `fehler`; ein neuer Versuch ist moeglich. Ausnahme: Saetze, die am Laden liegen
-  (kein Auftragsbuch, keine Firma), lassen die Zeile `offen` - dort ist am Konzept nichts falsch.
+- Ablehnung des Auftragsbuchs (Firma, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
+  `verworfen`, der Satz steht in `fehler`; ein neuer Versuch ist moeglich. Ausnahmen, die Zeile bleibt `offen` und
+  der Satz steht in `fehler`: die Tagesgrenze (voruebergehend; die Annahme antwortet 429, die Nachholung legt den
+  Auftrag an, sobald die Grenze es zulaesst) und Saetze, die am Laden liegen (kein Auftragsbuch, keine Firma) -
+  in beiden Faellen ist am Konzept nichts falsch.
 - Stoerung (Rechte, Netz): alles zurueck, die Zeile bleibt `offen`. `nachholen` (der Auftrag-Bote je Takt) heilt das.
 - Nachholen: `nachholen()` bestaetigt die offenen Zeilen der letzten 24 Stunden. Das Einmal-Skript ruft
   `nachholen(alte_tage=14)` und nimmt die in diesen Tagen abgelaufenen dazu (ohne die 24-Stunden-Grenze).
@@ -73,6 +75,7 @@ LAUFENDE_STAENDE = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigab
 MARKETING_ANZEIGE_ENV = "MARKETING_ANZEIGE_URL"
 NACHHOLUNG = "nachholung"                # entschieden_von der nachgeholten Uebergaben
 
+_LAEUFT = re.compile(r"^Dieses Konzept läuft schon als Auftrag [0-9a-f]{8}\.$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -90,6 +93,11 @@ def _log(status: str, kennung, sha: str) -> None:
 
 def ist_tagesgrenze(satz) -> bool:
     return satz in SAETZE_TAGESGRENZE
+
+
+def ist_laeuft(satz) -> bool:
+    """Ist das der Satz des Doppelschutzes (SATZ_LAEUFT mit Kurz-id)?"""
+    return isinstance(satz, str) and bool(_LAEUFT.fullmatch(satz))
 
 
 def werkbank_link(aid) -> str | None:
@@ -147,8 +155,8 @@ def anlegen(konzept: dict, sha: str) -> Anlage:
                             "and status in ('offen','wird_uebergeben')", (sha,)).fetchone():
                 return Anlage("", SATZ_DOPPELT, None)
             laeuft = _laeuft(conn, sha)
-            if laeuft:
-                _log("laeuft", laeuft, sha)
+            if laeuft:                               # die Auftrags-id ist keine Uebergabe: eigenes Feld im Log
+                LOG.info("video-uebergabe status=laeuft auftrag=%s hash=%s", laeuft[:8], str(sha)[:8])
                 return Anlage("", SATZ_LAEUFT.format(kurz=laeuft[:8]), laeuft)
             n = conn.execute("select count(*) as n from video_uebergabe "
                              "where status in ('offen','wird_uebergeben')").fetchone()["n"]
@@ -171,6 +179,15 @@ def offene() -> list[dict]:
                      "and b.status = 'bestaetigt' order by b.entschieden_am desc limit 1) as frueher_auftrag "
                      "from video_uebergabe u where u.status = 'offen' "
                      f"and u.erstellt_am > now() - {VERFALL} order by u.erstellt_am")
+
+
+def laeuft_fuer(kennung) -> str | None:
+    """Volle id des Auftrags, der aus dem Konzept dieser Uebergabe noch laeuft (Doppelschutz), sonst None."""
+    if not _gueltig(kennung):
+        return None
+    with server.pool.connection() as conn:
+        z = conn.execute("select konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
+        return _laeuft(conn, z["konzept_sha"]) if z else None
 
 
 def zustand(kennung) -> dict | None:
@@ -243,7 +260,8 @@ def _bestellung(kennung: str, konzept: dict):
 def bestaetigen(kennung, von: str, ablehnung_verwirft: bool = False,
                 alter_egal: bool = False) -> tuple[str, dict | str]:
     """Das Ja. -> ("ok", {"auftrag": 8 Hex, "id": UUID}) | ("abgelehnt", Satz; der Satz steht in `fehler`, die
-    Uebergabe bleibt offen bzw. wird mit `ablehnung_verwirft` verworfen) | ("fehlt"|"abgelaufen"|"entschieden", Satz).
+    Uebergabe bleibt offen bzw. wird mit `ablehnung_verwirft` verworfen - nie bei der Tagesgrenze und bei Saetzen,
+    die am Laden liegen) | ("fehlt"|"abgelaufen"|"entschieden", Satz).
     `alter_egal` ueberspringt die 24-Stunden-Grenze (nur fuer die Nachholung). Eine Stoerung wirft (alles zurueck)."""
     if not _gueltig(kennung):
         return "fehlt", SATZ_FEHLT
@@ -301,7 +319,7 @@ def _bestaetigen(conn, kennung: str, von: str, ablehnung_verwirft: bool, alter_e
                 raise stoerung[0] from None
             satz = e.grund
     if satz is not None:
-        if ablehnung_verwirft and satz not in SAETZE_LADEN:
+        if ablehnung_verwirft and satz not in SAETZE_LADEN and not ist_tagesgrenze(satz):
             conn.execute("update video_uebergabe set status = 'verworfen', fehler = %s where id = %s",
                          (satz, kennung))
             _log("verworfen", z["id"], z["konzept_sha"])
@@ -325,7 +343,8 @@ def nachholen(alte_tage: int = 0, ausfuehren: bool = True) -> list[dict]:
     wird jede Zeile bestaetigt (von "nachholung", Ablehnung -> verworfen, mit `alte_tage` ohne 24-Stunden-Grenze;
     eine abgelaufene vorher in derselben Transaktion wieder `offen`); jeder Eintrag bekommt `ergebnis` ("ok" mit
     `auftrag`, sonst mit `satz`, oder "stoerung"). Bei einer Stoerung, an der Tagesgrenze und bei einem Satz, der am
-    Laden liegt, hoert es auf: der Rest bleibt liegen."""
+    Laden liegt, hoert es auf: der Rest bleibt liegen. Eine Zeile an der Tagesgrenze bleibt `offen` und wird in
+    spaeteren Takten wieder versucht, bis die Grenze den Auftrag zulaesst (spaetestens bis sie nach 24 h verfaellt)."""
     tage = max(int(alte_tage), 0)
     if tage:
         zeilen = server._q("select id, status, erstellt_am from video_uebergabe "
