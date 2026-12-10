@@ -23,14 +23,20 @@ def volle_id(kennung) -> bool:
 
 def werkbank_link(aid) -> str | None:
     """Link auf die Werkbank-Seite dieses Auftrags in Marketing: `{MARKETING_ANZEIGE_URL}/oberflaeche/werkbank/{aid}`.
-    None ohne gueltige http(s)-Adresse in der Env (ohne Abfrage und Anker) oder ohne volle Auftrags-id."""
+    None ohne volle Auftrags-id oder wenn die Env kein reiner http(s)-Ursprung ist: Schema und Host, hoechstens Port
+    und ein abschliessender "/"; kein Pfad, keine Zugangsdaten, keine Abfrage, kein Anker."""
     if not volle_id(aid):
         return None
-    basis = os.environ.get(MARKETING_ANZEIGE_ENV, "").strip().rstrip("/")
-    if not basis or any(z.isspace() for z in basis):
+    wert = os.environ.get(MARKETING_ANZEIGE_ENV, "").strip()
+    if not wert or any(z.isspace() for z in wert) or "?" in wert or "#" in wert:
         return None
-    teile = urllib.parse.urlsplit(basis)
-    if teile.scheme.lower() not in ("http", "https") or not teile.netloc or teile.query or teile.fragment \
-            or "?" in basis or "#" in basis:
+    teile = urllib.parse.urlsplit(wert)
+    try:
+        teile.port                                   # wirft bei einem Port, der keiner ist
+    except ValueError:
         return None
+    if teile.scheme.lower() not in ("http", "https") or not teile.hostname or "@" in teile.netloc \
+            or teile.path not in ("", "/") or teile.query or teile.fragment:
+        return None
+    basis = wert[:-1] if wert.endswith("/") else wert   # Pfad ist hoechstens "/"
     return f"{basis}/oberflaeche/werkbank/{aid}"

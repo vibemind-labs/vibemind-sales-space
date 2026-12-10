@@ -484,6 +484,9 @@ def test_tagesgrenze_saetze_des_auftragsbuchs_werden_erkannt():
     ("", None), ("marketing.example", None), ("ftp://m.example", None), ("https://", None),
     ("https://m.example/?x=1", None), ("https://m.example/#a", None), ("https://m .example", None),
     ("javascript:alert(1)", None),
+    # F5: nur ein Ursprung (Schema, Host, Port), kein Pfad und keine Zugangsdaten
+    ("https://m.example/pfad", None), ("https://m.example/a/b/", None), ("https://m.example//", None),
+    ("https://nutzer@m.example", None), ("https://m.example:99999", None), ("https://m.example:x", None),
 ])
 def test_werkbank_link(monkeypatch, wert, link):
     monkeypatch.setenv(vu.MARKETING_ANZEIGE_ENV, wert)
