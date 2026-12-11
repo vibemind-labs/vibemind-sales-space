@@ -140,29 +140,6 @@ def _kein_echtes_auftragsbuch(monkeypatch):
     yield
 
 
-_UEBERGABE_TABELLE: list = []   # leer = noch nicht nachgesehen
-
-
-@pytest.fixture(autouse=True)
-def _keine_liegengebliebenen_uebergaben():
-    """Offene Video-Uebergaben zaehlen seit 04.12.2026 im Menue "Freigaben" und
-    bekommen dort einen Unterreiter. Bleibt aus einem abgebrochenen Lauf eine
-    offene Zeile in sales_test.video_uebergabe liegen (so auf der VM am
-    04.12.: test_freigaben_reiter fuenfmal rot), verschieben sich Zaehler und
-    Reiter in fremden Dateien. Die CI merkt es nie, sie startet mit frischer
-    Datenbank. Darum vor jedem Test leeren - nur sales_test, nur wenn `server`
-    geladen ist und es die Tabelle gibt (einmal je Sitzung nachgesehen)."""
-    server = sys.modules.get("server")
-    if server is not None and getattr(server, "SCHEMA", None) == "sales_test":
-        if not _UEBERGABE_TABELLE:
-            (z,) = server._q("select to_regclass('sales_test.video_uebergabe') is not null as da")
-            _UEBERGABE_TABELLE.append(bool(z["da"]))
-        if _UEBERGABE_TABELLE[0]:
-            with server.pool.connection() as conn:
-                conn.execute("truncate sales_test.video_uebergabe")
-    yield
-
-
 @pytest.fixture(autouse=True)
 def _keine_echte_anmeldung(monkeypatch):
     """Mit `--env-file .env` ist die echte UI_SESSION_SECRET gesetzt, und

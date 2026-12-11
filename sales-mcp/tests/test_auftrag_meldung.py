@@ -412,38 +412,86 @@ def test_markieren_liefert_false_dann_keine_zeile_und_kein_verlust(monkeypatch):
     assert melden_um() == [f"{KOPF}: 1 Gliederung wartet in Rowboat auf dich."]
 
 
-def test_bereit_zur_freigabe_mit_link(monkeypatch):
-    b = Buch(monkeypatch, video("wartet_freigabe", ergebnis={"freigabe": "fg-abcdefghij", "fassung": 1,
+ANZEIGE = "https://marketing.example"
+ENTWUERFE = {"mastodon": "11111111-0000-4000-8000-000000000001"}
+
+
+def test_meldung_rohvideo_einmal_je_fassung(monkeypatch):
+    """Werkbank im Selbstlauf: das Rohvideo einer Fassung liegt in Marketing (Stand werkbank, ergebnis.fassung).
+    Die Zeile kommt einmal je Fassung, mit dem Link auf die Werkbank-Seite des Auftrags in Marketing."""
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE + "/")
+    link = f"{ANZEIGE}/oberflaeche/werkbank/{AID}"
+    b = Buch(monkeypatch, video("werkbank", ergebnis={"fassung": 1, "werkbank": {"wartet": 0, "runde": 1}}))
+    assert melden_um() == [f"{KOPF}: Das Rohvideo (Fassung 1) ist fertig. Ansehen und verbessern: {link}"]
+    assert melden_um() == [] and b.marke() == {"rohvideo_fassung": 1}
+    b.zeilen[0]["ergebnis"]["fassung"] = 2                                      # verbessert: neue Fassung
+    assert melden_um() == [f"{KOPF}: Das Rohvideo (Fassung 2) ist fertig. Ansehen und verbessern: {link}"]
+    assert melden_um() == [] and b.marke() == {"rohvideo_fassung": 2}
+    monkeypatch.delenv("MARKETING_ANZEIGE_URL")                                 # ohne Env: Satz ohne Link
+    b.zeilen[0]["ergebnis"]["fassung"] = 3
+    assert melden_um() == [f"{KOPF}: Das Rohvideo (Fassung 3) ist fertig. Ansehen und verbessern in Marketing."]
+    assert melden_um() == []
+
+
+@pytest.mark.parametrize("stand, ergebnis", [
+    ("werkbank", {}), ("werkbank", {"fassung": None}), ("werkbank", {"fassung": 0}),
+    ("in_arbeit", {"fassung": 1}), ("erzeugt", {"fassung": 1})])
+def test_meldung_rohvideo_nur_in_der_werkbank_mit_fassung(monkeypatch, stand, ergebnis):
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    b = Buch(monkeypatch, video(stand, ergebnis=ergebnis))
+    assert melden_um() == [] and b.schreibt == []
+
+
+def test_meldung_rohvideo_kommt_nach_kein_kanal_nicht_noch_einmal(monkeypatch):
+    """Nimmt kein Kanal das Video, geht der Auftrag mit derselben Fassung zurueck in die Werkbank: keine neue Zeile."""
+    b = Buch(monkeypatch, video("werkbank", ergebnis={"fassung": 1}))
+    assert len(melden_um()) == 1
+    b.zeilen[0]["stand"] = "wartet_freigabe"
+    b.zeilen[0]["ergebnis"]["entwuerfe"] = ENTWUERFE
+    assert len(melden_um()) == 1                                                # Entwuerfe warten
+    b.zeilen[0]["stand"] = "werkbank"
+    b.zeilen[0]["ergebnis"].update({"entwuerfe": None, "kein_kanal": "Kein Kanal nimmt dieses Video: x",
+                                    "kein_kanal_fassung": 1})
+    assert melden_um() == []
+
+
+def test_reel_in_der_werkbank_bekommt_keine_rohvideozeile(monkeypatch):
+    Buch(monkeypatch, auftrag("werkbank", ergebnis={"fassung": 1}))
+    assert melden_um() == []
+
+
+def test_meldung_entwuerfe_warten(monkeypatch):
+    """Nach „Fertig, an Sales“ legt der Auftrag-Bote Kanal-Entwuerfe an (wartet_freigabe, ergebnis.entwuerfe):
+    eine Zeile je Fassung, ohne Link und ohne /freigaben-Kennung."""
+    b = Buch(monkeypatch, video("wartet_freigabe", ergebnis={"entwuerfe": ENTWUERFE, "fassung": 1,
                                                              "werkbank": {"wartet": 0, "runde": 5}}))
-    assert melden_um() == [f"{KOPF} ist fertig und wartet in /freigaben: {BASIS}/freigaben#fg-abcdefghij"]
+    assert melden_um() == [f"{KOPF}: Die Entwürfe warten in Sales auf Senden."]
     assert melden_um() == [] and b.marke() == {"freigabe_fassung": 1}
-    b.zeilen[0]["ergebnis"].update({"freigabe": "fg-klmnopqrst", "fassung": 2})      # neue Fassung gebaut
-    assert melden_um() == [f"{KOPF} ist fertig und wartet in /freigaben: {BASIS}/freigaben#fg-klmnopqrst"]
+    b.zeilen[0]["ergebnis"].update({"fassung": 2})                             # neue Fassung, neue Entwuerfe
+    assert melden_um() == [f"{KOPF}: Die Entwürfe warten in Sales auf Senden."]
     assert melden_um() == [] and b.marke() == {"freigabe_fassung": 2}
 
 
-def test_bereit_ohne_basisadresse_ohne_link(monkeypatch):
-    monkeypatch.delenv("UI_BASIS_URL")
-    Buch(monkeypatch, video("wartet_freigabe", ergebnis={"freigabe": "fg-abcdefghij", "fassung": 1}))
-    assert melden_um() == [f"{KOPF} ist fertig und wartet in /freigaben."]
-
-
-def test_wartet_freigabe_ohne_kennung_schweigt(monkeypatch):
-    Buch(monkeypatch, video("wartet_freigabe", ergebnis={"fassung": 1}))
+@pytest.mark.parametrize("ergebnis", [{"fassung": 1}, {"fassung": 1, "entwuerfe": {}},
+                                      {"fassung": 1, "freigabe": "fg-abcdefghij"}])
+def test_wartet_freigabe_ohne_entwuerfe_schweigt(monkeypatch, ergebnis):
+    """Altbestand aus dem Freigabe-Eingang (nur eine Kennung, keine Entwuerfe): der Bote stellt ihn erst um."""
+    Buch(monkeypatch, video("wartet_freigabe", ergebnis=ergebnis))
     assert melden_um() == []
 
 
 def test_video_wartet_seit_2_tagen_auf_freigabe_wie_beim_reel(monkeypatch):
     Buch(monkeypatch, video("wartet_freigabe", erinnert_am="2026-11-10T10:00:00+00:00",
-                            ergebnis={"freigabe": "fg-abcdefghij", "fassung": 1}))
+                            ergebnis={"entwuerfe": ENTWUERFE, "fassung": 1}))
     texte = melden_um()
     assert f"{KOPF} wartet seit 2 Tagen auf deine Freigabe." in texte
     assert melden_um() == []
 
 
 def test_endstaende_des_videos(monkeypatch):
-    Buch(monkeypatch, video("fertig", ergebnis={"freigabe": "fg-abcdefghij", "fassung": 1}))
-    assert melden_um() == [f"{KOPF} ist freigegeben. Download: {BASIS}/marketing/werkbank/{AID}/video"]
+    Buch(monkeypatch, video("fertig", ergebnis={"entwuerfe": ENTWUERFE, "fassung": 1,
+                                                "beitraege": {"mastodon": "https://m.example/@x/1"}}))
+    assert melden_um() == [f"{KOPF} ist gesendet."]
     assert melden_um() == []
     Buch(monkeypatch, video("abgebrochen"))
     assert melden_um() == [f"{KOPF} wurde verworfen."]
@@ -453,10 +501,19 @@ def test_endstaende_des_videos(monkeypatch):
     assert melden_um() == [f"{KOPF} ist nicht rechtzeitig fertig geworden (PC aus?)."]
 
 
-def test_fertig_ohne_basisadresse_ohne_link(monkeypatch):
-    monkeypatch.delenv("UI_BASIS_URL")
-    Buch(monkeypatch, video("fertig"))
-    assert melden_um() == [f"{KOPF} ist freigegeben."]
+@pytest.mark.parametrize("basis", [BASIS + "/", None])
+def test_meldung_endtext_ohne_sales_link(monkeypatch, basis):
+    """Werkbank im Selbstlauf: die Werkbank-Seite in Sales gibt es nicht mehr. Der Endtext nennt keinen Sales-Link
+    und keinen Download, auch wenn UI_BASIS_URL gesetzt ist."""
+    if basis is None:
+        monkeypatch.delenv("UI_BASIS_URL", raising=False)
+    else:
+        monkeypatch.setenv("UI_BASIS_URL", basis)
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE)
+    Buch(monkeypatch, video("fertig", ergebnis={"fassung": 2}))
+    assert melden_um() == [f"{KOPF} ist gesendet."]
+    Buch(monkeypatch, video("abgebrochen", ergebnis={"fassung": 2}))
+    assert melden_um() == [f"{KOPF} wurde verworfen."]
 
 
 def test_kopf_sagt_video(monkeypatch):
@@ -478,7 +535,8 @@ def test_thema_im_kopf_wird_gesaeubert(monkeypatch):
 def test_beschreibung_erscheint_nie_in_der_meldung(monkeypatch):
     zeilen = [video("werkbank", ergebnis={"werkbank": {"wartet": 2, "wartet_tor": "text", "runde": 1, "hinweise": [
                   {"key": "budget_2026_11_11", "satz": "Das Tagesbudget ist aufgebraucht."}]}}),
-              video("wartet_freigabe", ergebnis={"freigabe": "fg-abcdefghij", "fassung": 1}),
+              video("werkbank", id="0123abcd-0000-4000-8000-000000000002", ergebnis={"fassung": 1}),
+              video("wartet_freigabe", ergebnis={"entwuerfe": ENTWUERFE, "fassung": 1}),
               video("fertig"), video("abgebrochen"), video("fehler", fehler="kaputt"), video("abgelaufen")]
     for z in zeilen:
         Buch(monkeypatch, z)
@@ -505,13 +563,11 @@ def test_hinweis_eines_videos_in_arbeit_kommt_einmal(monkeypatch):
 
 def test_video_kann_nicht_in_die_freigabe_wird_einmal_gemeldet(monkeypatch):
     """I2: der Auftrag-Bote laesst das Video in `erzeugt` und setzt ergebnis.freigabe_problem; die Meldung kommt
-    einmal je Problemart, mit Marke in werkbank_gemeldet."""
-    b = Buch(monkeypatch, video("erzeugt", ergebnis={"freigabe_problem": "adresse"}))
+    einmal je Problemart, mit Marke in werkbank_gemeldet. Seit dem Selbstlauf setzt der Bote nur noch "datei"."""
+    b = Buch(monkeypatch, video("erzeugt", ergebnis={"freigabe_problem": "datei"}))
     satz = f"{KOPF} ist fertig, kann aber nicht in die Freigabe gestellt werden – bitte Einstellung prüfen."
     assert melden_um() == [satz]
-    assert melden_um() == [] and b.marke() == {"freigabe_problem": "adresse"}
-    b.zeilen[0]["ergebnis"]["freigabe_problem"] = "datei"            # anderes Problem: eine neue Zeile
-    assert melden_um() == [satz] and melden_um() == []
+    assert melden_um() == [] and b.marke() == {"freigabe_problem": "datei"}
     b.zeilen[0]["ergebnis"]["freigabe_problem"] = None
     assert melden_um() == []
 
@@ -519,7 +575,7 @@ def test_video_kann_nicht_in_die_freigabe_wird_einmal_gemeldet(monkeypatch):
 def test_reel_in_arbeit_oder_erzeugt_meldet_weiter_nichts(monkeypatch):
     Buch(monkeypatch, auftrag("in_arbeit", ergebnis={"kanal_fehler": {"mastodon": "kaputt"},
                                                      "werkbank": {"hinweise": [{"key": "a", "satz": "b"}]}}),
-         auftrag("erzeugt", ergebnis={"kanal_fehler": {"discord": "kaputt"}, "freigabe_problem": "adresse"}))
+         auftrag("erzeugt", ergebnis={"kanal_fehler": {"discord": "kaputt"}, "freigabe_problem": "datei"}))
     assert melden_um() == []
 
 

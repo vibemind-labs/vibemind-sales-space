@@ -1,7 +1,9 @@
 -- Minimaler Ersatz fuer das Auftragsbuch (Schema `auftrag`), NUR fuer test_video_uebergabe_sql.py.
 -- Namen und Signaturen wie in vibemind-os spaces/marketing/db/096_auftragsbuch.sql und 098_auftragsbuch_video.sql
--- (Auszug): Tabelle auftrag.auftraege und Funktion auftrag.sales_anlegen(p_an, p_laden, p_mandant, p_art, p_eingabe,
--- p_eltern). Nachgebildet sind NUR: `an` = marketing, Laden und Mandant gesetzt und die Tagesgrenze "hoechstens 2
+-- (Auszug): Tabelle auftrag.auftraege (mit `stand`, ohne dessen Pruefung) und die Funktionen
+-- auftrag.sales_anlegen(p_an, p_laden, p_mandant, p_art, p_eingabe, p_eltern) und auftrag.sales_eigene(p_laden,
+-- p_staende) (eigene Auftraege von Sales in diesen Staenden als jsonb, wie 096). Nachgebildet sind NUR:
+-- `an` = marketing, Laden und Mandant gesetzt und die Tagesgrenze "hoechstens 2
 -- Video-Auftraege je Laden pro Tag" (Fehler als RAISE EXCEPTION -> SQLSTATE P0001, Wortlaut wie 098). NICHT enthalten:
 -- die Grenzen von 5 je Laden und 20 je Absender, die Pruefung der Art und des Absenders, der Eltern-Auftrag. Der Test
 -- schaltet das Verhalten ueber auftrag.test_modus:
@@ -20,6 +22,7 @@ create table auftrag.auftraege (
   mandant text not null,
   art text not null,
   eingabe jsonb not null default '{}'::jsonb,
+  stand text not null default 'offen',
   angelegt timestamptz not null default now()
 );
 
@@ -63,3 +66,10 @@ begin
   end if;
   return v_id;
 end $$;
+
+create function auftrag.sales_eigene(p_laden text, p_staende text[]) returns setof jsonb
+language sql stable as $$
+  select to_jsonb(a) from auftrag.auftraege a
+   where a.von = 'sales' and a.laden = p_laden and (p_staende is null or a.stand = any (p_staende))
+   order by a.angelegt;
+$$;

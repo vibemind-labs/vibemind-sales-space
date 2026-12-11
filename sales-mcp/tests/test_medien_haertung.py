@@ -134,3 +134,103 @@ def test_liste_nennt_beide_ordner(tmp_path, monkeypatch):
     namen = [name for name, _ in medien.liste()]
     assert "checkliste.pdf" in namen
     assert "termin-x-2026-09-04.ics" in namen
+
+
+# Werkbank im Selbstlauf (10.12.2026): das fertige Video eines Auftrags (wb-<8 hex>-video-f<n>.mp4) geht als
+# Anhang an Kanal-Entwuerfe. Clips, Higgsfield-Uebergaenge und Standbilder der Werkbank bleiben gesperrt, und
+# das Video bleibt in Listen und Picker verborgen (kein Medium, nur der Auftrag-Bote nennt es).
+WB_VIDEO = "wb-0123abcd-video-f1.mp4"
+
+
+def test_werkbank_video_ist_anhang_clip_nicht(tmp_path, monkeypatch):
+    erzeugt = tmp_path / "erzeugt"
+    erzeugt.mkdir()
+    monkeypatch.setattr(medien, "MEDIA_VERZEICHNIS", str(tmp_path))
+    monkeypatch.setattr(medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
+    for gut in (WB_VIDEO, "wb-0123abcd-video-f12.mp4", "wb-ffffffff-video-f999.mp4"):
+        assert medien.werkbank_video(gut)
+    for schlecht in ("wb-0123abcd-s03-f1.mp4", "wb-0123abcd-h03-f1.mp4", "wb-0123abcd-s03-f1-a.jpg",
+                     "wb-0123abcd-video-f1.mov", "wb-0123ABCD-video-f1.mp4", "WB-0123ABCD-VIDEO-F1.MP4",
+                     "wb-0123abcd-video-f1000.mp4", "wb-0123abcd-video-f.mp4", "x-" + WB_VIDEO,
+                     WB_VIDEO + "\n", "wb-0123abc-video-f1.mp4", "", None):
+        assert not medien.werkbank_video(schlecht), schlecht
+    clips = ("wb-0123abcd-s03-f1.mp4", "wb-0123abcd-h03-f1.mp4", "wb-0123abcd-s03-f1-a.jpg",
+             "WB-0123ABCD-VIDEO-F1.MP4", "wb-0123abcd-S03-f1.mp4")
+    for name in (WB_VIDEO, *clips):
+        (erzeugt / name).write_bytes(b"\x00\x00\x00\x18ftypisom" + b"0" * 20)
+    assert medien.pruefe(WB_VIDEO) == (WB_VIDEO, None)
+    assert medien.pruefe_anhang(WB_VIDEO) == (WB_VIDEO, None)
+    for clip in clips:
+        basis, fehler = medien.pruefe_anhang(clip)
+        assert basis is None and "Video-Werkbank" in fehler, clip
+    assert medien.verborgen(WB_VIDEO)
+    assert all(name != WB_VIDEO for name, _ in medien.liste(nur_anhaenge=True))
+    assert all(name != WB_VIDEO for name, _ in medien.liste())
+    assert medien.pruefe_neuen_namen(WB_VIDEO)[0] is None          # als Name weiter reserviert
+
+
+# Fix-Runde Task 7 (Groessengrenze): auf den Beitragskanal-Wegen (beitragskanal=True) gilt fuer das fertige
+# Werkbank-Video statt der 15 MB (WhatsApp) die Obergrenze 50 MiB (Abschlusspruefung F3: der Versand liest das Video
+# ganz in den Speicher, vorher 200 MiB); die Grenze des Kanals (video_max_bytes) prueft
+# danach kanaele.pruefe_entwurf. Alles andere - Reels, sonstige Anhaenge, WhatsApp und Mail - bleibt bei 15 MB.
+MIB = 1024 * 1024
+
+
+def _gross(ordner, name, groesse):
+    with open(ordner / name, "wb") as f:            # duenn besetzt: kein echtes Schreiben von Megabytes
+        f.truncate(groesse)
+
+
+def test_werkbank_video_auf_beitragskanaelen_bis_50_mib(tmp_path, monkeypatch):
+    erzeugt = tmp_path / "erzeugt"
+    erzeugt.mkdir()
+    monkeypatch.setattr(medien, "MEDIA_VERZEICHNIS", str(tmp_path))
+    monkeypatch.setattr(medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
+    assert medien.WERKBANK_VIDEO_MAX_BYTES == 50 * MIB
+    _gross(erzeugt, WB_VIDEO, 45 * MIB)
+    _gross(erzeugt, "wb-0123abcd-video-f2.mp4", 50 * MIB)
+    _gross(erzeugt, "wb-0123abcd-video-f3.mp4", 50 * MIB + 1)
+    _gross(erzeugt, "vid-0123abcd-langes-reel.mp4", 16 * MIB)
+    _gross(erzeugt, "film.mp4", 16 * MIB)
+    assert medien.pruefe_anhang(WB_VIDEO, beitragskanal=True) == (WB_VIDEO, None)
+    assert medien.pruefe_anhang("wb-0123abcd-video-f2.mp4", beitragskanal=True)[1] is None
+    for name, kanal in (("wb-0123abcd-video-f3.mp4", True), (WB_VIDEO, False),
+                        ("vid-0123abcd-langes-reel.mp4", True), ("film.mp4", True)):
+        basis, fehler = medien.pruefe_anhang(name, beitragskanal=kanal)
+        assert basis is None and "MB gross" in fehler, (name, kanal)
+    assert "hoechstens 50 MB" in medien.pruefe_anhang("wb-0123abcd-video-f3.mp4", beitragskanal=True)[1]
+    assert "hoechstens 15 MB" in medien.pruefe_anhang(WB_VIDEO)[1]
+
+
+# Umgezogen aus test_werkbank_ui.py und test_werkbank_hf_ui.py (Werkbank im Selbstlauf, 10.12.2026: die
+# Werkbank-Seite in Sales ist weg, ihre Tests mit ihr). Was davon das Modul `medien` prueft, bleibt hier.
+WB_CLIP = "wb-0123abcd-s03-f1.mp4"
+
+
+def test_werkbankdatei_ist_kein_medium():
+    assert medien.verborgen(WB_CLIP) and medien.verborgen(WB_VIDEO)
+    assert medien.verborgen("wb-0123abcd-s100-f12.mp4")
+    for name in ("wb-0123abcd-s3-f1.mp4", "wb-0123abcd-s03-f1.mov", "wb-0123ABCD-s03-f1.mp4", "wb-0123abcd-x-f1.mp4"):
+        assert not medien.werkbankdatei(name)
+    assert medien.pruefe_anhang(WB_CLIP)[0] is None
+
+
+def test_medien_werkbankname_verdaechtig():
+    assert medien.werkbankname_verdaechtig(f" {WB_CLIP} ") and medien.werkbankname_verdaechtig(WB_CLIP.upper())
+    assert medien.werkbankname_verdaechtig("%77b-0123abcd-s03-f1.mp4")
+    assert not medien.werkbankname_verdaechtig("vid-0123abcd-herbst.mp4") and not medien.werkbankname_verdaechtig("")
+
+
+def test_verborgen_auch_bei_grossschreibung():
+    assert medien.verborgen("WB-0123ABCD-S03-F1.MP4") and medien.verborgen(WB_CLIP)
+
+
+def test_uebergang_und_standbild_sind_kein_medium_und_kein_fertiges_video():
+    start, ende, clip = "wb-0123abcd-s02-f0-z.jpg", "wb-0123abcd-s03-f1-a.jpg", "wb-0123abcd-h03-f1.mp4"
+    for name in (clip, start, ende, "wb-0123abcd-h100-f12.mp4"):
+        assert medien.verborgen(name) and medien.werkbank_hf_datei(name) and medien.werkbankname_verdaechtig(name)
+        assert medien.pruefe_anhang(name)[0] is None
+        assert not medien.werkbankdatei(name)          # der Bote nimmt sie nie als fertiges Video eines Auftrags
+    assert medien.werkbankname_verdaechtig("WB-0123ABCD-H03-F1.MP4") and medien.werkbankname_verdaechtig(" " + start)
+    for name in ("wb-0123abcd-h3-f1.mp4", "wb-0123abcd-s02-f0-m.jpg", "wb-0123abcd-s02-f0-z.png", "urlaub-z.jpg"):
+        assert not medien.werkbank_hf_datei(name)

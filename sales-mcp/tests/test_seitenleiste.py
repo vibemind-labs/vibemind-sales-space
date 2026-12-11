@@ -155,7 +155,7 @@ def test_marketing_ist_aus_dem_menue_raus():
 
 @pytest.mark.parametrize("pfad, hinweis", [
     ("/marketing", True), ("/marketing/reels", True), ("/marketing/layouts", True),
-    ("/marketing/entwurf/abc", False), ("/marketing/werkbank/v/x", False),
+    ("/marketing/entwurf/abc", False), ("/marketing/reels/abc", False),
     ("/kontakte", False),
 ])
 def test_umzugshinweis_nur_auf_den_alten_listen(pfad, hinweis):

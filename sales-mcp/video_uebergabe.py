@@ -1,16 +1,29 @@
-"""Vorbereitete Video-Uebergaben aus Rowboat (Konzept-Flaeche, Spec 14).
+"""Video-Uebergaben aus Rowboat (Konzept-Flaeche, Spec 14; Werkbank im Selbstlauf, 10.12.2026).
 
-`POST /api/auftraege/video` legt nur eine Zeile in `video_uebergabe` an (Status `offen`). Der Auftrag
-entsteht erst, wenn der Betreiber auf der Werkbank-Seite "Ja, uebergeben" drueckt (`bestaetigen`); "Nein"
-verwirft (`verwerfen`). Tabelle und Rechte: db/video-uebergabe.sql, je Laden-Schema.
+`POST /api/auftraege/video` legt eine Zeile in `video_uebergabe` an (`anlegen`, Status `offen`) und bestaetigt
+sie sofort (`bestaetigen(kennung, "rowboat", ablehnung_verwirft=True)`): erst damit entsteht der Auftrag (mit der
+Tagesgrenze des Auftragsbuchs), ohne Klick in Sales. Die Tabelle bleibt das Protokoll jeder Uebergabe. Tabelle und
+Rechte: db/video-uebergabe.sql, je Laden-Schema.
+
+- Doppelschutz: Laeuft aus demselben Konzept (gleicher `konzept_sha`) noch ein Auftrag (die juengste bestaetigte
+  Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine neue
+  Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
+  `offen`/`wird_uebergeben`, hoechstens OFFEN_MAX offen. Beides laeuft unter einer Beratungssperre je Schema.
+- Ablehnung des Auftragsbuchs (Firma, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
+  `verworfen`, der Satz steht in `fehler`; ein neuer Versuch ist moeglich. Ausnahmen, die Zeile bleibt `offen` und
+  der Satz steht in `fehler`: die Tagesgrenze (voruebergehend; die Annahme antwortet 429, die Nachholung legt den
+  Auftrag an, sobald die Grenze es zulaesst) und Saetze, die am Laden liegen (kein Auftragsbuch, keine Firma) -
+  in beiden Faellen ist am Konzept nichts falsch.
+- Stoerung (Rechte, Netz): alles zurueck, die Zeile bleibt `offen`. `nachholen` (der Auftrag-Bote je Takt) heilt das.
+- Nachholen: `nachholen()` bestaetigt die offenen Zeilen der letzten 24 Stunden. Das Einmal-Skript ruft
+  `nachholen(alte_tage=14)` und nimmt die in diesen Tagen abgelaufenen dazu (ohne die 24-Stunden-Grenze).
 
 Ablauf des Ja in EINER Transaktion: `server.pool.connection()` erreicht mit derselben Verbindung das Schema
-des Ladens und das Schema `auftrag` (alle auftrag.*-Aufrufe sind voll qualifiziert). Anspruch (Update auf
-`wird_uebergeben`), Pruefung, `auftrag.sales_anlegen` (in einem Sicherungspunkt, damit eine Ablehnung die
-Transaktion nicht abbricht) und der Statuswechsel auf `bestaetigt` werden gemeinsam bestaetigt oder gemeinsam
-zurueckgenommen. Der Anspruch haelt die Zeilensperre bis zum Ende: ein zweiter Klick wartet und findet danach
-keine offene Zeile mehr. Ein haengender Anspruch kann deshalb nicht entstehen; `wird_uebergeben` ist nie
-ausserhalb der Transaktion sichtbar.
+des Ladens und das Schema `auftrag` (alle auftrag.*-Aufrufe sind voll qualifiziert). Beratungssperre, Anspruch
+(Update auf `wird_uebergeben`), Pruefung, Doppelschutz, `auftrag.sales_anlegen` (in einem Sicherungspunkt, damit
+eine Ablehnung die Transaktion nicht abbricht) und der Statuswechsel werden gemeinsam bestaetigt oder gemeinsam
+zurueckgenommen; `wird_uebergeben` ist nie ausserhalb der Transaktion sichtbar. Die Beratungssperre kommt vor jeder
+Zeilensperre (wie in `anlegen`), damit sich die beiden nicht gegenseitig blockieren.
 
 Nichts vom Inhalt des Konzepts gelangt ins Log: nur Kennung (8 Zeichen), Status und Hash-Anfang.
 """
@@ -20,11 +33,15 @@ import json
 import logging
 import os
 import re
+from typing import NamedTuple
 
 import psycopg
 
 import auftrag_buch
 import server
+# Link und id-Pruefung leben in marketing_anzeige (ohne `import server`, s. dort); hier weitergereicht.
+from marketing_anzeige import MARKETING_ANZEIGE_ENV, werkbank_link  # noqa: F401 (Wiederausfuhr)
+from marketing_anzeige import volle_id as _gueltig
 import video_konzept
 from konzept_lesen import js_trim
 
@@ -34,7 +51,10 @@ OFFEN_MAX = 5
 VERFALL = "interval '24 hours'"          # feste SQL-Konstante, kein Eingabewert
 
 SATZ_DOPPELT = "Dieses Konzept ist schon zur Übergabe vorbereitet."
-SATZ_VOLL = "Es sind schon 5 Übergaben offen. Bitte erst in Sales entscheiden."
+# Werkbank im Selbstlauf (10.12.2026): in Sales wird nichts mehr entschieden; offene Uebergaben holt der
+# Auftrag-Bote je Takt nach.
+SATZ_VOLL = "Es sind schon 5 Übergaben offen. Sie werden nachgeholt, bitte später noch einmal."
+SATZ_LAEUFT = "Dieses Konzept läuft schon als Auftrag {kurz}."
 SATZ_ABGELAUFEN = "Diese Übergabe ist abgelaufen."
 SATZ_ENTSCHIEDEN = "Diese Übergabe ist schon entschieden."
 SATZ_FEHLT = "Diese Übergabe gibt es nicht."
@@ -43,40 +63,99 @@ SATZ_FIRMA = "Das Konzept gehört zu einer anderen Firma als dieser Laden."
 SATZ_KEIN_AUFTRAGSBUCH = "Aufträge gibt es in diesem Laden noch nicht."     # derselbe Satz wie bei der Annahme
 SATZ_NICHT_EINGERICHTET = "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."
 SATZ_NICHT_LESBAR = "Die Übergaben sind gerade nicht lesbar."
-SATZ_UNKLAR = "Ob der Auftrag angelegt wurde, ist unklar. Bitte die Werkbank-Liste prüfen."
+SATZ_UNKLAR = ("Ob der Auftrag angelegt wurde, ist unklar. Die Übergabe ist gespeichert und wird "
+               "bei Bedarf automatisch nachgeholt.")
 # Fehlt die Tabelle (oder die Funktion/das Recht im Auftragsbuch), ist die Uebergabe auf diesem Laden nicht
 # eingerichtet: das ist ein Ausfall, keine Ablehnung.
 NICHT_EINGERICHTET = (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedFunction,
                       psycopg.errors.InsufficientPrivilege, psycopg.errors.InvalidSchemaName)
+# Die Saetze, die auftrag_buch._satz fuer die Tagesgrenzen bildet (Annahme: 429 statt 409).
+SAETZE_TAGESGRENZE = frozenset({"Heute sind schon zwei Videos bestellt – morgen wieder.",
+                                "Die Tagesgrenze für Aufträge ist erreicht – morgen wieder."})
+# Ablehnungen, die am Laden liegen und nicht am Konzept: die Uebergabe wird dafuer nie verworfen.
+SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA})
+# Staende eines Auftrags, der noch laeuft (alle ausser fertig, abgebrochen, fehler, abgelaufen; 096/098).
+LAUFENDE_STAENDE = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe")
 
-_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+NACHHOLUNG = "nachholung"                # entschieden_von der nachgeholten Uebergaben
+
+_LAEUFT = re.compile(r"^Dieses Konzept läuft schon als Auftrag [0-9a-f]{8}\.$")
+
+
+class Anlage(NamedTuple):
+    """Ergebnis von `anlegen`: die volle id der neuen Uebergabe ("" wenn keine), der Satz einer Abweisung und bei
+    Doppelschutz die volle id des Auftrags, der aus demselben Konzept noch laeuft."""
+    kennung: str
+    satz: str | None
+    laeuft: str | None
 
 
 def _log(status: str, kennung, sha: str) -> None:
     LOG.info("video-uebergabe status=%s id=%s hash=%s", status, str(kennung)[:8], str(sha)[:8])
 
 
-def anlegen(konzept: dict, sha: str) -> tuple[str, str | None]:
-    """-> (Vorgang = 8 Hex der id, None) oder ("", Fehlersatz). Zaehlen, Doppelpruefung und Einfuegen laufen
-    unter einer Beratungssperre je Schema: zwei gleichzeitige Anlagen ergeben hoechstens OFFEN_MAX offene."""
+def ist_tagesgrenze(satz) -> bool:
+    return satz in SAETZE_TAGESGRENZE
+
+
+def ist_laeuft(satz) -> bool:
+    """Ist das der Satz des Doppelschutzes (SATZ_LAEUFT mit Kurz-id)?"""
+    return isinstance(satz, str) and bool(_LAEUFT.fullmatch(satz))
+
+
+def _sperre(conn) -> None:
+    conn.execute("select pg_advisory_xact_lock(hashtext(%s))", ("video_uebergabe:" + server.SCHEMA,))
+
+
+def _laden() -> str:
+    return os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
+
+
+def _laeuft(conn, sha: str) -> str | None:
+    """Volle id des Auftrags der juengsten bestaetigten Uebergabe mit diesem Hash, wenn er noch laeuft; sonst None.
+    Das Auftragsbuch wird nur gefragt, wenn es eine solche Uebergabe gibt."""
+    z = conn.execute("select auftrag_id from video_uebergabe where konzept_sha = %s and status = 'bestaetigt' "
+                     "and auftrag_id is not null order by entschieden_am desc limit 1", (sha,)).fetchone()
+    if z is None:
+        return None
+    aid = str(z["auftrag_id"])
+
+    def q(sql, params=()):
+        cur = conn.execute(sql, params)
+        return cur.fetchall() if cur.description else []
+
+    for a in auftrag_buch.eigene(q, _laden(), list(LAUFENDE_STAENDE)):
+        if isinstance(a, dict) and str(a.get("id")) == aid:
+            return aid
+    return None
+
+
+def anlegen(konzept: dict, sha: str) -> Anlage:
+    """-> Anlage(volle id, None, None) oder Anlage("", Fehlersatz, laufende Auftrags-id | None). Zaehlen,
+    Doppelpruefungen und Einfuegen laufen unter einer Beratungssperre je Schema: zwei gleichzeitige Anlagen ergeben
+    hoechstens OFFEN_MAX offene und nie zwei Auftraege aus demselben Konzept."""
     try:
         with server.pool.connection() as conn:
-            conn.execute("select pg_advisory_xact_lock(hashtext(%s))", ("video_uebergabe:" + server.SCHEMA,))
+            _sperre(conn)
             conn.execute("update video_uebergabe set status = 'abgelaufen', entschieden_am = now() "
                          f"where status = 'offen' and erstellt_am <= now() - {VERFALL}")
             if conn.execute("select 1 as x from video_uebergabe where konzept_sha = %s "
                             "and status in ('offen','wird_uebergeben')", (sha,)).fetchone():
-                return "", SATZ_DOPPELT
+                return Anlage("", SATZ_DOPPELT, None)
+            laeuft = _laeuft(conn, sha)
+            if laeuft:                               # die Auftrags-id ist keine Uebergabe: eigenes Feld im Log
+                LOG.info("video-uebergabe status=laeuft auftrag=%s hash=%s", laeuft[:8], str(sha)[:8])
+                return Anlage("", SATZ_LAEUFT.format(kurz=laeuft[:8]), laeuft)
             n = conn.execute("select count(*) as n from video_uebergabe "
                              "where status in ('offen','wird_uebergeben')").fetchone()["n"]
             if n >= OFFEN_MAX:
-                return "", SATZ_VOLL
+                return Anlage("", SATZ_VOLL, None)
             z = conn.execute("insert into video_uebergabe (konzept, konzept_sha) values (%s::jsonb, %s) "
                              "returning id", (json.dumps(konzept, ensure_ascii=False), sha)).fetchone()
     except psycopg.errors.UniqueViolation:           # Rueckhalt: der Teil-Unique-Index auf konzept_sha
-        return "", SATZ_DOPPELT
+        return Anlage("", SATZ_DOPPELT, None)
     _log("vorbereitet", z["id"], sha)
-    return str(z["id"])[:8], None
+    return Anlage(str(z["id"]), None, None)
 
 
 def offene() -> list[dict]:
@@ -90,6 +169,15 @@ def offene() -> list[dict]:
                      f"and u.erstellt_am > now() - {VERFALL} order by u.erstellt_am")
 
 
+def laeuft_fuer(kennung) -> str | None:
+    """Volle id des Auftrags, der aus dem Konzept dieser Uebergabe noch laeuft (Doppelschutz), sonst None."""
+    if not _gueltig(kennung):
+        return None
+    with server.pool.connection() as conn:
+        z = conn.execute("select konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
+        return _laeuft(conn, z["konzept_sha"]) if z else None
+
+
 def zustand(kennung) -> dict | None:
     """Status, Auftrag und letzter Ablehnungssatz EINER Uebergabe (ohne das Konzept) - die Ergebniszeile der Seite
     leitet sich daraus ab, nicht aus Werten im Link. None: unbekannt."""
@@ -97,10 +185,6 @@ def zustand(kennung) -> dict | None:
         return None
     z = server._q("select status, auftrag_id, fehler from video_uebergabe where id = %s", (kennung,))
     return z[0] if z else None
-
-
-def _gueltig(kennung) -> bool:
-    return isinstance(kennung, str) and bool(_UUID.fullmatch(kennung))
 
 
 def warum_nicht(kennung, conn=None) -> tuple[str, str]:
@@ -149,7 +233,7 @@ def _bestellung(kennung: str, konzept: dict):
     firma = konzept.get("firma")
     if isinstance(firma, str) and js_trim(firma) and js_trim(firma) != mandant:
         return None, SATZ_FIRMA
-    laden = os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
+    laden = _laden()
     sha = video_konzept.block_hash(konzept)
     eingabe = {"thema": thema, "beschreibung": beschreibung, "minuten": int(konzept["minuten"]),
                "zielgruppe": zielgruppe, "von": "rowboat", "konzept": konzept, "konzept_sha": sha,
@@ -157,52 +241,122 @@ def _bestellung(kennung: str, konzept: dict):
     return (laden, mandant, eingabe), None
 
 
-def bestaetigen(kennung, von: str) -> tuple[str, dict | str]:
-    """Das Ja. -> ("ok", {"auftrag": 8 Hex, "id": UUID}) | ("abgelehnt", Satz; die Uebergabe bleibt offen,
-    der Satz steht in `fehler`) | ("fehlt"|"abgelaufen"|"entschieden", Satz)."""
+def bestaetigen(kennung, von: str, ablehnung_verwirft: bool = False,
+                alter_egal: bool = False) -> tuple[str, dict | str]:
+    """Das Ja. -> ("ok", {"auftrag": 8 Hex, "id": UUID}) | ("abgelehnt", Satz; der Satz steht in `fehler`, die
+    Uebergabe bleibt offen bzw. wird mit `ablehnung_verwirft` verworfen - nie bei der Tagesgrenze und bei Saetzen,
+    die am Laden liegen) | ("fehlt"|"abgelaufen"|"entschieden", Satz).
+    `alter_egal` ueberspringt die 24-Stunden-Grenze (nur fuer die Nachholung). Eine Stoerung wirft (alles zurueck)."""
     if not _gueltig(kennung):
         return "fehlt", SATZ_FEHLT
     with server.pool.connection() as conn:
-        stoerung: list[Exception] = []
+        return _bestaetigen(conn, kennung, von, ablehnung_verwirft, alter_egal)
 
-        def q(sql, params=()):
-            try:
-                cur = conn.execute(sql, params)
-            except psycopg.errors.RaiseException:
-                raise                                    # Ablehnung des Auftragsbuchs (RAISE EXCEPTION, P0001)
-            except Exception as f:                       # noqa: BLE001 - Stoerung: Rechte, fehlende Funktion, Netz
-                stoerung.append(f)
-                raise
-            return cur.fetchall() if cur.description else []
 
-        # 1. Anspruch: nur eine offene, nicht abgelaufene Uebergabe; die Zeilensperre haelt bis zum Ende.
-        z = conn.execute("update video_uebergabe set status = 'wird_uebergeben', entschieden_am = now(), "
-                         "entschieden_von = %s where id = %s and status = 'offen' "
-                         f"and erstellt_am > now() - {VERFALL} returning id, konzept, konzept_sha",
-                         (von, kennung)).fetchone()
-        if z is None:
-            return warum_nicht(kennung, conn)
-        konzept = z["konzept"] if isinstance(z["konzept"], dict) else {}
-        # 2. Pruefungen und Auftrag (mit der Tagesgrenze) in diesem Moment; Sicherungspunkt um die Anlage.
-        bestellung, satz = _bestellung(kennung, konzept)
-        aid = None
-        if bestellung is not None:
-            try:
-                with conn.transaction():
-                    aid = auftrag_buch.anlegen(q, *bestellung[:2], "video", bestellung[2])
-            except auftrag_buch.AuftragAbgelehnt as e:
-                if stoerung:
-                    # `auftrag_buch.anlegen` macht aus JEDEM Fehler einen Ablehnungssatz. Eine Stoerung (fehlende
-                    # Rechte, fehlende Funktion, Verbindung) ist aber keine Ablehnung: alles zurueck, 503 an die Seite.
-                    raise stoerung[0] from None
-                satz = e.grund
-        if satz is not None:
+def _bestaetigen(conn, kennung: str, von: str, ablehnung_verwirft: bool, alter_egal: bool,
+                 wieder_oeffnen: bool = False) -> tuple[str, dict | str]:
+    """Das Ja in der Transaktion von `conn`. `wieder_oeffnen`: eine abgelaufene Uebergabe vorher (in derselben
+    Transaktion) auf `offen` setzen - nur die Nachholung; ("doppelt", Satz), wenn dasselbe Konzept noch offen liegt."""
+    stoerung: list[Exception] = []
+
+    def q(sql, params=()):
+        try:
+            cur = conn.execute(sql, params)
+        except psycopg.errors.RaiseException:
+            raise                                    # Ablehnung des Auftragsbuchs (RAISE EXCEPTION, P0001)
+        except Exception as f:                       # noqa: BLE001 - Stoerung: Rechte, fehlende Funktion, Netz
+            stoerung.append(f)
+            raise
+        return cur.fetchall() if cur.description else []
+
+    _sperre(conn)                                    # vor jeder Zeilensperre, wie in `anlegen`
+    if wieder_oeffnen:
+        if conn.execute("select 1 as x from video_uebergabe a join video_uebergabe b "
+                        "on b.konzept_sha = a.konzept_sha and b.id <> a.id "
+                        "and b.status in ('offen','wird_uebergeben') where a.id = %s", (kennung,)).fetchone():
+            return "doppelt", SATZ_DOPPELT
+        conn.execute("update video_uebergabe set status = 'offen', entschieden_am = null, entschieden_von = null "
+                     "where id = %s and status = 'abgelaufen'", (kennung,))
+    # 1. Anspruch: nur eine offene (sonst nicht abgelaufene) Uebergabe; die Zeilensperre haelt bis zum Ende.
+    alter = "" if alter_egal else f"and erstellt_am > now() - {VERFALL}"
+    z = conn.execute("update video_uebergabe set status = 'wird_uebergeben', entschieden_am = now(), "
+                     f"entschieden_von = %s where id = %s and status = 'offen' {alter} "
+                     "returning id, konzept, konzept_sha", (von, kennung)).fetchone()
+    if z is None:
+        return warum_nicht(kennung, conn)
+    konzept = z["konzept"] if isinstance(z["konzept"], dict) else {}
+    # 2. Pruefungen, Doppelschutz und Auftrag (mit der Tagesgrenze) in diesem Moment; Sicherungspunkt um die Anlage.
+    bestellung, satz = _bestellung(kennung, konzept)
+    aid = None
+    if bestellung is not None:
+        laeuft = _laeuft(conn, z["konzept_sha"])
+        if laeuft:
+            satz = SATZ_LAEUFT.format(kurz=laeuft[:8])
+    if bestellung is not None and satz is None:
+        try:
+            with conn.transaction():
+                aid = auftrag_buch.anlegen(q, *bestellung[:2], "video", bestellung[2])
+        except auftrag_buch.AuftragAbgelehnt as e:
+            if stoerung:
+                # `auftrag_buch.anlegen` macht aus JEDEM Fehler einen Ablehnungssatz. Eine Stoerung (fehlende
+                # Rechte, fehlende Funktion, Verbindung) ist aber keine Ablehnung: alles zurueck, 503 an die Seite.
+                raise stoerung[0] from None
+            satz = e.grund
+    if satz is not None:
+        if ablehnung_verwirft and satz not in SAETZE_LADEN and not ist_tagesgrenze(satz):
+            conn.execute("update video_uebergabe set status = 'verworfen', fehler = %s where id = %s",
+                         (satz, kennung))
+            _log("verworfen", z["id"], z["konzept_sha"])
+        else:
             conn.execute("update video_uebergabe set status = 'offen', fehler = %s, entschieden_am = null, "
                          "entschieden_von = null where id = %s", (satz, kennung))
             _log("abgelehnt", z["id"], z["konzept_sha"])
-            return "abgelehnt", satz
-        # 3. Statuswechsel in derselben Transaktion wie die Anlage.
-        conn.execute("update video_uebergabe set status = 'bestaetigt', auftrag_id = %s::uuid, fehler = null "
-                     "where id = %s", (aid, kennung))
+        return "abgelehnt", satz
+    # 3. Statuswechsel in derselben Transaktion wie die Anlage.
+    conn.execute("update video_uebergabe set status = 'bestaetigt', auftrag_id = %s::uuid, fehler = null "
+                 "where id = %s", (aid, kennung))
     _log("bestaetigt", kennung, z["konzept_sha"])
     return "ok", {"auftrag": aid[:8], "id": aid}
+
+
+def nachholen(alte_tage: int = 0, ausfuehren: bool = True) -> list[dict]:
+    """Liegen gebliebene Uebergaben zu Auftraegen machen (Spec 5.6), aelteste zuerst.
+
+    Die Zeilen: `offen` der letzten 24 Stunden; mit `alte_tage > 0` dazu `offen` und `abgelaufen` dieser Tage.
+    Ohne `ausfuehren` nur die Liste [{kennung8, status, erstellt_am}], es aendert sich nichts. Mit `ausfuehren`
+    wird jede Zeile bestaetigt (von "nachholung", Ablehnung -> verworfen, mit `alte_tage` ohne 24-Stunden-Grenze;
+    eine abgelaufene vorher in derselben Transaktion wieder `offen`); jeder Eintrag bekommt `ergebnis` ("ok" mit
+    `auftrag`, sonst mit `satz`, oder "stoerung"). Bei einer Stoerung, an der Tagesgrenze und bei einem Satz, der am
+    Laden liegt, hoert es auf: der Rest bleibt liegen. Eine Zeile an der Tagesgrenze bleibt `offen` und wird in
+    spaeteren Takten wieder versucht, bis die Grenze den Auftrag zulaesst (spaetestens bis sie nach 24 h verfaellt)."""
+    tage = max(int(alte_tage), 0)
+    if tage:
+        zeilen = server._q("select id, status, erstellt_am from video_uebergabe "
+                           "where status in ('offen','abgelaufen') and erstellt_am > now() - make_interval(days => %s) "
+                           "order by erstellt_am, id", (tage,))
+    else:
+        zeilen = server._q("select id, status, erstellt_am from video_uebergabe where status = 'offen' "
+                           f"and erstellt_am > now() - {VERFALL} order by erstellt_am, id")
+    ergebnisse: list[dict] = []
+    for z in zeilen:
+        kennung = str(z["id"])
+        eintrag = {"kennung8": kennung[:8], "status": z["status"], "erstellt_am": z["erstellt_am"]}
+        ergebnisse.append(eintrag)
+        if not ausfuehren:
+            continue
+        try:
+            with server.pool.connection() as conn:
+                art, wert = _bestaetigen(conn, kennung, NACHHOLUNG, True, bool(tage),
+                                         wieder_oeffnen=z["status"] == "abgelaufen")
+        except Exception as f:                       # noqa: BLE001 - Stoerung: der Rest bleibt liegen
+            LOG.error("video-uebergabe nachholen abgebrochen: %s id=%s", type(f).__name__, kennung[:8])
+            eintrag["ergebnis"] = "stoerung"
+            break
+        eintrag["ergebnis"] = art
+        if art == "ok":
+            eintrag["auftrag"] = wert["auftrag"]
+            continue
+        eintrag["satz"] = wert
+        if art == "abgelehnt" and (ist_tagesgrenze(wert) or wert in SAETZE_LADEN):
+            break
+    return ergebnisse

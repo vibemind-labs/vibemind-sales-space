@@ -804,3 +804,69 @@ def test_der_einmal_modus_bleibt_erhalten(umgebung, sammel, monkeypatch):
     monkeypatch.setattr(ld, "DRAFT_ID", kennung)
     assert ld.eine_runde() == "veroeffentlicht"
     assert umgebung.beitraege[0]["text"] == "Von Hand."
+
+
+# Fix-Runde Task 7: LinkedIn hat keine eigene Grenze - das fertige Werkbank-Video geht bis 50 MiB (F3), ein Reel und
+# jede andere Datei bleibt bei 15 MB.
+def _duenn(name, groesse):
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+        f.truncate(groesse)
+
+
+def test_medien_aufteilen_werkbank_video_bis_50_mib():
+    mib = 1024 * 1024
+    _duenn("wb-0123abcd-video-f1.mp4", 45 * mib)
+    assert ld.medien_aufteilen("wb-0123abcd-video-f1.mp4") == ([], "wb-0123abcd-video-f1.mp4")
+    _duenn("wb-0123abcd-video-f2.mp4", 50 * mib + 1)
+    with pytest.raises(ld.BeitragFehler, match="hoechstens 50 MB"):
+        ld.medien_aufteilen("wb-0123abcd-video-f2.mp4")
+    _duenn("vid-0123abcd-langes-reel.mp4", 16 * mib)
+    with pytest.raises(ld.BeitragFehler, match="hoechstens 15 MB"):
+        ld.medien_aufteilen("vid-0123abcd-langes-reel.mp4")
+
+
+# Abschlusspruefung F1: wie in test_kanal_dispatch - der Versand steht im Auftrag, bevor das Video hochgeladen wird,
+# und nur solange der Auftrag auf die Freigabe wartet.
+import uuid  # noqa: E402
+
+import auftrag_buch  # noqa: E402
+
+
+@pytest.fixture
+def buchung(monkeypatch):
+    stand = {"antwort": True, "reihe": [], "auftraege": []}
+
+    def video_senden(q, aid):
+        stand["auftraege"].append(aid)
+        stand["reihe"].append("markiert")
+        return stand["antwort"]
+    monkeypatch.setattr(auftrag_buch, "video_senden", video_senden)
+    return stand
+
+
+def _video_entwurf(sammel, auftrag):
+    _duenn("wb-0123abcd-video-f1.mp4", 1024)
+    d = _entwurf(sammel, body="KI im Vertrieb", media_ref="wb-0123abcd-video-f1.mp4")
+    server._q("update drafts set auftrag = %s where id = %s returning id", (auftrag, d))
+    return d
+
+
+def test_werkbank_video_wird_vor_dem_hochladen_markiert(umgebung, sammel, buchung, monkeypatch):
+    aid = str(uuid.uuid4())
+    d = _video_entwurf(sammel, aid)
+    echt = linkedin_api.video_hochladen
+
+    def hochladen(*a, **kw):
+        buchung["reihe"].append("hochgeladen")
+        return echt(*a, **kw)
+    monkeypatch.setattr(linkedin_api, "video_hochladen", hochladen)
+    assert ld.verarbeite_draft(d) == "veroeffentlicht"
+    assert buchung["reihe"] == ["markiert", "hochgeladen"] and buchung["auftraege"] == [aid]
+
+
+def test_werkbank_video_ohne_wartenden_auftrag_geht_nicht_raus(umgebung, sammel, buchung):
+    buchung["antwort"] = False
+    d = _video_entwurf(sammel, str(uuid.uuid4()))
+    assert ld.verarbeite_draft(d) == "auftrag_zu"
+    assert umgebung.videos == [] and umgebung.beitraege == []
+    assert _status(d) == {"status": "failed", "error": auftrag_buch.VIDEO_NICHT_SENDEN}

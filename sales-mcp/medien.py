@@ -59,6 +59,11 @@ CHAT_EINGANG_VERZEICHNIS = os.environ.get("CHAT_EINGANG_DIR", "/chat-eingang")
 # eine WhatsApp-Nachricht ist kein Dateiserver, und die Schranke soll sprechen,
 # bevor der Empfaengerdienst es tut.
 MAX_BYTES = 15 * 1024 * 1024
+# Das fertige Video eines Werkbank-Auftrags (werkbank_video) geht nie ueber WhatsApp, sondern nur an die
+# Beitragskanaele (pruefe_anhang mit beitragskanal=True). Dort entscheidet die Grenze des Kanals
+# (kanaele.video_max_bytes); das hier ist nur die Obergrenze fuer alle - und LinkedIns Grenze, das keine eigene hat.
+# 50 MiB (Abschlusspruefung F3, vorher 200 MiB): die Versanddienste lesen das Video ganz in den Speicher.
+WERKBANK_VIDEO_MAX_BYTES = 50 * 1024 * 1024
 
 # Whitelist: Endung -> (OpenWA-Endpunkt, MIME-Typ). Was hier nicht steht, wird
 # nicht angehaengt — keine Herleitung aus dem Dateiinhalt, keine Ausnahmen.
@@ -181,8 +186,11 @@ def endpunkt_und_typ(basis: str):
     return ERLAUBT[os.path.splitext(basis)[1].lower()]
 
 
-def pruefe(name: str):
+def pruefe(name: str, grenze: int | None = None):
     """Darf diese Datei an einen Entwurf? -> (basisname, None) | (None, fehler).
+
+    `grenze`: hoechste Groesse in Bytes, sonst MAX_BYTES (zur Laufzeit gelesen); nur pruefe_anhang hebt sie an
+    (fertiges Werkbank-Video).
 
     Die Reihenfolge ist Absicht: erst der Name (ohne jeden Dateizugriff), dann
     die Endung, dann das Dateisystem. Ein Traversal-Versuch beruehrt so nie
@@ -238,9 +246,10 @@ def pruefe(name: str):
         return None, f"Medienordner nicht lesbar ({type(e).__name__})."
     if groesse == 0:
         return None, f"Datei '{basis}' ist leer (0 Bytes)."
-    if groesse > MAX_BYTES:
+    grenze = MAX_BYTES if grenze is None else grenze
+    if groesse > grenze:
         return None, (f"Datei '{basis}' ist {groesse / 1048576:.1f} MB gross — "
-                      f"erlaubt sind hoechstens {MAX_BYTES // 1048576} MB.")
+                      f"erlaubt sind hoechstens {grenze // 1048576} MB.")
     return basis, None
 
 
@@ -309,13 +318,24 @@ def ki_reelbild(basis: str) -> bool:
 
 
 # Clips und fertiges Video der Video-Werkbank (11.11.2026): wb-<Auftrag 8 hex>-s<Szene>-f<Fassung>.mp4 und
-# wb-<Auftrag 8 hex>-video-f<Fassung>.mp4 (api/werkbank.py). Sie gehoeren zur Werkbank-Seite
-# (ui_werkbank, Route mit Range), nicht in /medien und nicht in den Picker.
+# wb-<Auftrag 8 hex>-video-f<Fassung>.mp4 (api/werkbank.py). Sie gehoeren zur Werkbank-Seite in Marketing
+# (seit 10.12.2026 nicht mehr in Sales), nicht in /medien und nicht in den Picker.
 WERKBANK_MUSTER = re.compile(r"^wb-[0-9a-f]{8}-(?:s[0-9]{2,3}|video)-f[0-9]{1,3}\.mp4$")
 
 
 def werkbankdatei(basis: str) -> bool:
     return bool(WERKBANK_MUSTER.match(basis or ""))
+
+
+# Werkbank im Selbstlauf (10.12.2026): das fertige Video eines Auftrags geht als Anhang an die Kanal-Entwuerfe des
+# Auftrag-Boten. Nur diese Form, genau (fullmatch, kein Zeilenende); Clips, Uebergaenge und Standbilder bleiben
+# gesperrt. In Listen, Picker und Namenswahl bleibt es verborgen (`verborgen`), /medien/datei zeigt es nur fuer
+# einen eigenen Auftrag (ui.medien_datei).
+WERKBANK_VIDEO_MUSTER = re.compile(r"^wb-[0-9a-f]{8}-video-f[0-9]{1,3}\.mp4$")
+
+
+def werkbank_video(basis: str) -> bool:
+    return bool(WERKBANK_VIDEO_MUSTER.fullmatch(basis or ""))
 
 
 _WERKBANK_LOCKER = re.compile(WERKBANK_MUSTER.pattern, re.IGNORECASE)
@@ -370,8 +390,8 @@ def angebot_pdf(basis: str) -> bool:
 
 def verborgen(basis: str) -> bool:
     """Entwurfsbild, Bildstueck, Reel-, Werkbank-Datei oder Angebots-PDF: kein Medium (Listen, Picker,
-    Namenswahl; als Anhang sperrt `pruefe_anhang` alle ausser dem Reel-MP4 und dem Angebots-PDF an
-    seiner Angebots-Mail)."""
+    Namenswahl; als Anhang sperrt `pruefe_anhang` alle ausser dem Reel-MP4, dem fertigen Werkbank-Video und
+    dem Angebots-PDF an seiner Angebots-Mail)."""
     return (entwurfsbild(basis) or mailstueck(basis) or reeldatei(basis) or werkbankdatei(basis)
             or bool(_WERKBANK_LOCKER.match(basis or "")) or bool(_WERKBANK_HF_LOCKER.match(basis or ""))
             or angebot_pdf(basis))
@@ -382,7 +402,7 @@ def intern(basis: str) -> bool:
     return bool(INTERN_MUSTER.match(basis or ""))
 
 
-def pruefe_anhang(name: str, angebot_erlaubt: bool = False):
+def pruefe_anhang(name: str, angebot_erlaubt: bool = False, beitragskanal: bool = False):
     """`pruefe` plus die Kundenanhang-Regel -> (basisname, None) | (None, fehler).
 
     Fuer jeden Weg, auf dem eine Datei an einen Entwurf oder in einen
@@ -391,8 +411,14 @@ def pruefe_anhang(name: str, angebot_erlaubt: bool = False):
 
     `angebot_erlaubt`: ein Angebots-PDF geht nur, wenn der Aufrufer belegt hat, dass es zu genau
     diesem Entwurf gehoert (sales-mail ueber angebot_mails). Jeder andere Weg laesst den Schalter aus.
+
+    `beitragskanal`: nur die Wege der Beitragskanaele (Mastodon, Telegram, Discord, YouTube, LinkedIn) setzen ihn.
+    Dann gilt fuer das fertige Werkbank-Video WERKBANK_VIDEO_MAX_BYTES statt MAX_BYTES; die Grenze des Kanals
+    prueft der Aufrufer danach (kanaele.pruefe_entwurf). Reels, alle anderen Dateien, WhatsApp und Mail: MAX_BYTES.
     """
-    basis, fehler = pruefe(name)
+    werkbank = beitragskanal is True and werkbank_video(str(name or "").strip())
+    grenze = WERKBANK_VIDEO_MAX_BYTES if werkbank else None
+    basis, fehler = pruefe(name, grenze)
     if fehler:
         return None, fehler
     if angebot_pdf(basis):
@@ -406,7 +432,9 @@ def pruefe_anhang(name: str, angebot_erlaubt: bool = False):
     if reel_vorschaubild(basis):
         return None, (f"'{basis}' ist das Vorschaubild eines Reels und kein Medium - "
                       f"es geht nicht als Anhang.")
-    if werkbankdatei(basis) or werkbank_hf_datei(basis):
+    # Das fertige Video eines Auftrags geht (Kanal-Entwuerfe des Auftrag-Boten), jede andere Werkbank-Datei nicht -
+    # auch nicht in anderer Gross-/Kleinschreibung (Windows-Bind-Mount: dieselbe Datei).
+    if ((_WERKBANK_LOCKER.match(basis) or _WERKBANK_HF_LOCKER.match(basis)) and not werkbank_video(basis)):
         return None, (f"'{basis}' ist ein Clip oder Video der Video-Werkbank und kein Medium - "
                       f"es geht nicht als Anhang.")
     if intern(basis):

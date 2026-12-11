@@ -4291,54 +4291,60 @@ enthalten nur gekürzte uid, Anzahlen und die Art von Fehlern – keine Titel, N
 
 ## Video-Werkbank: Betrieb (seit 12.11.2026)
 
-Lange Erklärvideos (3 bis 5 Minuten) für den Laden. Der Betreiber bestellt im Chat ("Video zu Thema X"),
-Marketing baut Szene für Szene, der Betreiber segnet jedes Stück ab. Das fertige Video liegt in `/freigaben`.
+Lange Erklärvideos (3 bis 5 Minuten) für den Laden. Der Betreiber bestellt im Chat ("Video zu Thema X") oder
+übergibt ein Konzept aus Rowboat. Seit dem Selbstlauf (10.12.2026) baut der Werkbank-Arbeiter Gliederung, Szenen
+und Clips ohne Zwischenklick bis zum Rohvideo; er entscheidet selbst, das Tor ist die Belegprüfung jeder Szene. Der
+Betreiber sieht sich das Rohvideo auf der Werkbank-Seite in Marketing an, trägt Wünsche ein und drückt „Verbessern“
+(oder „Ganz neu ab Gliederung“), bis es passt, dann „Fertig, an Sales“. Danach wartet das Video als Entwurf in jedem
+passenden Kanal und wird aus Sales gesendet. Eine Werkbank-Seite und eine Video-Freigabe gibt es in Sales nicht mehr.
 
 **Wer macht was**
 
 | Teil | Wo | Aufgabe |
 |---|---|---|
 | `auftrag_geben(art="video")` | `sales-mcp` | legt den Auftrag ins Auftragsbuch (höchstens zwei Videos je Laden und Tag) |
-| Werkbank-Arbeiter :8155 | PC | schreibt Gliederung und Texte, spricht, rendert Folien, fügt zusammen |
-| `marketing-werkbank-bote` | VM, systemd | stellt jedes Tor als Vorschlag in Rowboat ein und liest die Antwort |
-| Seiten `/marketing/werkbank` | `sales-ui` | Übersicht, Szenenseite mit "Passt" / "Nochmal" und Wunschfeld, Videoseite |
-| `sales-auftrag-bote` | VM, Container | legt das fertige Video in den Freigabe-Eingang (Herkunft `marketing-video`) |
+| Werkbank-Arbeiter :8155 | PC | schreibt Gliederung und Texte, spricht, rendert Folien, fügt zusammen; entscheidet selbst |
+| `marketing-werkbank-bote` | VM, systemd | stellt im Selbstlauf nichts mehr zur Abstimmung in Rowboat ein (darf weiterlaufen) |
+| Werkbank-Seite `/oberflaeche/werkbank/<auftrag>` | Marketing | Rohvideo ansehen, verbessern, „Fertig, an Sales“ |
+| `sales-auftrag-bote` | VM, Container | holt offene Übergaben nach (je Takt); legt nach „Fertig, an Sales“ die Kanal-Entwürfe an |
 | Cron `postfach-check` | Gateway | meldet den Stand im Chat (9, 12, 15, 18, 21 Uhr) |
 
 **Ablauf und Stände.** `offen → in_arbeit → werkbank → erzeugt → wartet_freigabe → fertig`. `werkbank` läuft nie ab.
-Aus `erzeugt` und `wartet_freigabe` geht es zurück nach `werkbank`, wenn der Betreiber eine fertige Szene wieder
-öffnet; der Freigabe-Eintrag wird dann zurückgezogen und nach dem neuen Zusammenfügen neu angelegt.
+Im Stand `werkbank` meldet der Chat je Fassung einmal „Das Rohvideo (Fassung n) ist fertig“ mit dem Link auf die
+Werkbank-Seite in Marketing (`MARKETING_ANZEIGE_URL` an `sales-mcp`; leer = ohne Link). „Fertig, an Sales“ setzt den
+Auftrag auf `erzeugt`, der Auftrag-Bote legt die Entwürfe an (`wartet_freigabe`, Meldung „Die Entwürfe warten in
+Sales auf Senden.“). Nimmt kein Kanal das Video, geht der Auftrag zurück nach `werkbank`. Nach dem Senden meldet der
+Chat „… ist gesendet.“.
 
-**Absegnen.** In Rowboat steht immer nur ein Block: erst wenn kein Vorschlag mehr offen ist, kommt der nächste.
-Der Ersatz für eine zurückgegebene Szene kommt sofort. Auf der Sales-Seite ist alles sofort sichtbar. Ein
-Änderungswunsch geht nur über die Sales-Seite (Rowboat-Vorschläge haben kein Textfeld).
+**Verbessern.** Es gibt kein Absegnen je Stück mehr. Wünsche je Szene trägt der Betreiber auf der Werkbank-Seite in
+Marketing ein (sie bleiben gespeichert); „Verbessern“ wendet alle an, und die neue Fassung läuft wieder ohne Klick
+durch. „Ganz neu ab Gliederung“ schreibt mit einem Wunsch alle Szenen neu (eine ganze Runde Abo und Rendern).
 
 **Prüfen**
 
 ```bash
-systemctl is-active marketing-werkbank-bote
-journalctl -u marketing-werkbank-bote --since "-10 min" --no-pager | tail -5   # "Durchgang: {...}" je Minute
 docker logs --since 10m sales-auftrag-bote | tail -5
 curl -s http://127.0.0.1:8155/healthz        # am PC: letzter_lauf, letztes_ergebnis
 ```
 
-`letztes_ergebnis` am Arbeiter: `leer` (nichts zu tun), `wartet` (der Betreiber ist dran), `gliederung`, `text`,
-`clip`, `video`.
+`letztes_ergebnis` am Arbeiter: `leer` (nichts zu tun), `wartet` (das Werk hält an, z. B. an der Aufrufgrenze einer
+Fassung; weiter nach „Verbessern“ oder „Ganz neu“), `gliederung`, `text`, `clip`, `video`.
 
 **Störungen**
 
 - *Nichts passiert nach der Bestellung:* Läuft der Arbeiter am PC (`/healthz`)? Er startet über die geplante
   Aufgabe `VibeMind-Marketing-Dienste`. Ist das Tagesbudget `marketing-werkbank` verbraucht, pausiert er bis zum
   nächsten Tag.
-- *Kein Vorschlag in Rowboat:* Bote-Log ansehen. Fehlt `WERKBANK_UI_BASIS_URL` in `~/marketing-api.env`, fasst
-  der Bote nichts an. 403 heißt: dem engen Rowboat-Schlüssel (`~/marketing-werkbank/rowboat-key`) fehlt ein Kanal.
-- *"Das Video ließ sich nicht zusammenfügen":* steht auf der Videoseite. Ursache beheben (meist fehlt ein Clip
+- *Kein Rohvideo, das Werk hält an:* Die Aufrufgrenze der Fassung ist erreicht (Hinweis im Chat). Auf der
+  Werkbank-Seite in Marketing „Verbessern“ oder „Ganz neu ab Gliederung“ drücken.
+- *"Das Video ließ sich nicht zusammenfügen":* steht auf der Werkbank-Seite in Marketing. Ursache beheben (meist fehlt ein Clip
   in `~/sales-claw/media-erzeugt/`), dann "Video neu zusammenfügen" drücken.
 - *Eine Szene ist "aufgegeben":* Der Arbeiter hat den Text nach mehreren Versuchen nicht durch die Belegprüfung
-  bekommen (jede Zahl braucht eine Quelle). Auf der Szenenseite einen neuen Wunsch schreiben.
+  bekommen (jede Zahl braucht eine Quelle). Auf der Werkbank-Seite in Marketing einen Wunsch eintragen und
+  „Verbessern“ drücken.
 
-**Not-Aus.** `sudo systemctl stop marketing-werkbank-bote` (keine Vorschläge mehr) und am PC den Prozess auf
-Port 8155 beenden. Laufende Aufträge bleiben in `werkbank` liegen und gehen nach dem Start weiter.
+**Not-Aus.** Am PC den Prozess auf Port 8155 beenden: der Arbeiter baut dann nichts mehr. Laufende Aufträge bleiben
+in `werkbank` liegen und gehen nach dem Start weiter. Der `marketing-werkbank-bote` hat im Selbstlauf nichts zu tun.
 
 **Dateien.** Clips `wb-<auftrag8>-s<nr>-f<variante>.mp4`, Video `wb-<auftrag8>-video-f<n>.mp4` in
 `~/sales-claw/media-erzeugt/`. Alte Fassungen räumt der Arbeiter weg.
@@ -4351,26 +4357,21 @@ stehen (am PC im Startskript der Marketing-Dienste; leer = nichts). Details: vib
 **Erster Lauf (12.11.2026).** Testauftrag `a86339b9`: 8 Szenen, 2:10 min, 6 Modellaufrufe. Gliederung etwa
 2 min, alle Szenentexte zusammen etwa 5 min, je Clip etwa 1,5 min, Zusammenfügen etwa 20 s.
 
-**Übergaben aus Rowboat (Konzept-Fläche, seit 14.11.2026).** Im Rowboat-Chat sagt der Betreiber „Gib das Konzept an
-die Werkbank“. Der Rowboat-Dienst `rowboat-auftraege` schickt das Konzept an `POST /api/auftraege/video`
-(Bearer-Schlüssel der Herkunft `rowboat`). Das legt **keinen Auftrag** an, sondern eine *vorbereitete Übergabe*
-(Tabelle `video_uebergabe`). Den Auftrag gibt es erst, wenn der Betreiber auf der Seite `/marketing/werkbank` im
-Abschnitt „Übergaben aus Rowboat“ (`#uebergaben`) unter seinem Login „Ja, übergeben“ drückt; erst dann gelten die
-Prüfungen und die Tagesgrenze (zwei Videos je Laden und Tag). „Nein“ verwirft. Die Karte zeigt alles, was an das
-Videomodell geht (Vorgang, Zeit, Datei, Thema, Zielgruppe, Hook, Kernaussage, Abschluss, Stufen und Szenen, die
-im Konzept eingetragene Auftragsnummer). Texte über 300 Zeichen sind im Fließtext mit „… (gekürzt, alles unter „Alles lesen“)
-markiert; unsichtbare Zeichen stehen als Platzhalter (`⟨U+200B⟩`), der volle Text steht unter „Alles lesen“.
+**Übergaben aus Rowboat (Konzept-Fläche, seit 14.11.2026; Selbstlauf seit 10.12.2026).** Im Rowboat-Chat sagt der
+Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auftraege` schickt das Konzept an
+`POST /api/auftraege/video` (Bearer-Schlüssel der Herkunft `rowboat`). Die Übergabe (Tabelle `video_uebergabe`) wird
+**sofort zum Auftrag**, ein Ja in Sales gibt es nicht mehr. Die Antwort nennt die Auftragsnummer und, mit
+`MARKETING_ANZEIGE_URL` an `sales-ui`, den Link auf die Werkbank-Seite in Marketing.
 
-- Höchstens **5 offene** Übergaben je Laden (die sechste bekommt 429 „Es sind schon 5 Übergaben offen. Bitte erst in
-  Sales entscheiden.“); dasselbe Konzept (gleicher Inhalt) kann nicht zweimal gleichzeitig offen sein (409).
-- Eine Übergabe **verfällt nach 24 Stunden** (sie erscheint nicht mehr und lässt sich nicht bestätigen).
-- Bestätigen geht **nur mit Anmeldung**: läuft die Oberfläche ohne `UI_SESSION_SECRET`, zeigt die Seite die Übergaben
-  nur zum Lesen („Bestätigen geht nur mit Anmeldung.“) und beide Aktionen antworten 403. Zusätzlich verlangen die
-  Aktionen die CSRF-Marke und eine Anfrage von derselben Seite (`Origin`/`Sec-Fetch-Site`).
-- Der Browser schickt bei „Ja“/„Nein“ `Origin: null`, weil die Seite `Referrer-Policy: no-referrer` sendet; die Prüfung
-  verlässt sich dann auf `Sec-Fetch-Site: same-origin` (ohne diesen Kopf wird `Origin: null` abgewiesen).
-- Fehlt die Tabelle im Schema des Ladens, zeigt die Seite im Abschnitt „Die Übergabe ist auf diesem Laden noch nicht
-  eingerichtet.“ und die Annahme antwortet 503 mit demselben Satz.
+- **Doppelschutz:** Läuft zu demselben Konzept schon ein Auftrag, antwortet die Annahme 409 mit dessen Nummer (und
+  Link); dasselbe Konzept kann nicht zweimal gleichzeitig offen sein.
+- **Tagesgrenze** (zwei Videos je Laden und Tag): die Übergabe bleibt offen (429), und der Auftrag-Bote legt sie an,
+  sobald die Grenze es zulässt. Greift die Grenze nach 24 Stunden immer noch, verfällt die Übergabe (sie wird nicht
+  mehr nachgeholt); dann das Konzept neu übergeben. Höchstens **5 offene** Übergaben je Laden, die sechste bekommt 429.
+- **Nachholen:** Bleibt eine Übergabe bei einer Störung offen (503 „Ob der Auftrag angelegt wurde, ist unklar …“),
+  holt der Auftrag-Bote sie je Takt nach.
+- Fehlt die Tabelle im Schema des Ladens, antwortet die Annahme 503 „Die Übergabe ist auf diesem Laden noch nicht
+  eingerichtet.“
 
 **Not-Aus für Rowboat-Übergaben.** Den Schlüssel der Herkunft `rowboat` ersetzen und den neuen Wert verwerfen (die
 CLI gibt den Wert nur in eine Pipe aus; danach kennt niemand einen gültigen Schlüssel):
@@ -4380,15 +4381,14 @@ CLI gibt den Wert nur in eine Pipe aus; danach kennt niemand einen gültigen Sch
 Oder ihn nur abschalten (Anfragen bekommen 401):
 `update <schema>.freigabe_schluessel set aktiv = false where herkunft = 'rowboat'`. Neuen Schlüssel für den Dienst
 anlegen wie bei den anderen Herkünften (Wert nur in die Schlüsseldatei des Dienstes, 0600). Bereits vorbereitete
-Übergaben bleiben liegen, bis sie entschieden werden oder verfallen; offene Karten lassen sich auf der Seite mit
-„Nein“ verwerfen.
+Übergaben holt der Auftrag-Bote weiter nach; wer das nicht will, stoppt auch `sales-auftrag-bote`.
 
 **Vor dem Ausrollen (nur Schema `sales`, in dieser Reihenfolge: erst die SQL-Skripte, dann der Code).**
 
 Die Annahme weist jedes andere Schema ab (`_AUFTRAG_SCHEMAS`); weitere Laden-Schemas brauchen die Skripte für diese
 Funktion nicht (sie schaden aber nicht). Beide Skripte sind additiv und dem alten Code unbekannt, sie dürfen also vor
-dem Ausliefern laufen. Läuft der neue Code bei fehlender Tabelle, zeigt die Werkbank-Seite „Die Übergabe ist auf diesem
-Laden noch nicht eingerichtet.“ und die Annahme antwortet 503.
+dem Ausliefern laufen. Läuft der neue Code bei fehlender Tabelle, antwortet die Annahme 503 („Die Übergabe ist auf
+diesem Laden noch nicht eingerichtet.“).
 
 1. **SQL zuerst, vor dem Merge und vor `update.sh`.** Beide Skripte sind wiederholbar (`create ... if not exists`, ein
    zweiter Lauf ändert nichts). Als `supabase_admin` auf dem Offload-Host, Schema `sales`:
@@ -4406,39 +4406,34 @@ Laden noch nicht eingerichtet.“ und die Annahme antwortet 503.
 
        docker compose exec -T sales-ui python -m freigabe_schluessel anlegen rowboat | (umask 077; cat > ~/rowboat-headless/sales-schluessel)
 4. **Umgebung von `sales-ui` prüfen** (nur die Namen, `.env` nie öffnen):
-   - `UI_SESSION_SECRET` ist gesetzt. **Ohne ihn lässt sich nichts bestätigen:** die Seite zeigt die Übergaben nur zum
-     Lesen und beide Aktionen („Ja, übergeben“, „Nein“) antworten 403.
-   - `UI_BASIS_URL` ist die Adresse, die der Betreiber wirklich öffnet (sonst bekommt Rowboat einen Link auf
-     `http://127.0.0.1:8791/...`, die Loopback-Adresse des Mini-PCs). Sie bestimmt auch, welche `Origin` die Seite beim
-     Ja/Nein als eigene gelten lässt (Schema, Host und Port müssen stimmen, hinter `tailscale serve` also `https://...`).
+   - `MARKETING_ANZEIGE_URL` ist die Adresse der Marketing-Oberfläche, die der Betreiber wirklich öffnet (an
+     `sales-ui` für die Antwort der Annahme, an `sales-mcp` für die Meldung „Rohvideo fertig“). Leer = ohne Link.
    - `MARKETING_MANDANT` ist gesetzt; `LADEN_PRAEFIX` des Basis-Ladens ist `sales`. `sales-ui` bekommt die Variable
-     nicht in der Compose-Datei, die Annahme und die Werkbank-Seite rechnen mit dem Vorgabewert `sales` (offen aus der
+     nicht in der Compose-Datei, die Annahme rechnet mit dem Vorgabewert `sales` (offen aus der
      Prüfung vom 14.11.2026, M4). Heißt der Laden anders, zählen Rowboat und Salesman die Tagesgrenze unter
      verschiedenen Namen.
-5. **Den Werkbank-Arbeiter neu starten, bevor das erste Ja gedrückt wird.** Die Marketing-Dienste auf dem PC aus dem
+5. **Den Werkbank-Arbeiter neu starten, bevor die erste Übergabe kommt.** Die Marketing-Dienste auf dem PC aus dem
    neuen vibemind-os-Stand neu starten und prüfen, dass der laufende Prozess ihn hat (der PC läuft aus dem
-   Haupt-Checkout, abgekoppelt). Ein altes Programm baut die erste Gliederung nicht eins zu eins aus dem Konzept. Ein
-   Ja bei ausgeschaltetem Arbeiter lässt den Auftrag nach 120 Minuten verfallen, er zählt trotzdem zu den zwei Videos
-   je Tag.
+   Haupt-Checkout, abgekoppelt). Ein altes Programm baut die erste Gliederung nicht eins zu eins aus dem Konzept. Eine
+   Übergabe bei ausgeschaltetem Arbeiter lässt den Auftrag nach 120 Minuten verfallen, er zählt trotzdem zu den zwei
+   Videos je Tag.
 6. Die Testsuite läuft nie mit `--env-file .env` gegen die echte Datenbank (die DB-Tests der Übergaben legen ein
    Test-Schema `auftrag` an, aber nur mit `SALES_TEST_AUFTRAG_STANDIN=1`, das allein der CI-Workflow setzt, und sie
    überspringen sich, wenn ein fremdes `auftrag` existiert; ein echtes Auftragsbuch fassen sie nie an). Die Rolle
    `sales_app` ist von allen Läden geteilt und darf `video_uebergabe` in allen Spalten ändern (bewusst, nur nicht
    löschen).
-7. Abnahme am echten System: „Gib es an die Werkbank“ in Rowboat, Link öffnen, „Ja“ drücken, Auftragsnummer und
-   Werkbank-Seite des Auftrags prüfen (zeigt auch, dass `sales_app` `auftrag.sales_anlegen` ausführen darf). Das dritte
-   Video am selben Tag: der Satz zur Tagesgrenze erscheint auf der Sales-Seite beim Ja, nicht in Rowboat.
+7. Abnahme am echten System: „Gib es an die Werkbank“ in Rowboat, Auftragsnummer und Link aus der Antwort prüfen,
+   Werkbank-Seite in Marketing öffnen (zeigt auch, dass `sales_app` `auftrag.sales_anlegen` ausführen darf). Das
+   dritte Video am selben Tag: Rowboat bekommt den Satz zur Tagesgrenze, die Übergabe wird angelegt, sobald die
+   Grenze es zulässt; greift sie nach 24 Stunden noch, verfällt die Übergabe.
 
 **Zurückrollen.** Den Werkbank-Arbeiter **nicht** zurückrollen, solange ein Auftrag mit Konzept in Arbeit ist (seine
 Gliederung zitiert die Quelle `konzept`); erst beenden oder abbrechen. Aufträge ohne Konzept sind in beiden Fällen
-unberührt. Die Annahme sofort stoppen: siehe „Not-Aus für Rowboat-Übergaben“; offene Karten lassen sich weiter bestätigen
-(zum Stoppen „Nein“ drücken oder den Sales-Code zurücknehmen). Die Tabelle kann liegen bleiben.
+unberührt. Die Annahme sofort stoppen: siehe „Not-Aus für Rowboat-Übergaben“. Die Tabelle kann liegen bleiben.
 
-**Bekannte Grenze (vom Betreiber am 15.11.2026 angenommen).** Der Agent in der Rowboat-App kann den dort eingebauten
-Browserbereich ohne Rückfrage bedienen. Ist der Betreiber in diesem Bereich bei Sales angemeldet, könnte der Agent die
-Werkbank-Seite öffnen und „Ja, übergeben“ selbst drücken. **Empfehlung: im Browserbereich von Rowboat nie bei Sales
-anmelden.** Was trotzdem hält: höchstens zwei Videos je Laden und Tag, jedes Stück eines Videos braucht weiter die
-Freigabe in der Werkbank, und der Not-Aus ist das Widerrufen des Schlüssels `rowboat`.
+**Bekannte Grenze.** Seit dem Selbstlauf (10.12.2026) wird jede Übergabe aus Rowboat ohne Ja zum Auftrag. Was hält:
+höchstens zwei Videos je Laden und Tag, der Doppelschutz, gesendet wird nur aus Sales, und der Not-Aus ist das
+Widerrufen des Schlüssels `rowboat`. **Empfehlung weiter: im Browserbereich von Rowboat nie bei Sales anmelden.**
 
 **Aufräumen.** Entschiedene Zeilen (bis zu 64 KiB Konzept je Zeile) bleiben zunächst als Spur liegen. Wer sie
 nach 90 Tagen entfernen will, tut das von Hand als `supabase_admin` (`sales_app` darf nicht löschen), nie automatisch:

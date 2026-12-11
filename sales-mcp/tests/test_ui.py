@@ -2805,6 +2805,153 @@ def test_medien_datei_ohne_laden_inline(medienordner, abfrage):
     assert antwort.headers["content-disposition"] == 'inline; filename="clip.mp4"'
 
 
+def test_medien_datei_zeigt_eigenes_werkbank_video_fremdes_404(monkeypatch, caplog):
+    """Werkbank im Selbstlauf: die Kanal-Entwuerfe eines Videos zeigen ihr Video ueber /medien/datei - aber nur,
+    wenn ein eigener Video-Auftrag (auftrag_buch.eigene, Laden dieses Sales) diesen Praefix hat. Clips der
+    Werkbank, fremde Auftraege, Reel-Auftraege und jede andere Lesart des Namens bleiben 404."""
+    import auftrag_buch
+    eigen, fremd, reel = "wb-0123abcd-video-f2.mp4", "wb-99998888-video-f1.mp4", "wb-55556666-video-f1.mp4"
+    clip = "wb-0123abcd-s03-f2.mp4"
+    for name in (eigen, fremd, reel, clip):
+        with open(os.path.join(server.medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+            f.write(b"MP4-" + name.encode())
+    aufrufe = []
+
+    def eigene(q, laden, staende):
+        aufrufe.append((laden, list(staende)))
+        return [{"id": "0123abcd-4444-4444-4444-444444444444", "art": "video", "stand": "wartet_freigabe"},
+                {"id": "55556666-4444-4444-4444-444444444444", "art": "reel", "stand": "fertig"}]
+    monkeypatch.setattr(auftrag_buch, "eigene", eigene)
+    monkeypatch.setenv("LADEN_PRAEFIX", "testladen")
+    antwort = _get(f"/medien/datei/{eigen}")
+    assert antwort.status_code == 200 and antwort.content == b"MP4-" + eigen.encode()
+    assert antwort.headers["content-type"].startswith("video/mp4")
+    assert antwort.headers["content-disposition"] == f'inline; filename="{eigen}"'
+    assert aufrufe and all(laden == "testladen" and "wartet_freigabe" in s and "fertig" in s for laden, s in aufrufe)
+    # Kodierte Lesarten desselben Namens (%77b) sind dieselbe Adresse und gehen durch dieselbe Eigentumspruefung.
+    # Erwarteter Status je Lesart fest (Fix-Runde Task 7): 404 aus der Eigentumspruefung, 307 nur dort, wo
+    # Starlette den Pfad vorher umleitet.
+    erwartet = {fremd: 404, reel: 404, clip: 404, eigen.upper(): 404, f"%20{eigen}": 404, f"{eigen}%20": 404,
+                f"{eigen}%0A": 404, f"%2520{eigen}": 404}
+    gesehen = {}
+    for pfad in erwartet:
+        r = _get(f"/medien/datei/{pfad}")
+        gesehen[pfad] = r.status_code
+        assert not r.content.startswith(b"MP4-"), pfad
+    assert gesehen == erwartet
+
+    def kaputt(q, laden, staende):
+        raise RuntimeError("Auftragsbuch weg: geheimer Wert")
+    monkeypatch.setattr(auftrag_buch, "eigene", kaputt)
+    caplog.set_level("WARNING", logger="sales-ui")
+    r = _get(f"/medien/datei/{eigen}")
+    assert r.status_code == 503 and not r.content.startswith(b"MP4-")
+    meldungen = [z.getMessage() for z in caplog.records if z.name == "sales-ui"]
+    assert any("RuntimeError" in m and "Auftragsbuch" in m for m in meldungen), meldungen
+    assert not any("geheimer Wert" in m for m in meldungen)       # nur die Fehlerart, kein Wert
+
+
+def test_medien_datei_streamt_eigenes_werkbank_video_ueber_15_mib(monkeypatch):
+    """Fix-Runde Task 7: der Betreiber sieht das Video in /freigaben, bevor er sendet. Das eigene Werkbank-Video
+    geht bis medien.WERKBANK_VIDEO_MAX_BYTES und wird von der Platte gestreamt (nie ganz in den Speicher, Range
+    geht); fremder Praefix, Reel ueber 15 MB und alles ueber 50 MiB bleiben 404."""
+    import auftrag_buch
+    mib = 1024 * 1024
+    ordner = server.medien.ERZEUGT_VERZEICHNIS
+    eigen, riesig = "wb-0123abcd-video-f2.mp4", "wb-0123abcd-video-f3.mp4"
+    fremd, reel = "wb-99998888-video-f1.mp4", "vid-0123abcd-langes-reel.mp4"
+    for name, groesse in ((eigen, 16 * mib), (riesig, 50 * mib + 1), (fremd, 16 * mib), (reel, 16 * mib)):
+        with open(os.path.join(ordner, name), "wb") as f:
+            f.write(b"MP4-")
+            f.truncate(groesse)                             # duenn besetzt
+    monkeypatch.setattr(auftrag_buch, "eigene", lambda q, laden, staende: [
+        {"id": "0123abcd-4444-4444-4444-444444444444", "art": "video", "stand": "wartet_freigabe"}])
+
+    def nie_ganz_lesen(basis):
+        raise AssertionError(f"{basis} ganz in den Speicher gelesen")
+    monkeypatch.setattr(server.medien, "lies", nie_ganz_lesen)
+
+    antwort = _get(f"/medien/datei/{eigen}")
+    assert antwort.status_code == 200 and len(antwort.content) == 16 * mib
+    assert antwort.content.startswith(b"MP4-")
+    assert antwort.headers["content-type"].startswith("video/mp4")
+    assert antwort.headers["content-disposition"] == f'inline; filename="{eigen}"'
+    assert antwort.headers["cache-control"] == "private, max-age=60"
+    assert antwort.headers["x-content-type-options"] == "nosniff"
+    stueck = CLIENT.get(f"/medien/datei/{eigen}", headers={"host": HOST_OK, "Range": "bytes=0-3"})
+    assert stueck.status_code == 206 and stueck.content == b"MP4-"
+    assert stueck.headers["content-range"] == f"bytes 0-3/{16 * mib}"
+    for name in (riesig, fremd, reel):
+        r = _get(f"/medien/datei/{name}")
+        assert r.status_code == 404 and not r.content.startswith(b"MP4-"), name
+
+
+# Umgezogen aus test_werkbank_ui.py (Werkbank im Selbstlauf, 10.12.2026: die Werkbank-Seite in Sales ist weg). Ein
+# Clip der Werkbank kommt nie ueber /medien/datei, in keiner Lesart seines Namens, auch nicht aus dem Medienordner.
+WB_CLIP = "wb-0123abcd-s03-f1.mp4"
+
+
+def test_alte_medienroute_sperrt_werkbankdateien_aber_nicht_reels(tmp_path, monkeypatch):
+    medien_ordner, erzeugt = tmp_path / "media", tmp_path / "erzeugt"
+    medien_ordner.mkdir()
+    erzeugt.mkdir()
+    monkeypatch.setattr(server.medien, "MEDIA_VERZEICHNIS", str(medien_ordner))
+    monkeypatch.setattr(server.medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
+    (medien_ordner / "vid-0123abcd-herbst.mp4").write_bytes(b"x" * 64)
+    (medien_ordner / WB_CLIP).write_bytes(b"x" * 64)
+    (erzeugt / WB_CLIP).write_bytes(b"x" * 64)               # auch im Erzeugt-Ordner
+    assert _get("/medien/datei/vid-0123abcd-herbst.mp4").status_code == 200
+    assert _get(f"/medien/datei/{WB_CLIP}").status_code == 404
+
+
+@pytest.mark.parametrize("pfad", [
+    f"/medien/datei/{WB_CLIP}", f"/medien/datei/%20{WB_CLIP}", f"/medien/datei/{WB_CLIP}%20",
+    f"/medien/datei/%20{WB_CLIP}%0A", f"/medien/datei/{WB_CLIP.upper()}", "/medien/datei/WB-0123ABCD-S03-F1.MP4",
+    f"/medien/datei/{WB_CLIP[:3]}%30{WB_CLIP[4:]}", "/medien/datei/%77b-0123abcd-s03-f1.mp4",
+    "/medien/datei/%2577b-0123abcd-s03-f1.mp4", "/medien/datei/wb-0123abcd-s03-f1.mp4%2f",
+    f"/medien/datei/%0d{WB_CLIP}"])
+def test_alte_medienroute_sperrt_jede_lesart_des_werkbanknamens(tmp_path, monkeypatch, pfad):
+    medien_ordner, erzeugt = tmp_path / "media", tmp_path / "erzeugt"
+    medien_ordner.mkdir()
+    erzeugt.mkdir()
+    monkeypatch.setattr(server.medien, "MEDIA_VERZEICHNIS", str(medien_ordner))
+    monkeypatch.setattr(server.medien, "ERZEUGT_VERZEICHNIS", str(erzeugt))
+    (medien_ordner / WB_CLIP).write_bytes(b"x" * 64)
+    (erzeugt / WB_CLIP).write_bytes(b"x" * 64)
+    r = CLIENT.get(pfad, headers={"host": HOST_OK}, follow_redirects=False)
+    assert r.status_code in (404, 307) and r.content != b"x" * 64     # 307: Starlette schreibt den Pfad um, ohne Datei
+
+
+AID_WB = "0123abcd-4444-4444-4444-444444444444"
+
+
+@pytest.mark.parametrize("methode, pfad", [
+    ("GET", "/marketing/werkbank"), ("GET", f"/marketing/werkbank/{AID_WB}"),
+    ("GET", f"/marketing/werkbank/{AID_WB}/video"), ("GET", f"/marketing/werkbank/{AID_WB}/szene/3"),
+    ("GET", "/marketing/werkbank/v/wb-abcdefghij"), ("GET", "/marketing/werkbank/kopieren.js"),
+    ("GET", "/marketing/werkbank/datei/wb-0123abcd-video-f1.mp4"),
+    ("POST", "/aktion/werkbank-uebergabe-ja"), ("POST", "/aktion/werkbank-uebergabe-nein"),
+    ("POST", "/aktion/werkbank-wunsch"), ("POST", "/aktion/werkbank-urteil"), ("POST", "/aktion/werkbank-nochmal"),
+    ("POST", "/aktion/werkbank-oeffnen"), ("POST", "/aktion/werkbank-neu-schreiben"),
+    ("POST", "/aktion/werkbank-neu-bauen"), ("POST", "/aktion/werkbank-hf-urteil"),
+    ("POST", "/aktion/werkbank-hf-nochmal"), ("POST", "/aktion/werkbank-hf-ohne"),
+    ("POST", "/aktion/eingang-video-freigeben")])
+def test_kein_werkbank_routen_mehr(tmp_path, monkeypatch, methode, pfad):
+    """Werkbank im Selbstlauf: geprueft und verbessert wird in Marketing. Sales hat keine Werkbank-Seite, keine
+    Ja/Nein-Aktionen zu Uebergaben und keine Video-Freigabe mehr. Das Video selbst liegt weiter im Erzeugt-Ordner,
+    die Werkbank-Dateiroute liefert es trotzdem nicht."""
+    monkeypatch.setattr(server.medien, "ERZEUGT_VERZEICHNIS", str(tmp_path))
+    (tmp_path / "wb-0123abcd-video-f1.mp4").write_bytes(b"MP4-video")
+    if methode == "GET":
+        r = CLIENT.get(pfad, headers={"host": HOST_OK}, follow_redirects=False)
+    else:
+        r = CLIENT.post(pfad, data={"csrf": ui.CSRF_TOKEN, "id": AID_WB, "aid": AID_WB, "kennung": "fg-abcdefghij"},
+                        headers={"host": HOST_OK}, follow_redirects=False)
+    assert r.status_code == 404, (pfad, r.status_code)
+    assert b"MP4-video" not in r.content
+    assert not hasattr(ui, "ui_werkbank")
+
+
 def test_loeschen_zeigt_erst_die_warnseite(medienordner):
     (medienordner / "bild.png").write_bytes(b"x" * 64)
     antwort = _post("/medien/loeschen",

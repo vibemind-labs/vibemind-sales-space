@@ -201,7 +201,7 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware import Middleware
-from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 import historie
@@ -238,8 +238,6 @@ import post_suche
 import post_tresor
 import ui_post
 import ui_reels
-import ui_werkbank
-import video_uebergabe
 import struktur
 import ui_kanaele
 import ui_struktur
@@ -2323,17 +2321,10 @@ def _freigaben_zusatz() -> int:
     mails = (server._q("select count(*) as n from postfach_mails "
                        "where status = 'vorgeschlagen'")[0]["n"]
              if post_struktur.mail_verlauf_erlaubt(_AKTIVER_BENUTZER.get()) else 0)
-    # Uebergaben aus Rowboat (04.12.2026): einzeln abgesichert - faellt ihr
-    # Lesen aus, zaehlen die uebrigen Freigaben weiter. So verweist der
-    # Menuepunkt "Freigaben" auch auf wartende Uebergaben (die Gruppe
-    # Marketing ist seit Stufe D bewusst aus dem Menue).
-    try:
-        uebergaben = ui_werkbank.anzahl_offen(modul)
-    except Exception:
-        LOG.warning("Übergaben für den Zähler nicht lesbar", exc_info=True)
-        uebergaben = 0
+    # Uebergaben aus Rowboat zaehlen seit dem Selbstlauf der Werkbank
+    # (10.12.2026) nicht mehr: sie werden sofort zum Auftrag.
     return (ui_freigabe_newsletter.anzahl_offen(modul)
-            + ui_freigabe_bewerbung.anzahl_offen(modul) + int(mails) + uebergaben)
+            + ui_freigabe_bewerbung.anzahl_offen(modul) + int(mails))
 
 
 def _zaehler() -> dict:
@@ -3343,14 +3334,44 @@ async def medien_datei(request):
     anderes interpretiert wird, als ihre Endung verspricht.
     """
     roh = request.path_params["name"]
-    basis, fehler = server.medien.pruefe(roh)
-    # Clips und Video der Werkbank nur ueber /marketing/werkbank/datei (Firmenpruefung, Range, gestreamt). Entschieden
-    # wird auf dem Namen, der geoeffnet wird (`basis`), und auf jeder Lesart des rohen Werts.
+    # Das fertige Werkbank-Video (genau so geschrieben) darf bis WERKBANK_VIDEO_MAX_BYTES gross sein - der Betreiber
+    # sieht es in /freigaben vor dem Senden. Ob es ein eigenes ist, prueft der Block darunter; alles andere: 15 MB.
+    werkbank_video = server.medien.werkbank_video(roh)
+    basis, fehler = server.medien.pruefe(roh, server.medien.WERKBANK_VIDEO_MAX_BYTES if werkbank_video else None)
+    # Clips und Video der Werkbank gibt es hier nicht. Entschieden wird auf dem Namen, der geoeffnet wird (`basis`),
+    # und auf jeder Lesart des rohen Werts. Einzige Ausnahme (Werkbank im Selbstlauf): das fertige Video, genau so
+    # geschrieben, wenn ein eigener Video-Auftrag dieses Ladens den Praefix hat - die Kanal-Entwuerfe zeigen es.
     if server.medien.werkbankname_verdaechtig(roh) or (basis and server.medien.werkbankname_verdaechtig(basis)):
-        return _fehlerseite(404, "Nicht gefunden", "Diese Datei gibt es hier nicht.")
+        if not (basis and roh == basis and server.medien.werkbank_video(basis)):
+            return _fehlerseite(404, "Nicht gefunden", "Diese Datei gibt es hier nicht.")
+        import auftrag_buch
+        laden = os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
+        try:
+            zeilen = await run_in_threadpool(auftrag_buch.eigene, server._q, laden,
+                                             ["in_arbeit", "werkbank", "erzeugt", "wartet_freigabe", "fertig",
+                                              "abgebrochen"])
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("Auftragsbuch für /medien/datei nicht erreichbar (%s)", type(e).__name__)
+            return _fehlerseite(503, "Auftragsbuch nicht erreichbar", "Bitte gleich noch einmal versuchen.")
+        if not any(isinstance(z, dict) and z.get("art") == "video" and str(z.get("id") or "").startswith(basis[3:11])
+                   for z in zeilen):
+            return _fehlerseite(404, "Nicht gefunden", "Diese Datei gibt es hier nicht.")
     if fehler:
         return _fehlerseite(404, "Nicht gefunden", _e(fehler))
     _endpunkt, mimetyp = server.medien.endpunkt_und_typ(basis)
+    if werkbank_video and basis == roh:
+        # Bis 50 MiB: von der Platte gestreamt statt ganz in den Speicher, mit Range (Vorspulen im Player).
+        # Dieselben Kopfzeilen wie unten; die Eigentumspruefung oben ist schon durch.
+        ziel = server.medien.pfad(basis)
+        try:
+            stand = await run_in_threadpool(os.stat, ziel)
+        except OSError as e:
+            return _fehlerseite(404, "Nicht lesbar", f"Datei nicht lesbar ({_e(type(e).__name__)}).")
+        return FileResponse(ziel, media_type=mimetyp, stat_result=stand, headers={
+            "Content-Disposition": f'{"attachment" if request.query_params.get("laden") == "1" else "inline"}; '
+                                   f'filename="{basis}"',
+            "Content-Security-Policy": _CSP_DATEI,
+            "Cache-Control": "private, max-age=60"})
     try:
         inhalt = server.medien.lies(basis)
     except OSError as e:
@@ -4118,20 +4139,8 @@ async def inbox(request):
             return await ui_freigabe_newsletter.abschnitt(modul, request, verlauf=False)
         marketing.append(unter("pult", "Marketing-Pult",
                                lambda: ui_freigabe_newsletter.anzahl_offen(modul), pult))
-    # Video-Uebergaben aus Rowboat (Entscheid 04.12.2026): dieselben Karten wie
-    # auf der Werkbank; ein Ja kostet Geld, darum steht es hier bei den
-    # Freigaben. Der Unter-Reiter erscheint nur, wenn etwas offen ist (oder
-    # er ausdruecklich gewaehlt ist, z. B. als Ruecksprung nach Ja/Nein).
-    try:
-        n_uebergaben = len(await run_in_threadpool(video_uebergabe.offene))
-    except Exception:
-        LOG.warning("Uebergaben auf /freigaben nicht lesbar", exc_info=True)
-        n_uebergaben = 0
-    if n_uebergaben or abfrage.get("art") == "uebergaben":
-        async def uebergaben():
-            return await ui_werkbank.freigaben_abschnitt(request)
-        marketing.append(unter("uebergaben", "Video-Übergaben",
-                               lambda: ui_werkbank.anzahl_offen(modul), uebergaben))
+    # Video-Uebergaben aus Rowboat: seit dem Selbstlauf der Werkbank
+    # (10.12.2026) kein Unter-Reiter mehr; ein Video wartet als Kanal-Entwurf.
     reiter["marketing"] = marketing
 
     if ui_freigabe_bewerbung.sichtbar(modul):
@@ -10590,7 +10599,6 @@ app = Starlette(routes=[
     *ui_post.routen(sys.modules[__name__]),
     *ui_kanaele.routen(sys.modules[__name__]),
     *ui_reels.routen(sys.modules[__name__]),
-    *ui_werkbank.routen(sys.modules[__name__]),
     # Reiter „Angebote“ am Kontakt (Pipeline Teil D): die Wege der Aufgabe 11.
     *ui_angebote.routen(sys.modules[__name__]),
     *ui_podcast.routen(sys.modules[__name__]),

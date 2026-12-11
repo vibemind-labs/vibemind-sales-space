@@ -91,6 +91,7 @@ from datetime import datetime, timezone
 
 import psycopg
 
+import auftrag_buch
 import dispatch
 import linkedin_api
 import medien
@@ -170,7 +171,7 @@ def claim(draft_id):
         "update drafts set status = 'failed', error = %s "
         "where id = %s and status = 'approved' and channel = 'linkedin' "
         "and recipient = 'eigenes-profil' "
-        "returning id, lead_id, recipient, subject, body, media_ref",
+        "returning id, lead_id, recipient, subject, body, media_ref, auftrag",
         (marke, draft_id))
     if not zeilen:
         return None
@@ -262,7 +263,8 @@ def medien_aufteilen(media_ref):
     namen = [t.strip() for t in (media_ref or "").split(",") if t.strip()]
     bilder, video = [], None
     for name in namen:
-        basis, fehler = medien.pruefe_anhang(name)
+        # LinkedIn hat keine eigene Videogrenze: Werkbank-Video bis medien.WERKBANK_VIDEO_MAX_BYTES.
+        basis, fehler = medien.pruefe_anhang(name, beitragskanal=True)
         if fehler:
             raise BeitragFehler(fehler)
         endpunkt, _typ = medien.endpunkt_und_typ(basis)
@@ -360,6 +362,12 @@ def verarbeite_draft(draft_id) -> str:
                            f"Medienordner nicht lesbar ({type(e).__name__}) "
                            f"— es ging NICHTS raus.")
         return "medien_unbrauchbar"
+    # Werkbank-Video eines Auftrags: erst im Auftrag vermerken (Marketing sperrt das Video), nur in wartet_freigabe
+    tor = auftrag_buch.video_tor(server._q, geclaimt.get("auftrag"), [video] if video else [])
+    if tor:
+        _als_fehler_buchen(draft_id, marke, tor[1])
+        LOG.info("draft=%s nicht veroeffentlicht (%s)", draft_id, tor[0])
+        return tor[0]
 
     art = _medienart(bilder, video)
 

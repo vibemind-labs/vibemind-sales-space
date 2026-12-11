@@ -204,3 +204,127 @@ def test_gespeichertes_konzept_geht_unveraendert_in_den_auftrag():
     vu.bestaetigen(kennung, "mira")
     (a,) = auftraege()
     assert json.dumps(a["eingabe"]["konzept"], sort_keys=True) == json.dumps(konzept(), sort_keys=True)
+
+
+# --- Werkbank im Selbstlauf (10.12.2026): die Annahme legt sofort den Auftrag an, alles gegen echtes SQL ----------
+
+URL = "/api/auftraege/video"
+ANZEIGE = "https://marketing.example:8443"
+
+
+@pytest.fixture
+def annahme(monkeypatch):
+    """Die echte Annahme (ui.app) gegen echtes video_uebergabe und den Ersatz des Auftragsbuchs. Nur die Pruefung des
+    Rowboat-Schluessels ist ersetzt (die Schluesseltabelle ist hier nicht Thema)."""
+    from starlette.testclient import TestClient
+    import ui
+    import ui_freigabe_api
+    monkeypatch.setattr(ui_freigabe_api, "_herkunft", lambda request: "rowboat")
+    monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
+    monkeypatch.setenv(vu.MARKETING_ANZEIGE_ENV, ANZEIGE)
+    return TestClient(ui.app, headers={"host": "127.0.0.1:8791"})
+
+
+def rumpf(k=None):
+    k = konzept() if k is None else k
+    return {"thema": k["thema"], "minuten": k["minuten"], "zielgruppe": k["zielgruppe"],
+            "beschreibung": video_konzept.beschreibung_aus(k), "konzept": k}
+
+
+def schicken(annahme, k=None):
+    return annahme.post(URL, json=rumpf(k), headers={"Authorization": "Bearer egal"})
+
+
+def stand(aid, wert):
+    server._q("update auftrag.auftraege set stand = %s where id = %s returning id", (wert, aid))
+
+
+def test_standin_eigene_hat_die_echte_signatur():
+    aid = auftrag_buch.anlegen(server._q, "ivan", "fin2gether", "video", {"x": 1})
+    (a,) = auftrag_buch.eigene(server._q, "ivan", ["offen"])
+    assert a["id"] == aid and a["stand"] == "offen"
+    assert auftrag_buch.eigene(server._q, "ivan", ["fertig"]) == []
+    assert auftrag_buch.eigene(server._q, "anderer", ["offen"]) == []
+
+
+def test_annahme_legt_sofort_den_auftrag_an(annahme):
+    r = schicken(annahme)
+    assert r.status_code == 200
+    (a,) = auftraege()
+    aid = str(a["id"])
+    assert r.json() == {"status": "angelegt", "auftrag": aid[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{aid}"}
+    (z,) = server._q("select * from video_uebergabe")
+    assert z["status"] == "bestaetigt" and str(z["auftrag_id"]) == aid and z["entschieden_von"] == "rowboat"
+    assert a["eingabe"]["uebergabe"] == str(z["id"]) and a["art"] == "video"
+
+
+def test_annahme_doppelt_409_mit_link(annahme):
+    assert schicken(annahme).status_code == 200
+    (a,) = auftraege()
+    aid = str(a["id"])
+    stand(aid, "werkbank")
+    r = schicken(annahme)
+    assert r.status_code == 409
+    assert r.json() == {"fehler": f"Dieses Konzept läuft schon als Auftrag {aid[:8]}.",
+                        "link": f"{ANZEIGE}/oberflaeche/werkbank/{aid}"}
+    assert len(auftraege()) == 1                                          # kein zweiter Auftrag
+    assert server._q("select count(*) as n from video_uebergabe")[0]["n"] == 1
+
+
+def test_annahme_nach_ende_wieder_erlaubt(annahme):
+    assert schicken(annahme).status_code == 200
+    stand(str(auftraege()[0]["id"]), "fertig")
+    r = schicken(annahme)
+    assert r.status_code == 200 and r.json()["status"] == "angelegt"
+    assert len(auftraege()) == 2
+
+
+def test_annahme_abgelehnt_wird_verworfen(annahme):
+    modus("ablehnung")
+    r = schicken(annahme)
+    satz = "Das Auftragsbuch hat den Auftrag nicht angenommen."
+    assert r.status_code == 409 and r.json() == {"fehler": satz}
+    (z,) = server._q("select * from video_uebergabe")
+    assert z["status"] == "verworfen" and z["fehler"] == satz and auftraege() == []
+    modus("ok")
+    assert schicken(annahme).status_code == 200                           # ein neuer Versuch ist moeglich
+
+
+def test_annahme_tagesgrenze_429(annahme):
+    zwei_videos_heute()
+    r = schicken(annahme)
+    assert r.status_code == 429 and r.json() == {"fehler": TAGESGRENZE}
+    (z,) = server._q("select * from video_uebergabe")
+    assert z["status"] == "offen" and z["fehler"] == TAGESGRENZE and len(auftraege()) == 2   # wartet, nicht verworfen
+    assert vu.nachholen()[0]["ergebnis"] == "abgelehnt"                   # derselbe Tag: weiter offen
+    assert server._q("select status from video_uebergabe")[0]["status"] == "offen"
+    server._q("update auftrag.auftraege set angelegt = angelegt - interval '1 day' returning id")   # naechster Tag
+    (e,) = vu.nachholen()
+    assert e["ergebnis"] == "ok" and len(auftraege()) == 3
+    (z,) = server._q("select * from video_uebergabe")
+    assert z["status"] == "bestaetigt" and z["fehler"] is None and str(z["auftrag_id"]) == str(auftraege()[-1]["id"])
+
+
+def test_annahme_stoerung_bleibt_offen_503(annahme):
+    modus("rechte")
+    r = schicken(annahme)
+    assert r.status_code == 503 and r.json() == {"fehler": vu.SATZ_NICHT_EINGERICHTET}
+    (z,) = server._q("select * from video_uebergabe")
+    assert z["status"] == "offen" and z["fehler"] is None and auftraege() == []
+    modus("ok")
+    (e,) = vu.nachholen()                                                 # der Bote heilt es im naechsten Takt
+    assert e["ergebnis"] == "ok" and len(auftraege()) == 1
+    assert server._q("select status from video_uebergabe")[0]["status"] == "bestaetigt"
+
+
+def test_nachholen_echt_oeffnet_abgelaufene_in_derselben_transaktion():
+    kennung = vorbereiten()
+    server._q("update video_uebergabe set status = 'abgelaufen', erstellt_am = now() - interval '3 days' "
+              "where id = %s returning id", (kennung,))
+    modus("ausfall_nach_insert")
+    (e,) = vu.nachholen(alte_tage=14)
+    assert e["ergebnis"] == "stoerung"
+    assert uebergabe(kennung)["status"] == "abgelaufen" and auftraege() == []   # alles zurueck, auch das Oeffnen
+    modus("ok")
+    (e,) = vu.nachholen(alte_tage=14)
+    assert e["ergebnis"] == "ok" and uebergabe(kennung)["status"] == "bestaetigt" and len(auftraege()) == 1

@@ -217,3 +217,106 @@ def test_signatur_und_registrierung():
                                "medien_dateien", "trotzdem"]
     namen = [fn.__name__ for fn in server.WERKZEUGE]
     assert namen.index("kanal_post_entwurf") == namen.index("post_entwurf_erstellen") + 1
+
+
+# --- Fix-Runde Task 7: fertiges Werkbank-Video auf den Beitragskanaelen -------------------------------------------
+# Fuer wb-<8 hex>-video-f<n>.mp4 gilt auf diesen Wegen nicht die 15-MB-Grenze (WhatsApp), sondern die des Kanals
+# (video_max_bytes), hoechstens 50 MiB (F3); LinkedIn hat keine eigene und bekommt die 50 MiB. YouTube nimmt nur Shorts:
+# ein Werkbank-Video, das keins sein kann (quer oder ueber 180 s), wird schon beim Anlegen abgelehnt.
+import struct  # noqa: E402
+
+MIB = 1024 * 1024
+WB = "wb-0123abcd-video-f1.mp4"
+
+
+def _gross(name, groesse):
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+        f.truncate(groesse)                          # duenn besetzt
+
+
+def _box(typ, inhalt):
+    return struct.pack(">I", 8 + len(inhalt)) + typ + inhalt
+
+
+def _mp4(sekunden, breite, hoehe):
+    """Kleinstes MP4 mit mvhd (Dauer) und tkhd (Bildgroesse), wie in test_kanal_youtube."""
+    mvhd = _box(b"mvhd", struct.pack(">I", 0) + struct.pack(">IIII", 0, 0, 1000, int(sekunden * 1000)) + b"\x00" * 80)
+    tkhd = _box(b"tkhd", struct.pack(">I", 0) + struct.pack(">IIIII", 0, 0, 1, 0, 0) + b"\x00" * 52
+                + struct.pack(">II", breite << 16, hoehe << 16))
+    return (_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41") + _box(b"moov", mvhd + _box(b"trak", tkhd))
+            + _box(b"mdat", b"\x00" * 64))
+
+
+def _video(name, sekunden, breite, hoehe):
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, name), "wb") as f:
+        f.write(_mp4(sekunden, breite, hoehe))
+
+
+# telegram_kanal (50 MiB) faellt mit der Obergrenze zusammen: dort spricht schon die Obergrenze.
+@pytest.mark.parametrize("kanal, grenze", [("mastodon", 40 * MIB), ("discord", 10 * MIB)])
+def test_werkbank_video_45_mib_zu_gross_fuer_den_kanal(kanal, grenze):
+    kanaele.status_schreiben(server._q, kanal, True, None)
+    _gross(WB, 45 * MIB)
+    antwort = _kp(kanal, "Werkbank-Video", "Ein Video aus der Werkbank.", medien_dateien=WB)
+    assert antwort["fehler"] == (f"{kanaele.KANAELE[kanal].anzeige}: {WB} ist zu groß "
+                                 f"(höchstens {grenze} Bytes je Video)")
+    assert _anzahl() == 0
+
+
+def test_werkbank_video_unter_der_kanalgrenze_geht_ueber_15_mib():
+    kanaele.status_schreiben(server._q, "mastodon", True, None)
+    _gross(WB, 30 * MIB)
+    antwort = _kp("mastodon", "Werkbank-Video", "Ein Video aus der Werkbank.", medien_dateien=WB)
+    assert "draft_id" in antwort, antwort
+
+
+def test_werkbank_video_45_mib_geht_an_linkedin_ueber_50_nirgends():
+    _gross(WB, 45 * MIB)
+    antwort = json.loads(server.post_entwurf_erstellen("Werkbank-Video", "Ein Video.", WB))
+    assert "draft_id" in antwort and antwort["medien_datei"] == WB, antwort
+    riesig = "wb-0123abcd-video-f2.mp4"
+    _gross(riesig, 50 * MIB + 1)
+    antwort = json.loads(server.post_entwurf_erstellen("Riesig", "Ein Video.", riesig))
+    assert "hoechstens 50 MB" in antwort["fehler"]
+    for kanal in ("mastodon", "youtube"):
+        kanaele.status_schreiben(server._q, kanal, True, None)
+        antwort = _kp(kanal, "Riesig", "Ein Video.", titel="Riesig", medien_dateien=riesig)
+        assert "hoechstens 50 MB" in antwort["fehler"], kanal
+    assert _anzahl() == 1
+
+
+def test_reel_ueber_15_mib_bleibt_abgelehnt():
+    kanaele.status_schreiben(server._q, "mastodon", True, None)
+    reel = "vid-0123abcd-langes-reel.mp4"
+    _gross(reel, 16 * MIB)
+    assert "hoechstens 15 MB" in _kp("mastodon", "Reel", "Ein Reel.", medien_dateien=reel)["fehler"]
+    assert "hoechstens 15 MB" in json.loads(server.post_entwurf_erstellen("Reel", "Ein Reel.", reel))["fehler"]
+    assert _anzahl() == 0
+
+
+@pytest.mark.parametrize("sekunden, breite, hoehe, teil", [
+    (240, 1920, 1080, "quer (1920x1080)"), (60, 1920, 1080, "quer (1920x1080)"), (200, 1080, 1920, "dauert 200 s")])
+def test_youtube_lehnt_werkbank_video_ab_das_kein_short_sein_kann(sekunden, breite, hoehe, teil):
+    kanaele.status_schreiben(server._q, "youtube", True, None)
+    _video(WB, sekunden, breite, hoehe)
+    antwort = _kp("youtube", "Werkbank-Video", "Ein Video.", titel="Werkbank-Video", medien_dateien=WB)
+    assert teil in antwort["fehler"] and "kein Short" in antwort["fehler"]
+    assert _anzahl() == 0
+
+
+def test_youtube_nimmt_werkbank_video_das_ein_short_ist_und_lehnt_unlesbares_ab():
+    kanaele.status_schreiben(server._q, "youtube", True, None)
+    _video(WB, 170, 1080, 1920)
+    assert "draft_id" in _kp("youtube", "Kurz", "Ein Video.", titel="Kurz", medien_dateien=WB)
+    kaputt = "wb-0123abcd-video-f2.mp4"
+    with open(os.path.join(medien.ERZEUGT_VERZEICHNIS, kaputt), "wb") as f:
+        f.write(b"kein mp4" * 10)
+    antwort = _kp("youtube", "Kaputt", "Ein Video.", titel="Kaputt", medien_dateien=kaputt)
+    assert "nicht lesbar" in antwort["fehler"] and "kein Short" in antwort["fehler"]
+
+
+def test_youtube_reel_wird_beim_anlegen_nicht_vermessen():
+    """Reels bleiben, wie sie sind: der Adapter prueft sie beim Versand."""
+    kanaele.status_schreiben(server._q, "youtube", True, None)
+    _video("vid-0123abcd-quer.mp4", 240, 1920, 1080)
+    assert "draft_id" in _kp("youtube", "Reel", "Ein Reel.", titel="Reel", medien_dateien="vid-0123abcd-quer.mp4")
