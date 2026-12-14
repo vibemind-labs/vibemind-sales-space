@@ -27,8 +27,10 @@ if ($Pruefen) {
 
 if (-not (Test-Path -LiteralPath $Skript)) { throw "fehlt: $Skript" }
 
-$argumente = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Skript`""
-$action    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argumente
+# Ueber conhost --headless: powershell.exe direkt blitzte alle 5 Minuten im Windows Terminal auf,
+# -WindowStyle Hidden greift dort nicht (04.12.2026).
+$argumente = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Skript`""
+$action    = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument $argumente
 $anmeldung = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 # Keine Laufzeitgrenze: ein Limit wuerde das per Start-Process abgekoppelte
 # 'ollama serve' mit der Aufgabe beenden. Das Skript selbst kehrt schnell zurueck.
@@ -38,7 +40,7 @@ $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
     -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
 Write-Output "Aufgabe:  $TaskName"
-Write-Output "Aktion:   powershell.exe $argumente"
+Write-Output "Aktion:   conhost.exe $argumente"
 Write-Output "Trigger:  bei Anmeldung und alle 5 Minuten; keine Laufzeitgrenze; MultipleInstances IgnoreNew"
 
 if (-not $PSCmdlet.ShouldProcess($TaskName, $(if ($vorhanden) { "aktualisieren" } else { "registrieren" }))) {
