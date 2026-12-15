@@ -2039,9 +2039,9 @@ def termin_bestaetigen(lead_id: str, datum: str, uhrzeit: str,
     steht der Grund in `konferenz_hinweis` und es gibt trotzdem einen
     Link — ein Termin ohne Raum waere schlechter.
 
-    Auch hier wird NICHTS versendet: der Link geht in den Vorschlagstext,
-    die Einladung an Team oder Kontakt bleibt ein Entwurf mit Freigabe
-    (Betreiber-Entscheid 04.09.2026)."""
+    Auch hier wird NICHTS versendet: der Link steht in der Bestaetigung,
+    und die bleibt ein Entwurf mit Freigabe (Betreiber-Entscheid
+    04.09.2026)."""
     return _termin_festhalten(lead_id, datum, uhrzeit, dauer_minuten, thema,
                               ort, konferenz_raum, kunde_entwurf=True)
 
@@ -2183,6 +2183,21 @@ def _termin_festhalten(lead_id: str, datum: str, uhrzeit: str,
         if erg.get("draft_id"):
             kunden_entwurf = {"draft_id": str(erg["draft_id"]),
                               "kanal": erg["kanal"]}
+            # Griff von Termin zu Bestaetigung (Final-Fix I1/I2, 15.12.2026):
+            # beim Absagen/Verschieben zieht `termin_absagen` darueber die
+            # noch offene Bestaetigung zurueck, und `kunde_bestaetigen`
+            # erkennt einen schon bestaetigten Slot. Eine Aktivitaet statt
+            # einer Spalte (kein Schemawechsel), deckt Mail UND WhatsApp.
+            # Scheitert das Protokoll, steht der Termin trotzdem.
+            try:
+                _q("insert into activities (lead_id, type, payload) values "
+                   "(%s, 'bestaetigung_entworfen', %s) returning id",
+                   (lead_id, _json({"termin_uid": uid,
+                                    "draft_id": kunden_entwurf["draft_id"],
+                                    "kanal": kunden_entwurf["kanal"]})))
+            except Exception as ex:  # noqa: BLE001 — der Termin steht schon
+                _LOG.warning("bestaetigung_entworfen zu %s nicht gebucht: "
+                             "%s: %s", uid, type(ex).__name__, ex)
         elif erg.get("fehler"):
             kunden_entwurf_hinweis = (f"Keine Bestätigung angelegt: "
                                       f"{erg['fehler']}")
@@ -2194,6 +2209,12 @@ def _termin_festhalten(lead_id: str, datum: str, uhrzeit: str,
         # die Bestaetigung liegt schon — ein zweiter Entwurf waere doppelt.
         hinweis = (f"Die Bestätigung an den Kunden liegt als Entwurf zur "
                    f"Freigabe ({kunden_entwurf['kanal']}).")
+    elif kunde_entwurf:
+        # Bestaetigung angefordert, aber keine entstanden (Final-Fix I3): den
+        # Grund traegt `kunden_entwurf_hinweis`. KEIN "haenge sie mit
+        # entwurf_erstellen an" — AGENTS.md verbietet dem Agenten genau
+        # diesen Entwurf; Bescheid gibt der Betreiber.
+        hinweis = f"Die Kalenderdatei liegt in reports\\{dateiname}."
     elif anhang_bereit:
         hinweis = (f"Die Kalenderdatei ist versandbereit: haenge sie mit "
                    f"entwurf_erstellen(..., medien_datei='{dateiname}') an "
@@ -2631,8 +2652,13 @@ def termin_einladen(lead_id: str, datum: str, uhrzeit: str,
 
 # Die Beschreibung des Werkzeugs bleibt die der Implementierung. Das
 # Agent-Werkzeug traegt BEWUSST weder `auftrag_betreiber` noch `termin_bezug`:
-# den Terminbezug setzt nur die Oberflaeche (kunde_benachrichtigen, Einladung
-# aus /kalender), nie ein Agent.
+# der Agent kann den Terminbezug nicht selbst setzen. Gesetzt wird er nur
+# serverseitig — von der Oberflaeche (kunde_benachrichtigen, Einladung aus
+# /kalender) und von `kunde_bestaetigen`, auch wenn der Agent `termin_bestaetigen` aufruft
+# (Felix-Entscheid 15.12.2026, Spec
+# docs/superpowers/specs/2026-12-15-terminbestaetigung-entwurf-design.md).
+# Der Text dort ist systemgebaut; Freitext sind nur `thema`/`ort`, je
+# hoechstens TERMIN_TEXT_MAXLAENGE Zeichen. Die Freigabe bleibt Pflicht.
 termin_einladen.__doc__ = _termin_einladen.__doc__
 
 
@@ -2911,8 +2937,14 @@ def _doppelt_nachher(roh: str, lead_id: str, thema: str, treffer: list) -> str:
 # Kern von entwurf_erstellen. Das Agent-Werkzeug oben traegt BEWUSST kein
 # `termin_bezug` (Final-Review I1, Ruling 14.10.2026): das Schema der
 # MCP-Werkzeuge entsteht aus inspect.signature(), ein Parameter dort waere fuer
-# jeden Agenten sichtbar. `termin_bezug=True` setzt nur die Oberflaeche
-# (kunde_benachrichtigen, Einladung aus /kalender): eine Terminnachricht zu
+# jeden Agenten sichtbar. `termin_bezug=True` setzen nur serverseitige Wege:
+# die Oberflaeche (kunde_benachrichtigen, Einladung aus /kalender) und
+# `kunde_bestaetigen`, auch wenn der Agent `termin_bestaetigen` aufruft
+# (Felix-Entscheid 15.12.2026, Spec
+# docs/superpowers/specs/2026-12-15-terminbestaetigung-entwurf-design.md) —
+# dort ist der Text systemgebaut, Freitext sind nur `thema`/`ort` (je
+# hoechstens TERMIN_TEXT_MAXLAENGE Zeichen), und die Freigabe bleibt
+# Pflicht. Eine Terminnachricht zu
 # einem Kundentermin passiert das UWG-Erstansprache-Tor, OHNE eine
 # Werbe-Einwilligung zu buchen — Terminabsprache ist keine Werbung, und ein
 # gebuchtes betreiber_auftrag oeffnete das Tor danach fuer JEDEN Entwurf an
@@ -9744,6 +9776,42 @@ def _abgesagte_terminerinnerungen() -> list:
     return ergebnis
 
 
+BESTAETIGUNG_ZURUECKGEZOGEN = ("Termin abgesagt/verschoben – Bestätigung "
+                               "zurückgezogen")
+
+
+def _bestaetigung_zurueckziehen(lead_id: str, uid: str) -> list:
+    """Zieht die noch OFFENEN Bestaetigungsentwuerfe eines Termins zurueck
+    (pending -> rejected, Final-Fix I1) und liefert ihre draft_ids.
+
+    Zuordnung ueber `bestaetigung_entworfen` (termin_uid -> draft_id), die
+    `_termin_festhalten` nach `kunde_bestaetigen` bucht. Nur `pending`: was
+    der Betreiber schon freigegeben hat oder was versendet ist, bleibt
+    unberuehrt — das zu kassieren waere seine Entscheidung. Protokoll wie
+    `entwurf_ablehnen` (Aktivitaet `ablehnung`), zusaetzlich mit Grund und
+    Termin-uid. Kein Agent-Werkzeug."""
+    ids = [str(z["draft_id"]) for z in _q(
+        "select payload->>'draft_id' as draft_id from activities "
+        " where lead_id = %s and type = 'bestaetigung_entworfen' "
+        "   and payload->>'termin_uid' = %s "
+        "   and payload->>'draft_id' is not null", (lead_id, uid))]
+    if not ids:
+        return []
+    zeilen = _q(
+        "update drafts set status = 'rejected', error = %s "
+        " where id::text = any(%s) and status = 'pending' "
+        "returning id, lead_id, channel",
+        (BESTAETIGUNG_ZURUECKGEZOGEN + ".", ids))
+    for z in zeilen:
+        _q("insert into activities (lead_id, type, payload, actor) "
+           "values (%s, 'ablehnung', %s, %s) returning id",
+           (z["lead_id"] or lead_id,
+            _json({"draft_id": str(z["id"]), "kanal": z["channel"],
+                   "grund": BESTAETIGUNG_ZURUECKGEZOGEN,
+                   "termin_uid": uid}), _akteur()))
+    return [str(z["id"]) for z in zeilen]
+
+
 @_gesichert
 def termin_absagen(lead_id: str, uid: str, grund: str) -> str:
     """Einen bestaetigten Termin absagen.
@@ -9786,15 +9854,29 @@ def termin_absagen(lead_id: str, uid: str, grund: str) -> str:
     except Exception as ex:  # noqa: BLE001 — Absage darf nie daran scheitern
         _LOG.warning("Terminerinnerung zu %s nicht geschlossen: %s: %s",
                      uid, type(ex).__name__, ex)
+    # Die noch offene Bestaetigung an den Kunden ist mit dem Termin
+    # gegenstandslos (Final-Fix I1): freigegeben nannte sie dem Kunden einen
+    # abgesagten oder alten Termin. Gleiches Muster wie oben.
+    zurueckgezogen = []
+    try:
+        zurueckgezogen = _bestaetigung_zurueckziehen(lead_id, uid)
+    except Exception as ex:  # noqa: BLE001 — Absage darf nie daran scheitern
+        _LOG.warning("Bestaetigung zu %s nicht zurueckgezogen: %s: %s",
+                     uid, type(ex).__name__, ex)
+    hinweis = ("Abgesagt und im Protokoll vermerkt. Der Kontakt weiss "
+               "davon NICHTS — wenn er es erfahren soll, braucht es "
+               "einen Entwurf.")
+    if zurueckgezogen:
+        hinweis += (" Die noch nicht freigegebene Bestätigung an den Kunden "
+                    "wurde zurückgezogen.")
     return _json(_ohne_none({
         "abgesagt": {"uid": uid, "datum": last.get("datum"),
                      "uhrzeit": last.get("uhrzeit"),
                      "thema": last.get("thema")},
         "erinnerung_erledigt": erinnerung[0] if erinnerung else None,
         "kalender": kalenderfehler or zustand,
-        "hinweis": ("Abgesagt und im Protokoll vermerkt. Der Kontakt weiss "
-                    "davon NICHTS — wenn er es erfahren soll, braucht es "
-                    "einen Entwurf.")}))
+        "bestaetigung_zurueckgezogen": zurueckgezogen or None,
+        "hinweis": hinweis}))
 
 
 @_gesichert
@@ -9833,8 +9915,15 @@ def termin_verschieben(lead_id: str, uid: str, datum: str,
                            "uhrzeit": last.get("uhrzeit")},
         "alter_kalendereintrag": absage.get("kalender"),
         "bestaetigungstext": neu.get("bestaetigungstext"),
+        # Final-Fix I1: die offene Bestaetigung nannte die alte Zeit.
+        "bestaetigung_zurueckgezogen": absage.get(
+            "bestaetigung_zurueckgezogen"),
         "hinweis": ("Verschoben. Der Kontakt weiss davon NICHTS — wenn er "
-                    "es erfahren soll, braucht es einen Entwurf.")}))
+                    "es erfahren soll, braucht es einen Entwurf."
+                    + (" Die noch nicht freigegebene Bestätigung an den "
+                       "Kunden wurde zurückgezogen."
+                       if absage.get("bestaetigung_zurueckgezogen")
+                       else ""))}))
 
 @_gesichert
 def termin_aendern(lead_id: str, uid: str, datum: str = "", uhrzeit: str = "",
@@ -9861,7 +9950,9 @@ def termin_aendern(lead_id: str, uid: str, datum: str = "", uhrzeit: str = "",
     absage = json.loads(termin_absagen(lead_id, uid, f"geändert auf {neu['datum']} {neu['uhrzeit']}"))
     return _json(_ohne_none({**b, "uid_neu": (b.get("termin") or {}).get("uid"),
                              "verschoben_von": {"uid": uid, "datum": a.get("datum"), "uhrzeit": a.get("uhrzeit")},
-                             "alter_kalendereintrag": absage.get("kalender")}))
+                             "alter_kalendereintrag": absage.get("kalender"),
+                             # Final-Fix I1: die offene Bestaetigung nannte die alte Zeit.
+                             "bestaetigung_zurueckgezogen": absage.get("bestaetigung_zurueckgezogen")}))
 
 
 KEIN_KANAL_HINWEIS = "kein Kanal zum Kunden – bitte selbst Bescheid geben"
@@ -9989,8 +10080,31 @@ def kunde_bestaetigen(lead_id: str, termin: dict) -> dict:
           "payload->>'uhrzeit' = %s and "
           "coalesce(payload->>'bestaetigung', '') <> 'true' limit 1",
           (lead_id, datum, uhrzeit)):
-        return {"hinweis": ("Zu diesem Termin hat der Kunde bereits eine "
-                            "Einladung – keine zweite Bestätigung angelegt.")}
+        # Final-Fix M4: "hat der Kunde" behauptete einen Versand — die
+        # Einladung kann noch ein Entwurf sein.
+        return {"hinweis": ("Zu diesem Termin gibt es bereits eine "
+                            "Einladung (Entwurf oder versendet) – keine "
+                            "zweite Bestätigung angelegt.")}
+    # Final-Fix I2: derselbe Slot ist schon gebucht UND bestaetigt (Agent
+    # ruft termin_bestaetigen zweimal, Cron-Fluss nach "Accepted:") — dann
+    # keine zweite Bestaetigung. Zuordnung ueber `bestaetigung_entworfen`
+    # (Termin-uid -> Entwurf, Mail und WhatsApp) und die Zeit des Termins.
+    # Wieder frei ist der Slot erst, wenn dieser Termin abgesagt ist — dann
+    # hat `termin_absagen` die offene Bestaetigung zurueckgezogen (I1), und
+    # eine Neubuchung braucht eine neue.
+    if _q("select 1 from activities b "
+          "  join activities t on t.lead_id = b.lead_id "
+          "   and t.type = 'termin' "
+          "   and t.payload->>'uid' = b.payload->>'termin_uid' "
+          " where b.lead_id = %s and b.type = 'bestaetigung_entworfen' "
+          "   and t.payload->>'datum' = %s and t.payload->>'uhrzeit' = %s "
+          "   and not exists (select 1 from activities a "
+          "                    where a.lead_id = b.lead_id "
+          "                      and a.type = 'termin_abgesagt' "
+          "                      and a.payload->>'uid' = b.payload->>'termin_uid') "
+          " limit 1", (lead_id, datum, uhrzeit)):
+        return {"hinweis": ("Zu diesem Termin liegt bereits eine Bestätigung "
+                            "– keine zweite angelegt.")}
 
     def _ergebnis(roh: str, kanal: str) -> dict:
         antwort = json.loads(roh)

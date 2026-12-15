@@ -1626,23 +1626,41 @@ an Personen bleiben in jedem Fall Handversand.
 
 Im Chat: „Frau Beispiel nimmt Mittwoch 14:30" → `termin_bestaetigen` hält
 den Termin fest. Es passiert dabei **kein Versand** — das Werkzeug schreibt
-eine Datei, legt eine Wiedervorlage an und liefert einen Textvorschlag.
+eine Datei, legt eine Wiedervorlage an und legt die **Bestätigung an den
+Kunden als Entwurf** zur Freigabe an (seit 15.12.2026): mit Mailadresse als
+Kalendereinladung, sonst per WhatsApp, wenn der Kontakt dafür freigegeben ist.
+Raus geht sie erst nach der Freigabe des Betreibers; Kollegen setzt er dabei
+ins CC.
 
 ```powershell
 # Was entstanden ist:
 Get-ChildItem .\reports\termin-*.ics | Select-Object -Last 3
 ```
 
-Zurück kommen vier Dinge:
+Zurück kommt unter anderem:
 
 | Feld | Bedeutung |
 |---|---|
-| `pfad` | `reports\termin-<name>-<datum>.ics` (RFC 5545, VTIMEZONE Europe/Berlin) |
+| `pfad` | `reports\termin-<name>-<datum>-<HHMM>.ics` (RFC 5545, VTIMEZONE Europe/Berlin) |
 | `wiedervorlage` | „Terminerinnerung" am **Vortag**, taucht im Digest auf |
-| `bestaetigungstext` | fertiger Text für den Kunden — **Vorschlag**, keine Nachricht |
+| `kunden_entwurf` | `draft_id` und `kanal` (`email`/`whatsapp`) der Bestätigung — liegt als Entwurf (`pending`) in der Freigabe |
+| `kunden_entwurf_hinweis` | steht statt `kunden_entwurf`, wenn keine Bestätigung entstand (kein Kanal, privat, Verbotsliste, kein Absender, schon eine Einladung oder Bestätigung zu diesem Termin) — dann gibt der Betreiber selbst Bescheid; der Termin steht trotzdem |
+| `bestaetigungstext` | Wortlaut der Bestätigung — zum Nachlesen, keine Vorlage für einen zweiten Entwurf |
 | `kalender` | `eingetragen` / `nicht konfiguriert` / `fehlgeschlagen: …` |
 
-**Die ICS mitschicken — der Weg über die Hand.** Die Datei entsteht in
+**Absagen und Verschieben ziehen die Bestätigung zurück.** `termin_absagen`
+(und damit auch `termin_verschieben` und das Ändern in `/kalender`) setzt eine
+noch **nicht freigegebene** Bestätigung dieses Termins auf `rejected` und
+nennt sie in `bestaetigung_zurueckgezogen`; im Protokoll steht eine
+`ablehnung` mit dem Grund „Termin abgesagt/verschoben – Bestätigung
+zurückgezogen". Schon freigegebene oder versendete Bestätigungen bleiben
+unberührt. `termin_verschieben` legt **keine** neue Bestätigung an — ob der
+Kunde Bescheid bekommt, entscheidet der Betreiber über einen Entwurf; das
+Ändern oder Absagen in `/kalender` legt wie bisher die Nachricht an den
+Kunden als Entwurf an.
+
+**Die ICS von Hand mitschicken** — nur noch nötig, wenn keine Bestätigung
+entstand und der Betreiber den Kunden selbst anschreibt. Die Datei entsteht in
 `reports\`, versendbar ist nur, was in `media\` liegt (`media/` ist für alle
 Container read-only, damit ausschließlich ein Mensch dort ablegt). Also:
 

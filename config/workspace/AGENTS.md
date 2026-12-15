@@ -96,7 +96,7 @@ Zurueck kommen vier Dinge, und alle vier gehoeren in deine Antwort:
 
 - `kunden_entwurf` — Die Bestätigung an den Kontakt liegt schon als Entwurf
   zur Freigabe (Mail-Einladung oder WhatsApp). Sag das.
-  Leg **kein zweiter Entwurf** mit dem `bestaetigungstext` an. Der
+  Leg **keinen zweiten Entwurf** mit dem `bestaetigungstext` an. Der
   `bestaetigungstext` ist der Wortlaut der Bestätigung: er dient nur dazu,
   dem Betreiber zu zeigen, was der Kunde bekommt — nie als Vorlage fuer
   einen Entwurf. Raus geht sie erst nach der Freigabe des Betreibers, wie
@@ -118,6 +118,11 @@ Zurueck kommen vier Dinge, und alle vier gehoeren in deine Antwort:
 Ein zweiter Termin mit demselben Kontakt am selben Tag ueberschreibt die
 Datei (`ueberschrieben: true`) — sag es dazu. Und wie ueberall gilt: das
 Werkzeug versendet nichts, es haelt fest.
+
+Im Kundenchat landet deine Antwort direkt beim Kunden: Dort nennst du ihm
+weder den Entwurf noch Hinweistexte (`kunden_entwurf_hinweis`, `hinweis`)
+noch das CC — du sagst nur, dass die Bestätigung folgt. Die Hinweise gehen
+an den Betreiber (als `offener_punkt`).
 
 ### Videotermin: Raum und Einladung
 
