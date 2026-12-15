@@ -87,6 +87,19 @@ def test_whatsapp_kontakt_bekommt_text():
     assert [z["status"] for z in d] == ["pending"]
     body = d[0]["body"]
     assert body.startswith("Hallo Wanda,") and "Ihr Termin steht" in body
+    # Vorgabe-Thema: echter Umlaut im Kundentext (Fix-Runde 1, Punkt 1).
+    assert "(Erstgespräch)" in body and "Erstgespraech" not in body
+
+
+def test_vorgabe_thema_mail_traegt_echten_umlaut():
+    lead = _lead_mail()
+    a = json.loads(server.termin_bestaetigen(lead, _tag(3), "14:30"))
+    assert a["kunden_entwurf"]["kanal"] == "email"
+    d = server._q("select subject, body from drafts where lead_id = %s", (lead,))
+    assert d[0]["subject"] == "Terminbestätigung: Erstgespräch"
+    assert "Erstgespraech" not in d[0]["subject"] + d[0]["body"]
+    # Der gespeicherte Termin bleibt, wie er war.
+    assert server._termin_zeile(lead, a["termin"]["uid"])["payload"]["thema"] == "Erstgespraech"
 
 
 def test_ohne_kanal_termin_steht_mit_hinweis():
@@ -170,6 +183,34 @@ def test_datenbankfehler_im_entwurf_kostet_den_termin_nicht(monkeypatch):
     a = json.loads(server.termin_bestaetigen(lead, _tag(3), "14:30"))
     assert a["termin"]["uid"]
     assert "Datenbank nicht erreichbar" in a["kunden_entwurf_hinweis"]
+    assert server._termin_zeile(lead, a["termin"]["uid"]) is not None
+
+
+def test_anderer_fehler_im_entwurf_kostet_den_termin_nicht(monkeypatch):
+    def kaputt(*a, **kw):
+        raise RuntimeError("unerwartet")
+    monkeypatch.setattr(server, "_termin_einladen", kaputt)
+    lead = _lead_mail()
+    a = json.loads(server.termin_bestaetigen(lead, _tag(3), "14:30"))
+    assert a["termin"]["uid"]
+    assert a["kunden_entwurf_hinweis"] == (
+        "Keine Bestätigung angelegt: interner Fehler (RuntimeError)")
+    assert server._termin_zeile(lead, a["termin"]["uid"]) is not None
+    assert a["wiedervorlage"]["aktivitaets_id"]
+    assert _status(lead) == []
+
+
+def test_angenommene_einladung_bekommt_keine_zweite():
+    lead = _lead_mail()
+    tag = _tag(3)
+    e = json.loads(server._termin_einladen(lead, tag, "14:30", thema="Beratung"))
+    assert e.get("draft_id"), e
+    a = json.loads(server.termin_bestaetigen(lead, tag, "14:30", thema="Beratung"))
+    assert a["termin"]["uid"]
+    assert "kunden_entwurf" not in a
+    assert "bereits eine Einladung" in a["kunden_entwurf_hinweis"]
+    assert _status(lead) == ["pending"]          # nur die Einladung
+    assert len(_einladungen(lead)) == 1
     assert server._termin_zeile(lead, a["termin"]["uid"]) is not None
 
 

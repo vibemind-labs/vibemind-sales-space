@@ -2175,6 +2175,11 @@ def _termin_festhalten(lead_id: str, datum: str, uhrzeit: str,
                 "ort": ort_kurz})
         except psycopg.Error:
             erg = {"fehler": "Datenbank nicht erreichbar"}
+        except Exception as ex:  # noqa: BLE001 — der Termin steht schon
+            # Ein Fehler im Entwurfsweg darf den gespeicherten Termin nie
+            # um seine Antwort bringen (Spec-Nicht-Ziel); ins Log, nicht weg.
+            _LOG.exception("Kunden-Bestaetigung zu %s nicht angelegt", lead_id)
+            erg = {"fehler": f"interner Fehler ({type(ex).__name__})"}
         if erg.get("draft_id"):
             kunden_entwurf = {"draft_id": str(erg["draft_id"]),
                               "kanal": erg["kanal"]}
@@ -9964,7 +9969,23 @@ def kunde_bestaetigen(lead_id: str, termin: dict) -> dict:
     datum, uhrzeit = str(termin["datum"]), str(termin["uhrzeit"])
     dauer = int(termin.get("dauer_minuten") or TERMIN_DAUER_VORGABE)
     thema = str(termin.get("thema") or "Termin")
+    # Nur die bekannte Werkzeug-Vorgabe bekommt ihren Umlaut zurueck — der
+    # Text geht an den Kunden. Bewusst KEIN allgemeines ae->ä: das zerlegte
+    # Woerter wie "Steuer". Termin-Aktivitaet und Betreiberkalender behalten
+    # den gespeicherten Wert.
+    if thema == "Erstgespraech":
+        thema = "Erstgespräch"
     ort = str(termin.get("ort") or "")
+
+    # Nach einer angenommenen Einladung (termin_einladen -> Zusage ->
+    # termin_bestaetigen, so in deploy/cron/postfach-check.json) hat der
+    # Kunde den Termin schon im Kalender. Eine zweite Einladung mit neuer
+    # UID stuende dort als zweiter Termin daneben — deshalb keine.
+    if _q("select 1 from activities where lead_id = %s and "
+          "type = 'einladung_entworfen' and payload->>'datum' = %s and "
+          "payload->>'uhrzeit' = %s limit 1", (lead_id, datum, uhrzeit)):
+        return {"hinweis": ("Zu diesem Termin hat der Kunde bereits eine "
+                            "Einladung – keine zweite Bestätigung angelegt.")}
 
     def _ergebnis(roh: str, kanal: str) -> dict:
         antwort = json.loads(roh)
