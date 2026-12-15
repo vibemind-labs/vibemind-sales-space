@@ -200,3 +200,6 @@ def test_agents_termine_kein_zweiter_entwurf():
     assert "kunden_entwurf" in abschnitt
     assert "kein zweiter Entwurf" in abschnitt
     assert "kopiert der Betreiber sie von Hand" not in abschnitt
+    assert "nimm sie bei `entwurf_erstellen`" not in abschnitt
+    assert "beim Freigeben ins CC" in abschnitt
+    assert "nie als Vorlage" in abschnitt

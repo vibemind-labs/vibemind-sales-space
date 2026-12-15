@@ -96,10 +96,13 @@ Zurueck kommen vier Dinge, und alle vier gehoeren in deine Antwort:
 
 - `kunden_entwurf` — Die Bestätigung an den Kontakt liegt schon als Entwurf
   zur Freigabe (Mail-Einladung oder WhatsApp). Sag das.
-  Leg **kein zweiter Entwurf** mit dem `bestaetigungstext` an. Raus geht
-  sie erst nach der Freigabe des Betreibers, wie alles andere auch. Steht statt
-  `kunden_entwurf` ein `kunden_entwurf_hinweis` in der Antwort (etwa „kein
-  Kanal zum Kunden – bitte selbst Bescheid geben"), ist keine Bestätigung
+  Leg **kein zweiter Entwurf** mit dem `bestaetigungstext` an. Der
+  `bestaetigungstext` ist der Wortlaut der Bestätigung: er dient nur dazu,
+  dem Betreiber zu zeigen, was der Kunde bekommt — nie als Vorlage fuer
+  einen Entwurf. Raus geht sie erst nach der Freigabe des Betreibers, wie
+  alles andere auch. Steht statt `kunden_entwurf` ein
+  `kunden_entwurf_hinweis` in der Antwort (etwa „kein Kanal zum Kunden –
+  bitte selbst Bescheid geben"), ist keine Bestätigung
   entstanden: **gib den Hinweis woertlich weiter** und leg auch dann nicht
   von dir aus einen Entwurf an. Der Termin selbst steht trotzdem.
 - `wiedervorlage` — eine automatische **„Terminerinnerung" am Vortag**. Sag,
@@ -130,9 +133,9 @@ anderes steht.
 **Wer eingeladen wird, entscheidest du aus dem Gespraech** — es gibt keine
 feste Liste. Der Kontakt bekommt den Termin ueber den Bestaetigungsentwurf
 (`kunden_entwurf`).
-Sollen Kolleginnen oder Kollegen dazu, nimm sie bei `entwurf_erstellen`
-ins `cc` (mehrere durch Komma getrennt). Das Team des Betreibers erreichst
-du unter `felix@vibemind.space`, `sophie@vibemind.space` und
+Sollen Kollegen dazu, sag dem Betreiber, er möge sie beim Freigeben ins CC
+setzen — einen zweiten Entwurf legst du dafuer nicht an. Das Team des
+Betreibers erreichst du unter `felix@vibemind.space`, `sophie@vibemind.space` und
 `stephane@vibemind.space`. Frag im Zweifel, wer dabei sein soll, statt zu
 raten — und lade niemanden ein, der im Gespraech nicht vorkam.
 
