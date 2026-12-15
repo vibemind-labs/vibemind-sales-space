@@ -187,6 +187,17 @@ def test_wartende_beitraege_listet_nur_eigene_profil_entwuerfe(umgebung, sammel)
     assert umgebung.beitraege == []      # Auflisten postet nichts
 
 
+def test_beitrag_eines_anderen_kanals_geht_nicht_ueber_linkedin(umgebung, sammel):
+    # 15.12.2026: alle Beitraege haengen am Sammelkontakt 'LINKEDIN (Eigenes
+    # Profil)'. Der haengt nur am Namen - ein Bluesky-Beitrag daran bleibt
+    # fuer sales-linkedin unsichtbar.
+    d = _entwurf(sammel, channel="bluesky", body="Fuer Bluesky")
+    assert ld.wartende_beitraege() == []
+    assert ld.claim(d) is None
+    assert _status(d)["status"] == "approved"
+    assert umgebung.beitraege == []
+
+
 # ---------------------------------------------------------------------------
 # Die drei Beitragsarten
 # ---------------------------------------------------------------------------

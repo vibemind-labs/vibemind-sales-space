@@ -217,3 +217,59 @@ def test_freigaben_ueberlebt_kanal_status_rechtefehler(sammelkontakt, monkeypatc
     assert antwort.status_code == 200
     assert "Kanal nicht verbunden" in antwort.text
     assert _get("/").status_code == 200
+
+
+# Titelzeile eigener Beitraege (15.12.2026, Felix: "die ausgehenden Posts
+# sind alle als LinkedIn markiert"). Alle Beitraege haengen am Sammelkontakt
+# 'LINKEDIN (Eigenes Profil)'; die Zeile zeigte dessen Namen statt des Kanals,
+# ueber den der Beitrag tatsaechlich rausgeht.
+ALTER_TITEL = "LINKEDIN (Eigenes Profil)"
+BEITRAGS_KANAELE = [k for k in kanaele.KANAELE if k != "youtube"] + ["linkedin"]
+
+
+def _titel(kanal):
+    anzeige = "LinkedIn" if kanal == "linkedin" else kanaele.KANAELE[kanal].anzeige
+    return f"{anzeige} (eigenes Profil)"
+
+
+@pytest.mark.parametrize("kanal", BEITRAGS_KANAELE)
+def test_heute_zeile_titel_nennt_den_kanal(sammelkontakt, kanal):
+    did = _entwurf(sammelkontakt, kanal, text=f"Text fuer {kanal}")
+    seite = _get("/").text
+    zeile = seite.split(f'id="f-{did}"', 1)[1].split("</summary>", 1)[0]
+    assert f'<b class="titel">{ui._e(_titel(kanal))}</b>' in zeile
+    assert ALTER_TITEL not in zeile
+    assert "eigenes-profil" not in zeile
+
+
+def test_heute_jede_zeile_eigener_kanal(sammelkontakt):
+    ids = {k: _entwurf(sammelkontakt, k, text=f"Text fuer {k}")
+           for k in BEITRAGS_KANAELE}
+    seite = _get("/").text
+    for kanal, did in ids.items():
+        zeile = seite.split(f'id="f-{did}"', 1)[1].split("</summary>", 1)[0]
+        assert f'class="badge {kanal}"' in zeile
+        assert ui._e(_titel(kanal)) in zeile
+    assert ALTER_TITEL not in seite
+
+
+@pytest.mark.parametrize("kanal", ["bluesky", "linkedin"])
+def test_freigaben_karte_titel_nennt_den_kanal(sammelkontakt, kanal):
+    _entwurf(sammelkontakt, kanal, text="Karte")
+    seite = _get(f"/freigaben?tab=marketing&art={kanal}").text
+    assert f"<b>{ui._e(_titel(kanal))}</b>" in seite
+    assert ALTER_TITEL not in seite
+
+
+def test_verlauf_titel_nennt_den_kanal(sammelkontakt):
+    _entwurf(sammelkontakt, "mastodon", status="sent")
+    seite = _get("/freigaben/verlauf/mastodon").text
+    assert "<b>Mastodon (eigenes Profil)</b>" in seite
+    assert ALTER_TITEL not in seite
+
+
+def test_nachricht_an_menschen_behaelt_kontakt_und_empfaenger():
+    z = {"channel": "email", "recipient": "x@y.de", "name": "Lisa Probekunde"}
+    assert ui._entwurf_titel(z) == ("Lisa Probekunde", "x@y.de")
+    z = {"channel": "linkedin", "recipient": "Max Muster", "name": None}
+    assert ui._entwurf_titel(z) == ("(ohne Kontakt)", "Max Muster")

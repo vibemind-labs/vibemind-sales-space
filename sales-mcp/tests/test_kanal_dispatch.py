@@ -161,6 +161,18 @@ def test_claim_greift_nur_eigenes_profil_und_kanal(umgebung):
         kd.claim("linkedin", li)
 
 
+def test_beitrag_geht_nur_ueber_seinen_eigenen_kanal(umgebung):
+    # 15.12.2026: die Freigabe-Zeile hiess bei jedem Beitrag 'LINKEDIN
+    # (Eigenes Profil)'. Belegt, dass der Versand nach drafts.channel geht
+    # (das Feld, das auch das Abzeichen zeigt) und kein anderer Kanal greift.
+    d = _entwurf("bluesky")
+    for anderer in KANAELE:
+        if anderer != "bluesky":
+            assert kd.claim(anderer, d) is None
+    assert _draft(d)["status"] == "approved"
+    assert kd.claim("bluesky", d) is not None
+
+
 def test_ungewiss_sperrt_wiederholung(umgebung):
     umgebung.fehler["bluesky"] = KanalFehler("Bluesky: keine Antwort",
                                              ungewiss=True)
