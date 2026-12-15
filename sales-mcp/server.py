@@ -9980,10 +9980,15 @@ def kunde_bestaetigen(lead_id: str, termin: dict) -> dict:
     # Nach einer angenommenen Einladung (termin_einladen -> Zusage ->
     # termin_bestaetigen, so in deploy/cron/postfach-check.json) hat der
     # Kunde den Termin schon im Kalender. Eine zweite Einladung mit neuer
-    # UID stuende dort als zweiter Termin daneben — deshalb keine.
+    # UID stuende dort als zweiter Termin daneben — deshalb keine. Nur ein
+    # VORSCHLAG sperrt: eine fruehere Bestaetigung (bestaetigung: true)
+    # gehoerte zu einer frueheren Buchung — nach Absage und Neubuchung
+    # desselben Slots braucht es wieder eine.
     if _q("select 1 from activities where lead_id = %s and "
           "type = 'einladung_entworfen' and payload->>'datum' = %s and "
-          "payload->>'uhrzeit' = %s limit 1", (lead_id, datum, uhrzeit)):
+          "payload->>'uhrzeit' = %s and "
+          "coalesce(payload->>'bestaetigung', '') <> 'true' limit 1",
+          (lead_id, datum, uhrzeit)):
         return {"hinweis": ("Zu diesem Termin hat der Kunde bereits eine "
                             "Einladung – keine zweite Bestätigung angelegt.")}
 

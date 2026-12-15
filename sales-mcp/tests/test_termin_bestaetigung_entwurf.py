@@ -214,6 +214,22 @@ def test_angenommene_einladung_bekommt_keine_zweite():
     assert server._termin_zeile(lead, a["termin"]["uid"]) is not None
 
 
+def test_neubuchung_nach_absage_bekommt_neue_bestaetigung():
+    lead = _lead_mail()
+    tag = _tag(3)
+    a1 = json.loads(server.termin_bestaetigen(lead, tag, "14:30", thema="Beratung"))
+    assert a1["kunden_entwurf"]["kanal"] == "email"
+    server.termin_absagen(lead, a1["termin"]["uid"], "test")
+    a2 = json.loads(server.termin_bestaetigen(lead, tag, "14:30", thema="Beratung"))
+    assert a2["kunden_entwurf"]["kanal"] == "email", a2
+    assert "kunden_entwurf_hinweis" not in a2
+    assert a2["kunden_entwurf"]["draft_id"] != a1["kunden_entwurf"]["draft_id"]
+    d = server._q("select status, subject from drafts where lead_id = %s", (lead,))
+    assert [z["status"] for z in d] == ["pending", "pending"]
+    assert all(z["subject"] == "Terminbestätigung: Beratung" for z in d)
+    assert [e.get("bestaetigung") for e in _einladungen(lead)] == [True, True]
+
+
 def test_festhalten_ohne_kunde_entwurf_legt_nichts_an():
     lead = _lead_mail()
     a = json.loads(server._termin_festhalten(lead, _tag(3), "14:30", kunde_entwurf=False))
