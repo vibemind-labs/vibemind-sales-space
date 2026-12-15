@@ -98,10 +98,12 @@ def _lead_ohne_kanal(name="Kai Stumm"):
 
 
 def _kundentermin(lead, beginn, dauer=60, thema="Beratung", ort="Buero"):
+    # Nur Vorbereitung: ohne Kunden-Bestaetigung, damit die Tests danach
+    # allein die Entwuerfe aus Aendern/Absagen zaehlen (Plan 2026-12-15).
     t = beginn.astimezone(B)
-    return json.loads(server.termin_bestaetigen(
+    return json.loads(server._termin_festhalten(
         lead, t.date().isoformat(), f"{t:%H:%M}", dauer_minuten=dauer,
-        thema=thema, ort=ort))["termin"]
+        thema=thema, ort=ort, kunde_entwurf=False))["termin"]
 
 
 def _entwuerfe(lead=None):

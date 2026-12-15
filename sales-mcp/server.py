@@ -2011,20 +2011,23 @@ def termin_bestaetigen(lead_id: str, datum: str, uhrzeit: str,
                        konferenz_raum: bool = False) -> str:
     """Einen muendlich vereinbarten Termin festhalten: Kalenderdatei (.ics)
     nach /reports, Eintrag im Kalender des Betreibers (falls konfiguriert),
-    automatische Wiedervorlage „Terminerinnerung" am Vortag und ein
-    fertiger, kurzer Bestaetigungstext.
+    automatische Wiedervorlage „Terminerinnerung" am Vortag und die
+    Bestaetigung an den Kunden als ENTWURF zur Freigabe.
 
     `datum` ISO (YYYY-MM-DD, nicht in der Vergangenheit), `uhrzeit` als
     HH:MM in ORTSZEIT (Europe/Berlin), `dauer_minuten` 15–480 (wird
     gekappt), `thema`/`ort` kurzer Freitext.
 
-    Es wird NICHTS versendet: der `bestaetigungstext` ist ein Vorschlag,
-    aus dem der Betreiber auf Zuruf ueber `entwurf_erstellen` eine
-    Nachricht machen kann — mit Freigabe wie immer. Die ICS-Datei liegt in
-    `reports\\`; soll sie an eine Nachricht, kopiert der Betreiber sie von
-    Hand nach `media\\` (dort legt nur ein Mensch ab). Ein zweiter Termin
-    mit demselben Kontakt am selben Tag ueberschreibt die Datei —
-    `ueberschrieben: true` sagt es.
+    Es wird NICHTS versendet: die Bestaetigung an den Kunden entsteht
+    automatisch als Entwurf mit Status 'pending' — per E-Mail mit
+    Kalendereinladung, ohne Mailadresse per WhatsApp (nur wenn freigegeben).
+    Raus geht sie erst nach Freigabe durch den Betreiber. Steht der Entwurf,
+    sagt es `kunden_entwurf` (draft_id, kanal) — dann KEINEN zweiten Entwurf
+    ueber `entwurf_erstellen` anlegen. Konnte keiner entstehen (kein Kanal,
+    privat, Verbotsliste, kein Absender ...), steht der Grund in
+    `kunden_entwurf_hinweis`; der Termin selbst steht trotzdem. Die
+    ICS-Datei liegt in `reports\\`. Ein zweiter Termin mit demselben Kontakt
+    am selben Tag ueberschreibt die Datei — `ueberschrieben: true` sagt es.
 
     `konferenz_raum=True` legt zusaetzlich einen Videoraum an und traegt
     ihn als `ort` ein (nur wenn `ort` leer ist — ein von Hand gesetzter
@@ -2039,6 +2042,23 @@ def termin_bestaetigen(lead_id: str, datum: str, uhrzeit: str,
     Auch hier wird NICHTS versendet: der Link geht in den Vorschlagstext,
     die Einladung an Team oder Kontakt bleibt ein Entwurf mit Freigabe
     (Betreiber-Entscheid 04.09.2026)."""
+    return _termin_festhalten(lead_id, datum, uhrzeit, dauer_minuten, thema,
+                              ort, konferenz_raum, kunde_entwurf=True)
+
+
+@_gesichert
+def _termin_festhalten(lead_id: str, datum: str, uhrzeit: str,
+                       dauer_minuten: int = TERMIN_DAUER_VORGABE,
+                       thema: str = "Erstgespraech", ort: str = "",
+                       konferenz_raum: bool = False,
+                       kunde_entwurf: bool = False) -> str:
+    """Kern von `termin_bestaetigen` (15.12.2026, Terminbestaetigung als
+    Entwurf): haelt den Termin fest wie dort beschrieben. `kunde_entwurf`
+    legt danach die Bestaetigung an den Kunden als pending-Entwurf an
+    (`kunde_bestaetigen`). Aus `termin_verschieben`/`termin_aendern` kommt
+    `kunde_entwurf=False`: dort benachrichtigt `kunde_benachrichtigen` den
+    Kunden mit fortgeschriebener Einladung, eine zweite, frische
+    Bestaetigung waere doppelt. Kein Agent-Werkzeug."""
     leads = _q("select name from leads where id = %s", (lead_id,))
     if not leads:
         return _json({"fehler": f"Kein Kontakt mit lead_id {lead_id}."})
@@ -2142,7 +2162,34 @@ def termin_bestaetigen(lead_id: str, datum: str, uhrzeit: str,
                         # diese Wiedervorlage geschlossen.
                         "wiedervorlage_id": wv_id})))
 
-    if anhang_bereit:
+    # Bestaetigung an den Kunden (15.12.2026): ERST hier, wenn Termin,
+    # Datei, Wiedervorlage und Aktivitaet stehen — ein fehlgeschlagener
+    # Entwurf (kein Kanal, privat, Verbotsliste, kein Absender, DB) kostet
+    # so nie den Termin, sondern wird nur zum Hinweis.
+    kunden_entwurf, kunden_entwurf_hinweis = None, None
+    if kunde_entwurf:
+        try:
+            erg = kunde_bestaetigen(lead_id, {
+                "datum": tag.isoformat(), "uhrzeit": f"{zeit:%H:%M}",
+                "dauer_minuten": dauer, "thema": thema_kurz,
+                "ort": ort_kurz})
+        except psycopg.Error:
+            erg = {"fehler": "Datenbank nicht erreichbar"}
+        if erg.get("draft_id"):
+            kunden_entwurf = {"draft_id": str(erg["draft_id"]),
+                              "kanal": erg["kanal"]}
+        elif erg.get("fehler"):
+            kunden_entwurf_hinweis = (f"Keine Bestätigung angelegt: "
+                                      f"{erg['fehler']}")
+        else:
+            kunden_entwurf_hinweis = erg.get("hinweis") or KEIN_KANAL_HINWEIS
+
+    if kunden_entwurf:
+        # Der Anhang-Hinweis ("haenge sie mit entwurf_erstellen an") entfaellt:
+        # die Bestaetigung liegt schon — ein zweiter Entwurf waere doppelt.
+        hinweis = (f"Die Bestätigung an den Kunden liegt als Entwurf zur "
+                   f"Freigabe ({kunden_entwurf['kanal']}).")
+    elif anhang_bereit:
         hinweis = (f"Die Kalenderdatei ist versandbereit: haenge sie mit "
                    f"entwurf_erstellen(..., medien_datei='{dateiname}') an "
                    f"— nichts zu kopieren. Zum Nachlesen liegt sie auch in "
@@ -2175,6 +2222,8 @@ def termin_bestaetigen(lead_id: str, datum: str, uhrzeit: str,
         # vertrag_speichern).
         "wiedervorlage": {"aktivitaets_id": wv_id,
                           "faellig_am": faellig.isoformat()},
+        "kunden_entwurf": kunden_entwurf,
+        "kunden_entwurf_hinweis": kunden_entwurf_hinweis,
         "kollisionen": kollisionen,
         "quellen_luecken": _luecken_fuer_agent(quellen_luecken),
         "hinweis": (kollisionstext + " " if kollisionstext else "")
@@ -9748,10 +9797,11 @@ def termin_verschieben(lead_id: str, uid: str, datum: str,
                        uhrzeit: str) -> str:
     """Einen Termin auf einen neuen Zeitpunkt legen.
 
-    Technisch: der alte wird abgesagt und ein neuer bestaetigt (mit
+    Technisch: der alte wird abgesagt und ein neuer festgehalten (mit
     demselben Thema, derselben Dauer, demselben Ort — der Betreiber soll
     nichts neu tippen). Beides steht im Protokoll, der Kalender bekommt
-    einen neuen Eintrag und verliert den alten.
+    einen neuen Eintrag und verliert den alten. Anders als ein neuer Termin
+    legt das KEINE Bestaetigung an den Kunden an.
     """
     zeile = _termin_zeile(lead_id, uid)
     if zeile is None:
@@ -9762,11 +9812,11 @@ def termin_verschieben(lead_id: str, uid: str, datum: str,
             "Dieser Termin ist abgesagt — lege einen neuen an, statt einen "
             "abgesagten zu verschieben.")})
     last = zeile["payload"] or {}
-    neu = json.loads(termin_bestaetigen(
+    neu = json.loads(_termin_festhalten(
         lead_id, datum, uhrzeit,
         dauer_minuten=int(last.get("dauer_minuten") or 60),
         thema=str(last.get("thema") or ""),
-        ort=str(last.get("ort") or "")))
+        ort=str(last.get("ort") or ""), kunde_entwurf=False))
     if "fehler" in neu:
         return _json(neu)        # nichts abgesagt, wenn der neue nicht steht
     absage = json.loads(termin_absagen(
@@ -9798,8 +9848,9 @@ def termin_aendern(lead_id: str, uid: str, datum: str = "", uhrzeit: str = "",
            "thema": thema or str(a.get("thema") or ""), "ort": ort if ort else str(a.get("ort") or "")}
     if all(str(neu[k]) == str(a.get(k) or ("" if k != "dauer_minuten" else TERMIN_DAUER_VORGABE)) for k in neu):
         return _json({"fehler": "Nichts geändert."})
-    b = json.loads(termin_bestaetigen(lead_id, neu["datum"], neu["uhrzeit"], dauer_minuten=neu["dauer_minuten"],
-                                      thema=neu["thema"], ort=neu["ort"]))
+    # kunde_entwurf=False: den Kunden benachrichtigt kunde_benachrichtigen (fortgeschriebene Einladung).
+    b = json.loads(_termin_festhalten(lead_id, neu["datum"], neu["uhrzeit"], dauer_minuten=neu["dauer_minuten"],
+                                      thema=neu["thema"], ort=neu["ort"], kunde_entwurf=False))
     if "fehler" in b:
         return _json(b)
     absage = json.loads(termin_absagen(lead_id, uid, f"geändert auf {neu['datum']} {neu['uhrzeit']}"))
@@ -9882,6 +9933,58 @@ def kunde_benachrichtigen(lead_id: str, alt: dict, neu: dict | None,
             text = _absagetext()
         return _ergebnis(_entwurf_erstellen(
             lead_id, "whatsapp", text, termin_bezug=True, thema="termin"), "whatsapp")
+    return {"hinweis": KEIN_KANAL_HINWEIS}
+
+
+def kunde_bestaetigen(lead_id: str, termin: dict) -> dict:
+    """Legt zu einem NEU vereinbarten Kundentermin die Bestaetigung als
+    PENDING-Entwurf an (15.12.2026, Terminbestaetigung als Entwurf).
+    Versendet nichts; raus geht sie erst nach Freigabe.
+
+    `termin` traegt die Schluessel von `antwort["termin"]` aus
+    `termin_bestaetigen` (datum, uhrzeit, dauer_minuten, thema, ort).
+    Kanalwahl wie `kunde_benachrichtigen`: E-Mail vorhanden -> Einladung mit
+    Bestaetigungswortlaut (`bestaetigung=True`, Kalenderdaten dabei); sonst
+    WhatsApp, wenn freigegeben; sonst ein Hinweis ohne Entwurf. Bewusst KEIN
+    Rueckfall von Mail auf WhatsApp, wenn der Mail-Entwurf scheitert: der
+    Grund (privat, Verbotsliste, kein Absender ...) gilt fuer den Kontakt,
+    nicht fuer den Kanal.
+
+    `termin_bezug=True` wie bei `kunde_benachrichtigen`: die Terminnachricht
+    passiert das UWG-Tor, OHNE eine Werbe-Einwilligung zu buchen. Ergebnis
+    `{"draft_id", "kanal"}`, `{"fehler"}` oder `{"hinweis"}`. Kein
+    Agent-Werkzeug."""
+    leads = _q("select name, email, enrichment from leads where id = %s",
+               (lead_id,))
+    if not leads:
+        return {"fehler": f"Kein Kontakt mit lead_id {lead_id}."}
+    name = (leads[0]["name"] or "").strip()
+    vorname = name.split()[0] if name else ""
+    mail = (leads[0]["email"] or "").strip()
+    datum, uhrzeit = str(termin["datum"]), str(termin["uhrzeit"])
+    dauer = int(termin.get("dauer_minuten") or TERMIN_DAUER_VORGABE)
+    thema = str(termin.get("thema") or "Termin")
+    ort = str(termin.get("ort") or "")
+
+    def _ergebnis(roh: str, kanal: str) -> dict:
+        antwort = json.loads(roh)
+        if "fehler" in antwort:
+            return {"fehler": antwort["fehler"]}
+        return {"draft_id": antwort["draft_id"], "kanal": kanal}
+
+    if mail:
+        return _ergebnis(_termin_einladen(
+            lead_id, datum, uhrzeit, dauer, thema, ort,
+            termin_bezug=True, bestaetigung=True), "email")
+    if _whatsapp_freigegeben(leads[0]["enrichment"]):
+        beginn, _, _, fehler = _termin_zeitpunkt(datum, uhrzeit)
+        if fehler:
+            return {"fehler": fehler}
+        anrede = f"Hallo {vorname}, " if vorname else "Hallo, "
+        return _ergebnis(_entwurf_erstellen(
+            lead_id, "whatsapp",
+            anrede + _bestaetigungstext(beginn, dauer, thema, ort),
+            termin_bezug=True, thema="termin"), "whatsapp")
     return {"hinweis": KEIN_KANAL_HINWEIS}
 
 
