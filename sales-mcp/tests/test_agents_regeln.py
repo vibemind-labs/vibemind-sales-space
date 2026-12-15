@@ -193,3 +193,10 @@ def test_kanal_post_im_kundenchat_tabu():
 
 def test_kanal_post_ueber_skill():
     assert "Skill `kanal-post`" in TEXT
+
+
+def test_agents_termine_kein_zweiter_entwurf():
+    abschnitt = TEXT.split("## Termine", 1)[1].split("\n## ", 1)[0]
+    assert "kunden_entwurf" in abschnitt
+    assert "kein zweiter Entwurf" in abschnitt
+    assert "kopiert der Betreiber sie von Hand" not in abschnitt

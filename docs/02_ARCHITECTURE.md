@@ -1059,13 +1059,22 @@ steht „Gr??e" statt „Grüße". Quoted-Printable ist überall 7-bit-sicher.
 ### Termine: `termin_bestaetigen`, ICS und der optionale Kalender
 
 Das Werkzeug **hält fest**, worauf sich zwei Menschen mündlich geeinigt
-haben. Es lädt niemanden ein, fragt keinen Kalender nach freien Zeiten und
-versendet nichts: es schreibt eine ICS-Datei nach `/reports`, legt — falls
-konfiguriert — denselben Termin per CalDAV in den Kalender des Betreibers,
-erzeugt eine Wiedervorlage „Terminerinnerung" am Vortag und gibt einen
-fertigen Bestätigungstext zurück. Ob daraus eine Nachricht wird, entscheidet
-der Betreiber über `entwurf_erstellen` und die Freigabe — **das Gate bleibt
-unberührt, es entsteht kein zweiter Egress-Pfad zum Kunden.**
+haben. Es fragt keinen Kalender nach freien Zeiten und versendet nichts: es
+schreibt eine ICS-Datei nach `/reports`, legt — falls konfiguriert —
+denselben Termin per CalDAV in den Kalender des Betreibers, erzeugt eine
+Wiedervorlage „Terminerinnerung" am Vortag und gibt einen fertigen
+Bestätigungstext zurück. Seit 15.12.2026 legt es danach die Bestätigung an
+den Kunden selbst als **pending-Entwurf** an (`kunde_bestaetigen`): per
+E-Mail als Kalendereinladung mit Betreff „Terminbestätigung: …", ohne
+Mailadresse per WhatsApp, wenn der Kontakt dafür freigegeben ist. Der
+Entwurf trägt `termin_bezug`, passiert also das UWG-Tor, ohne eine
+Werbe-Einwilligung zu buchen. Die Antwort meldet ihn als `kunden_entwurf`
+(`draft_id`, `kanal`); entsteht keiner (kein Kanal, privat, Verbotsliste,
+kein Absender, DB, oder der Kunde hat zu diesem Slot schon eine Einladung
+aus `termin_einladen`), steht der Grund in `kunden_entwurf_hinweis` — der
+Termin steht trotzdem. Raus geht die Bestätigung erst nach Freigabe durch
+den Betreiber — **das Gate bleibt unberührt, es entsteht kein zweiter
+Egress-Pfad zum Kunden.**
 
 Die Erinnerung erinnert den **Betreiber** (Digest), nicht den Kunden. Eine
 automatische Kundenerinnerung wäre genau der Weg am Gate vorbei, den es hier
