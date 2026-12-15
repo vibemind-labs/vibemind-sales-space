@@ -1,4 +1,5 @@
 """Vertragstests fuer `termin_einladen` — Einladung statt stillem Eintrag."""
+import inspect
 import json
 import os
 from datetime import timedelta, timezone
@@ -552,3 +553,40 @@ def test_langer_ort_mit_link_am_ende_traegt_den_hinweis():
     rumpf = server._q(
         "select body from drafts where lead_id = %s", (lead,))[0]["body"]
     assert server.EINLADUNG_MITSCHRIFT_HINWEIS in rumpf, rumpf
+
+
+# ---------------------------------------------------------------------------
+# Terminbestaetigung als Entwurf (15.12.2026): derselbe Weg wie die
+# Einladung, aber als Bestaetigung eines vereinbarten Termins
+# ---------------------------------------------------------------------------
+
+def test_bestaetigung_wortlaut_und_betreff():
+    lead = _lead()
+    datum = (_heute() + timedelta(days=10)).isoformat()
+    r = json.loads(server._termin_einladen(lead, datum, "14:30", 45, "Beratung",
+                                           termin_bezug=True, bestaetigung=True))
+    assert "fehler" not in r, r
+    d = server._q("select subject, body, status from drafts where id = %s",
+                  (r["draft_id"],))[0]
+    assert d["subject"] == "Terminbestätigung: Beratung"
+    assert "bestätige" in d["body"] and "schlage" not in d["body"]
+    assert d["status"] == "pending"
+
+
+def test_bestaetigung_ohne_nachfass_wiedervorlage():
+    lead = _lead()
+    datum = (_heute() + timedelta(days=10)).isoformat()
+    r = json.loads(server._termin_einladen(lead, datum, "14:30",
+                                           termin_bezug=True, bestaetigung=True))
+    assert "fehler" not in r, r
+    assert "wiedervorlage" not in r
+    assert not server._q("select 1 from activities where lead_id = %s and "
+                         "type = 'wiedervorlage'", (lead,))
+    akt = server._q("select payload from activities where lead_id = %s and "
+                    "type = 'einladung_entworfen'", (lead,))
+    assert akt[0]["payload"]["bestaetigung"] is True
+
+
+def test_agent_werkzeug_kennt_bestaetigung_nicht():
+    assert "bestaetigung" not in inspect.signature(
+        server.termin_einladen).parameters

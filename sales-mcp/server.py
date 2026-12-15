@@ -2196,7 +2196,8 @@ def _termin_einladen(lead_id: str, datum: str, uhrzeit: str,
                      thema: str = "Erstgespraech", ort: str = "",
                      eingeladene: str = "", uid: str = "",
                      folge: int = 0, auftrag_betreiber: bool = False,
-                     termin_bezug: bool = False) -> str:
+                     termin_bezug: bool = False,
+                     bestaetigung: bool = False) -> str:
     """Einen Termin als EINLADUNG vorschlagen — der Empfaenger entscheidet.
 
     Anders als `termin_bestaetigen` haelt das hier keinen vereinbarten Termin
@@ -2430,18 +2431,41 @@ def _termin_einladen(lead_id: str, datum: str, uhrzeit: str,
                     if termin_link.erkennen(ort) else "")
     # `ort` (nicht ort_kurz): die Kuerzung auf TERMIN_TEXT_MAXLAENGE darf
     # einen Link am Ende nicht vor der Erkennung abschneiden.
-    text = (f"Hallo {name},\n\n"
-            f"ich schlage folgenden Termin vor:\n"
-            f"{WOCHENTAGE[beginn.weekday()]}, {tag.strftime('%d.%m.%Y')} "
-            f"um {zeit:%H:%M} Uhr ({dauer} Minuten)\n\n"
-            f"{ortzeile}"
-            f"{hinweiszeile}"
-            f"Ihr Kalenderprogramm zeigt diese Mail als Einladung — Sie "
-            f"können direkt zusagen, absagen oder einen anderen Termin "
-            f"vorschlagen.\n\n"
-            f"Viele Grüße")
+    #
+    # `bestaetigung` (15.12.2026, Terminbestaetigung als Entwurf): nur fuer
+    # interne Aufrufer, wenn der Termin bereits vereinbart IST — dann waere
+    # "ich schlage vor" falsch. Gleiche Einladungsdatei, gleicher Freigabeweg
+    # ('pending', nichts geht raus), nur Wortlaut, Betreff und keine
+    # Nachfass-Wiedervorlage (unten). Bewusst NICHT im Docstring: der ist
+    # zugleich die Beschreibung des Agent-Werkzeugs, das den Schalter nicht
+    # hat.
+    zeitzeile = (f"{WOCHENTAGE[beginn.weekday()]}, "
+                 f"{tag.strftime('%d.%m.%Y')} um {zeit:%H:%M} Uhr "
+                 f"({dauer} Minuten)\n\n")
+    if bestaetigung:
+        text = (f"Hallo {name},\n\n"
+                f"hiermit bestätige ich unseren Termin:\n"
+                f"{zeitzeile}"
+                f"{ortzeile}"
+                f"{hinweiszeile}"
+                f"Ihr Kalenderprogramm zeigt diese Mail als Termin – mit "
+                f"„Ja“ steht er auch in Ihrem Kalender. Falls etwas "
+                f"dazwischenkommt, sagen Sie einfach kurz Bescheid.\n\n"
+                f"Viele Grüße")
+        betreff = f"Terminbestätigung: {thema_kurz}"
+    else:
+        text = (f"Hallo {name},\n\n"
+                f"ich schlage folgenden Termin vor:\n"
+                f"{zeitzeile}"
+                f"{ortzeile}"
+                f"{hinweiszeile}"
+                f"Ihr Kalenderprogramm zeigt diese Mail als Einladung — Sie "
+                f"können direkt zusagen, absagen oder einen anderen Termin "
+                f"vorschlagen.\n\n"
+                f"Viele Grüße")
+        betreff = f"Terminvorschlag: {thema_kurz}"
     roh = _entwurf_erstellen(lead_id, "email", text,
-                             betreff=f"Terminvorschlag: {thema_kurz}",
+                             betreff=betreff,
                              medien_datei=dateiname,
                              auftrag_betreiber=auftrag_betreiber,
                              termin_bezug=termin_bezug, thema="termin")
@@ -2479,11 +2503,28 @@ def _termin_einladen(lead_id: str, datum: str, uhrzeit: str,
     # 11.09.2026): zu diesem Zeitpunkt liegt ein Entwurf zur Freigabe, es
     # ging nichts raus — der Betreiber kann ihn noch ablehnen. Ein Typ, der
     # "gesendet" heisst, behauptet etwas, das nicht stattgefunden hat.
+    nutzlast = {"uid": uid, "datum": tag.isoformat(),
+                "uhrzeit": f"{zeit:%H:%M}", "folge": folge,
+                "eingeladene": gaeste, "thema": thema_kurz}
+    if bestaetigung:
+        # Nur gesetzt, wenn es eine Bestaetigung ist: die Nutzlast einer
+        # gewoehnlichen Einladung bleibt Byte fuer Byte wie bisher.
+        nutzlast["bestaetigung"] = True
     _q("insert into activities (lead_id, type, payload) values "
        "(%s, 'einladung_entworfen', %s::jsonb)",
-       (lead_id, json.dumps({"uid": uid, "datum": tag.isoformat(),
-                             "uhrzeit": f"{zeit:%H:%M}", "folge": folge,
-                             "eingeladene": gaeste, "thema": thema_kurz})))
+       (lead_id, json.dumps(nutzlast)))
+
+    if bestaetigung:
+        # Keine Nachfass-Wiedervorlage: der Termin ist vereinbart, es gibt
+        # keine offene Antwort, auf die man nachfassen muesste.
+        return _json({**entwurf, "uid": uid, "folge": folge,
+                      "datei": dateiname, "pfad": pfad,
+                      "kollisionen": kollisionen,
+                      "quellen_luecken": _luecken_fuer_agent(quellen_luecken),
+                      "hinweis": (kollisionstext + " " if kollisionstext
+                                  else "")
+                                 + "Die Bestätigung liegt zur Freigabe. Es "
+                                   "ging nichts raus."})
 
     # Wiedervorlage zum Nachfassen (W1, Schlusspruefung 11.09.2026, nach dem
     # Muster der Terminerinnerung in termin_bestaetigen): `postfach.lesen()`
