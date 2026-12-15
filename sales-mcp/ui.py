@@ -2576,6 +2576,28 @@ def _badge(kanal) -> str:
     return f'<span class="badge {_e(kanal)}">{_e(text)}</span>'
 
 
+def _entwurf_titel(z) -> tuple[str, str]:
+    """(Titel, Empfaenger) einer Entwurfszeile; Empfaenger leer = kein Pfeil.
+
+    Eigene Beitraege haengen alle am Sammelkontakt 'LINKEDIN (Eigenes
+    Profil)', auch die fuer Bluesky, Mastodon & Co. Dessen Name als Titel
+    liess jeden Beitrag wie einen LinkedIn-Post aussehen (Felix, 15.12.2026).
+    Der Titel kommt darum aus drafts.channel - demselben Feld, nach dem
+    Abzeichen und Versanddienste gehen."""
+    kanal = str(z.get("channel") or "")
+    if z.get("recipient") == "eigenes-profil":
+        anzeige = "LinkedIn" if kanal == "linkedin" else KANAL_ANZEIGE.get(kanal, kanal)
+        return f"{anzeige} (eigenes Profil)", ""
+    return str(z.get("name") or "(ohne Kontakt)"), str(z.get("recipient") or "")
+
+
+def _entwurf_titel_html(z, pfeil: str = "&rarr;", klasse: str = "") -> str:
+    """`<b>Titel</b> → Empfaenger` (escaped); bei eigenen Beitraegen nur der Titel."""
+    titel, ziel = _entwurf_titel(z)
+    attr = f' class="{klasse}"' if klasse else ""
+    return f"<b{attr}>{_e(titel)}</b>" + (f" {pfeil} {_e(ziel)}" if ziel else "")
+
+
 def _nachricht_inhalt(text, typ) -> str:
     """Eine eingegangene Nachricht als Zeile. Sprach- und Bildnachrichten
     haben keinen Text — die Seite zeigte dann eine leere Zeile, als waere
@@ -2792,8 +2814,7 @@ def _entwurf_kopf(z, zustand: str) -> str:
     betreff += (f'<div>Absender: <b>{_e(server.postfach.name(z["postfach"]))}</b></div>'
                 if z.get("postfach") else "")
     return (f'{_zustand_badge(zustand)}{_badge(z["channel"])}'
-            f'<b>{_e(z["name"] or "(ohne Kontakt)")}'
-            f"</b> &rarr; {_e(z['recipient'])}{betreff}"
+            f"{_entwurf_titel_html(z)}{betreff}"
             f'<div class="meta">consent: {_e(z.get("consent_status"))}'
             f"{anhang}{alter} · draft_id: {_e(z['id'])}</div>{abspielen}")
 
@@ -2896,7 +2917,7 @@ def _entwurf_karte_offen(z) -> str:
     return (
         f'<details class="karte">'
         f'<summary>{_badge(z["channel"])}'
-        f'<b>{_e(z["name"] or "(ohne Kontakt)")}</b>'
+        f'<b>{_e(_entwurf_titel(z)[0])}</b>'
         f'<span class="meta" title="{_e(text_normalisiert)}"> — {_e(vorschau)}'
         f'</span></summary>'
         f'{_devto_hinweis_offen(z)}{ui_freigabe_eingang.rowboat_vermerk(z["id"])}'
@@ -3025,8 +3046,7 @@ def _freigabe_zeile(z) -> str:
     voll = " voll" if direkt else ""
     return (
         f'<details class="zeile" id="f-{did}"><summary>{_badge(z["channel"])}'
-        f'<span class="inhalt"><b class="titel">'
-        f'{_e(z["name"] or "(ohne Kontakt)")}</b> → {_e(z["recipient"])}'
+        f'<span class="inhalt">{_entwurf_titel_html(z, "→", "titel")}'
         f'{betreff}<span class="vorschau{voll}" title="{_e(text)}">'
         f'{_e(vorschau)}</span></span>'
         f'<span class="aktion"><span class="knopf leer">Ansehen</span>{knopf}'
@@ -4282,8 +4302,8 @@ def _verlauf_zeile_entwurf(z) -> str:
     link = (f' · <a href="{_e(url)}" rel="noopener">Beitrag ansehen</a>'
             if url.startswith("https://") else "")
     return (f'<div class="eintrag"><span class="wann">{_e(_zeit(z["wann"]))}'
-            f'</span><span class="was"><b>{_e(z["name"] or "(ohne Kontakt)")}'
-            f'</b> &rarr; {_e(z["recipient"])} · {text}{link}</span>'
+            f'</span><span class="was">{_entwurf_titel_html(z)}'
+            f' · {text}{link}</span>'
             f'{_zustand_badge(str(z["status"]))}</div>')
 
 
