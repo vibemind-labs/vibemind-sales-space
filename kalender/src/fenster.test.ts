@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { aktenLink, zeigtAktenLink, koerperAendern, koerperAnlegen, mitSperre, pruefen, startWerte, type Werte } from './fenster';
+import {
+  aktenLink, EINLADUNG_BESCHRIFTUNG, EINLADUNG_VORGABE, zeigtAktenLink, koerperAendern, koerperAnlegen,
+  mitSperre, pruefen, startWerte, type Werte,
+} from './fenster';
 
 const basis: Werte = {
   art: 'eigen', titel: 'Steuerberater', datum: '2026-10-26', zeit: '14:00', dauer: 60,
@@ -60,6 +63,18 @@ describe('koerperAnlegen', () => {
       art: 'kunde', lead_id: 'L', thema: 'Steuerberater', beginn: '2026-10-26T14:00:00+01:00',
       dauer_minuten: 60, ort: '', einladung: true,
     });
+  });
+});
+
+describe('Haken Bestätigung (Plan 2026-12-15)', () => {
+  it('ist vorgabemäßig an', () => {
+    expect(EINLADUNG_VORGABE).toBe(true);
+  });
+  it('sagt, dass die Bestätigung an den Kunden als Entwurf entsteht', () => {
+    expect(EINLADUNG_BESCHRIFTUNG).toBe(' Bestätigung an den Kunden als Entwurf anlegen');
+  });
+  it('abgewählt geht einladung: false mit', () => {
+    expect(koerperAnlegen({ ...basis, art: 'kunde', lead_id: 'L', einladung: false }).einladung).toBe(false);
   });
 });
 

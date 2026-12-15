@@ -1,8 +1,8 @@
 {
   "quelle": "fullcalendar@6.1.21",
-  "gebaut": "2026-11-11T13:13:10.513Z",
+  "gebaut": "2026-12-15T10:02:37.826Z",
   "sha256": {
-    "kalender.js": "27d543a18766ca16602df65c208b128e4d1a02b78e60d7d8a1d37f5b21be7027",
+    "kalender.js": "92b66039968d0263de334c76bfbcaadfc16c1ad9f58f2e09fa589040b46e2449",
     "kalender.css": "b89b14a64ed585fb68ff24f4faeafbe30ebc418add7835fb39bba0e38bcbb6a6"
   }
 }

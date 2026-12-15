@@ -343,12 +343,14 @@ def test_post_eigen_caldav_fehler_meldet_nicht_im_handy_kalender(monkeypatch):
     assert antwort.json()["hinweis"] == "nicht im Handy-Kalender"
 
 
-def test_post_kundentermin_mit_einladung_legt_pending_entwurf_an():
+def test_post_kundentermin_legt_bestaetigung_an():
+    # Plan 2026-12-15 Task 4: ohne "einladung" im Koerper gilt die Vorgabe
+    # an - genau EIN pending-Entwurf, die Bestaetigung (nicht zwei).
     lead = _lead_mail()
     beginn = _um(3, 14, 30)
     antwort = _senden("POST", "/kalender/termine", {
         "art": "kunde", "lead_id": lead, "thema": "Beratung", "beginn": beginn.isoformat(),
-        "dauer_minuten": 45, "ort": "Buero", "einladung": True})
+        "dauer_minuten": 45, "ort": "Buero"})
     assert antwort.status_code == 201, antwort.text
     d = antwort.json()
     e = d["ereignis"]
@@ -358,6 +360,8 @@ def test_post_kundentermin_mit_einladung_legt_pending_entwurf_an():
     assert datetime.fromisoformat(e["ende"]) == beginn + timedelta(minutes=45)
     assert d["entwurf"]["draft_id"] and d["entwurf"]["kanal"] == "email"
     assert [z["status"] for z in _entwuerfe(lead)] == ["pending"]
+    assert server._q("select subject from drafts where lead_id = %s",
+                     (lead,))[0]["subject"].startswith("Terminbestätigung")
     zeile = server._termin_zeile(lead, e["uid"])
     assert zeile["payload"]["uhrzeit"] == "14:30"
     assert zeile["payload"]["dauer_minuten"] == 45
@@ -381,13 +385,35 @@ def test_post_kundentermin_mit_einladung_bucht_keine_einwilligung():
                          "and type = 'werbe_einwilligung'", (lead,))
 
 
-def test_post_kundentermin_ohne_einladung_legt_keinen_entwurf_an():
+def test_post_kundentermin_einladung_false_legt_keinen_entwurf_an():
     lead = _lead_mail()
+    antwort = _senden("POST", "/kalender/termine", {
+        "art": "kunde", "lead_id": lead, "thema": "Beratung",
+        "beginn": _um(3, 10).isoformat(), "dauer_minuten": 60, "einladung": False})
+    assert antwort.status_code == 201, antwort.text
+    assert "entwurf" not in antwort.json()
+    assert _entwuerfe(lead) == []
+
+
+def test_post_kundentermin_ohne_kanal_meldet_hinweis():
+    lead = _lead_ohne_kanal()
     antwort = _senden("POST", "/kalender/termine", {
         "art": "kunde", "lead_id": lead, "thema": "Beratung",
         "beginn": _um(3, 10).isoformat(), "dauer_minuten": 60})
     assert antwort.status_code == 201, antwort.text
-    assert "entwurf" not in antwort.json()
+    d = antwort.json()
+    assert "entwurf" not in d
+    assert server.KEIN_KANAL_HINWEIS in " ".join(d.get("hinweise", []) + [d.get("hinweis", "")])
+    assert _entwuerfe(lead) == []
+
+
+def test_post_kundentermin_einladung_kein_bool_ist_422():
+    lead = _lead_mail()
+    antwort = _senden("POST", "/kalender/termine", {
+        "art": "kunde", "lead_id": lead, "thema": "Beratung",
+        "beginn": _um(3, 10).isoformat(), "dauer_minuten": 60, "einladung": "ja"})
+    assert antwort.status_code == 422
+    assert "einladung" in antwort.json()["grund"]
     assert _entwuerfe(lead) == []
 
 

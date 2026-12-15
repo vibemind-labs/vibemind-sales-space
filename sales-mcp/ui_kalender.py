@@ -5,7 +5,9 @@ zweite Seite mit Skript nach dem Newsletter-Editor) und zeigt darunter die
 bisherigen, serverseitig gebauten Abschnitte (ui.kalender_abschnitte, R5).
 
 Schreibwege fuer Kundentermine laufen ueber dieselben Werkzeuge wie der Chat
-(server.termin_bestaetigen / termin_aendern / termin_absagen); jede Aenderung
+(server._termin_festhalten wie termin_bestaetigen / termin_aendern /
+termin_absagen). Ein neuer Kundentermin legt standardmaessig die Bestaetigung
+an den Kunden als PENDING-Entwurf an (`einladung: false` laesst sie weg); jede Aenderung
 oder Absage legt danach per server.kunde_benachrichtigen einen PENDING-Entwurf
 an den Kunden an oder meldet, dass es keinen Kanal gibt. Versendet wird nichts.
 Konflikte kommen VOR jedem Schreiben (409); erst ein zweiter Aufruf mit
@@ -360,7 +362,10 @@ def routen(ui) -> list:
         if art != "kunde":
             return _grund(422, "art muss eigen oder kunde sein")
         lead_id, thema = body.get("lead_id"), body.get("thema", "")
-        einladung = body.get("einladung", False)
+        # Vorgabe an (Plan 2026-12-15): ohne Angabe entsteht die Bestaetigung
+        # an den Kunden als pending-Entwurf; nur ein ausdrueckliches false
+        # laesst sie weg.
+        einladung = body.get("einladung", True)
         try:
             lead_id = str(uuid.UUID(str(lead_id)))
         except ValueError:
@@ -376,25 +381,20 @@ def routen(ui) -> list:
         if k:
             return k
         datum, uhrzeit = _ortszeit(beginn)
-        b = json.loads(await run_in_threadpool(
-            server.termin_bestaetigen, lead_id, datum, uhrzeit, dauer, thema.strip(), ort))
+        # Ein Aufruf, ein Entwurf: _termin_festhalten legt die Bestaetigung
+        # selbst an (Mail mit Einladung oder WhatsApp) - kein zweiter Weg
+        # ueber _termin_einladen mehr (sonst zwei Entwuerfe).
+        b = json.loads(await run_in_threadpool(functools.partial(
+            server._termin_festhalten, lead_id, datum, uhrzeit, dauer, thema.strip(), ort,
+            kunde_entwurf=einladung)))
         if "termin" not in b:
             return _fehler_antwort(str(b.get("fehler") or "Termin nicht angelegt"))
         daten = {"ereignis": _ereignis_kunde(b["termin"], lead_id, await run_in_threadpool(_name, lead_id))}
         hinweise = [_stand_hinweis(b.get("kalender"))]
-        if einladung:
-            t = b["termin"]
-            try:
-                e = json.loads(await run_in_threadpool(
-                    functools.partial(server._termin_einladen, lead_id, t["datum"], t["uhrzeit"],
-                                      t["dauer_minuten"], t["thema"], t.get("ort") or "",
-                                      termin_bezug=True)))
-            except psycopg.Error:
-                e = {"fehler": "Datenbank nicht erreichbar"}
-            if "draft_id" in e:
-                daten["entwurf"] = {"draft_id": str(e["draft_id"]), "kanal": "email"}
-            else:
-                hinweise.append(f"Einladung nicht angelegt: {e.get('fehler') or 'unbekannt'}")
+        if b.get("kunden_entwurf"):
+            daten["entwurf"] = {"draft_id": str(b["kunden_entwurf"]["draft_id"]),
+                                "kanal": b["kunden_entwurf"]["kanal"]}
+        hinweise.append(b.get("kunden_entwurf_hinweis") or "")
         return _ok(_mit_hinweisen(daten, hinweise), 201)
 
     def _kennung(request):

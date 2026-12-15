@@ -33,6 +33,11 @@ export interface Alt {
 
 export const DAUER = { eigen: [5, 1440], kunde: [15, 480] } as const;
 
+/** Haken beim neuen Kundentermin (Plan 2026-12-15): die Bestätigung an den
+ *  Kunden entsteht vorgabemäßig als Entwurf – versendet wird erst nach Freigabe. */
+export const EINLADUNG_VORGABE = true;
+export const EINLADUNG_BESCHRIFTUNG = ' Bestätigung an den Kunden als Entwurf anlegen';
+
 export function pruefen(w: Werte): string | null {
   if (!w.titel.trim()) return w.art === 'kunde' ? 'Bitte ein Thema angeben.' : 'Bitte einen Titel angeben.';
   if (w.titel.length > 200) return 'Titel/Thema höchstens 200 Zeichen.';
@@ -317,10 +322,11 @@ function formular(v: Vorgabe, ctx: Kontext): void {
   const notiz = el('textarea', { rows: '3', maxlength: '2000' });
   notiz.value = String(p.notiz ?? '');
   const einladung = el('input', { type: 'checkbox' });
+  einladung.checked = EINLADUNG_VORGABE;
   const fehler = el('p', { class: 'vk-fehler', role: 'alert' });
 
   const notizFeld = feld('Notiz', notiz);
-  const einladungFeld = el('label', { class: 'vk-feld vk-haken' }, einladung, ' Einladung als Entwurf anlegen');
+  const einladungFeld = el('label', { class: 'vk-feld vk-haken' }, einladung, EINLADUNG_BESCHRIFTUNG);
   const kundenHinweis = el('p', { class: 'vk-hinweis' },
     'Änderungen und Absagen legen einen Entwurf an den Kunden an – versendet wird erst nach Freigabe.');
   const titelFeld = el('label', { class: 'vk-feld' }, titelBeschriftung, titel);
