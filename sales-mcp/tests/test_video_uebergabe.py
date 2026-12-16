@@ -73,6 +73,7 @@ def buch(monkeypatch):
     monkeypatch.setattr(auftrag_buch, "anlegen", b)
     monkeypatch.setattr(auftrag_buch, "eigene", b.eigene)
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
     return b
 
@@ -640,6 +641,82 @@ def test_log_doppelschutz_nennt_den_auftrag_nicht_als_uebergabe(buch, caplog):
         vorbereiten()
     zeilen = [r.getMessage() for r in caplog.records if "status=laeuft" in r.getMessage()]
     assert zeilen and all(f"auftrag={aid[:8]}" in z and "id=" not in z for z in zeilen)
+
+
+# --- Welle 1c: die Marke aus dem Auftrag, wenn der Laden freigegeben ist -------------------------------------------
+
+@pytest.fixture
+def marken(monkeypatch):
+    """Laden-Marke vibemind; freigegebene Marken setzt jeder Test selbst (leer = nur die Laden-Marke)."""
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
+    return lambda liste: monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", liste)
+
+
+def _ohne_firma():
+    k = konzept()
+    del k["firma"]
+    return k
+
+
+def test_marke_ohne_firma_ist_laden(marken):
+    assert vu.marke_des_auftrags(_ohne_firma()) == ("vibemind", None)
+    assert vu.marke_des_auftrags(konzept(firma="  ")) == ("vibemind", None)
+
+
+def test_marke_aus_liste(marken):
+    marken("markeb, acme")
+    assert vu.marke_des_auftrags(konzept(firma="markeb")) == ("markeb", None)
+    assert vu.marke_des_auftrags(konzept(firma="acme")) == ("acme", None)
+    assert vu.marke_des_auftrags(konzept(firma="vibemind")) == ("vibemind", None)    # die Laden-Marke gilt immer
+
+
+def test_marke_gross_geschrieben(marken):
+    marken("markeb, acme")
+    assert vu.marke_des_auftrags(konzept(firma=" MarkeB ")) == ("markeb", None)
+    assert vu.marke_des_auftrags(konzept(firma="﻿VibeMind")) == ("vibemind", None)
+
+
+def test_marke_nicht_frei(marken):
+    assert vu.marke_des_auftrags(konzept(firma="markeb")) == (
+        None, "Dieser Laden ist für die Marke markeb nicht freigegeben.")
+    assert vu.SATZ_MARKE_NICHT_FREI == "Dieser Laden ist für die Marke {marke} nicht freigegeben."
+    marken("acme")
+    assert vu.marke_des_auftrags(konzept(firma="MarkeB")) == (None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markeb"))
+
+
+def test_marke_kein_kurzname(marken):
+    marken("markeb")
+    marke, satz = vu.marke_des_auftrags(konzept(firma="Marke B GmbH"))
+    assert (marke, satz) == (None, vu.SATZ_FIRMA)
+    assert "Marke B" not in satz and "GmbH" not in satz               # der freie Text steht nicht im Satz
+
+
+# Zu kurz, Unterstrich, Ziffer vorn, zu lang, Kelvinzeichen (wird klein zu "k"), U+0085 (trimmt JavaScript nicht).
+@pytest.mark.parametrize("firma", ["marke_b", "m", "1markeb", "a" * 32, "marKeb", "\x85markeb"])
+def test_marke_kurzname_grenzen(marken, firma):
+    marken("markeb")
+    assert vu.marke_des_auftrags(konzept(firma=firma)) == (None, vu.SATZ_FIRMA)
+    marken("a" * 31)
+    assert vu.marke_des_auftrags(konzept(firma="a" * 31)) == ("a" * 31, None)    # 31 Zeichen sind die Obergrenze
+
+
+def test_liste_mit_ungueltigem_eintrag(marken, caplog):
+    marken("markeb, Marke_B,")
+    with caplog.at_level(logging.DEBUG, logger="sales-ui"):
+        assert vu.marke_des_auftrags(konzept(firma="markeb")) == ("markeb", None)
+    warnungen = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnungen) == 1 and "MARKETING_MANDANTEN_ERLAUBT" in warnungen[0].getMessage()
+    assert "Marke_B" not in caplog.text and "marke_b" not in caplog.text
+    marken("MarkeC")                                                  # Grossbuchstaben in der Liste: kein Kurzname
+    assert vu.marke_des_auftrags(konzept(firma="markec")) == (None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markec"))
+
+
+def test_ohne_laden_marke(marken, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "")
+    marken("markeb")
+    assert vu.marke_des_auftrags(konzept(firma="markeb")) == (None, vu.SATZ_KEINE_FIRMA)
+    assert vu.marke_des_auftrags(_ohne_firma()) == (None, vu.SATZ_KEINE_FIRMA)
 
 
 # --- Lesefunktion fuer den Marketing-Chat (db/video-uebergabe.sql) ----------------------------------------------

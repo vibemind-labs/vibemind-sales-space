@@ -19,6 +19,7 @@ os.environ.setdefault("SALES_DB_URL", "postgresql://x:y@127.0.0.1:1/x")
 
 from starlette.testclient import TestClient  # noqa: E402
 
+import auftrag_buch  # noqa: E402
 import freigabe_eingang as fe  # noqa: E402
 import server  # noqa: E402
 import ui  # noqa: E402
@@ -53,6 +54,7 @@ class Buch:
         self.ausfall = None          # Ausnahme in bestaetigen
         self.zustand = None          # Antwort von video_uebergabe.zustand
         self.laeuft_fuer = None      # Antwort von video_uebergabe.laeuft_fuer (volle Auftrags-id)
+        self.bestellen = False       # bestaetigen bestellt wie das echte Ja (video_uebergabe._bestellung)
         self.schluessel = [{"herkunft": "rowboat", "hash": fe._hash(SCHLUESSEL)},
                            {"herkunft": "debugger-claw", "hash": fe._hash(FREMD)}]
 
@@ -80,6 +82,13 @@ class Buch:
         self.bestaetigungen.append((kennung, von, args, kw))
         if self.ausfall:
             raise self.ausfall
+        if self.bestellen:
+            # Wie das echte Ja (ohne Tabelle): die Angaben aus dem gespeicherten Konzept, dann das Auftragsbuch.
+            bestellung, satz = video_uebergabe._bestellung(kennung, self.anlegen[-1][0])
+            if satz:
+                return "abgelehnt", satz
+            aid = auftrag_buch.anlegen(server._q, *bestellung[:2], "video", bestellung[2])
+            return "ok", {"auftrag": aid[:8], "id": aid}
         return self.antwort
 
 
@@ -98,6 +107,7 @@ def buch(monkeypatch):
     monkeypatch.setattr(video_uebergabe, "laeuft_fuer", lambda kennung: b.laeuft_fuer)
     monkeypatch.delenv("MARKETING_ANZEIGE_URL", raising=False)
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
     monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
     monkeypatch.setattr(ui, "UI_BASIS_URL", "http://laden.example:8792")
@@ -140,7 +150,7 @@ def rumpf(k=None, **ueber):
 def test_gueltig_legt_an_und_bestaetigt_sofort(client, buch):
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8]}          # ohne MARKETING_ANZEIGE_URL kein Link
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether"}   # ohne MARKETING_ANZEIGE_URL kein Link
     (gespeichert, sha), = buch.anlegen
     assert gespeichert == konzept()
     assert sha == video_konzept.block_hash(konzept())
@@ -571,7 +581,8 @@ def test_annahme_angelegt_mit_link(client, buch, monkeypatch):
     monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE + "/")
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether",
+                        "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
     assert r.json()["link"].endswith("/oberflaeche/werkbank/" + AID)            # volle id des Auftrags
 
 
@@ -580,7 +591,7 @@ def test_annahme_ohne_env_ohne_link(client, buch, monkeypatch, wert):
     if wert is not None:
         monkeypatch.setenv("MARKETING_ANZEIGE_URL", wert)
     r = client.post(URL, json=rumpf(), headers=KOPF)
-    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8]}
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether"}
 
 
 def test_annahme_doppelt_409_mit_link(client, buch, monkeypatch):
@@ -636,7 +647,8 @@ def test_annahme_schon_nachgeholt_gilt_als_angelegt(client, buch, monkeypatch):
     buch.zustand = {"status": "bestaetigt", "auftrag_id": AID, "fehler": None}
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether",
+                        "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
 
 
 def test_annahme_sonst_entschieden_409(client, buch):
@@ -687,6 +699,50 @@ def test_annahme_vom_boten_wegen_doppelschutz_abgelehnt_mit_link(client, buch, m
     buch.laeuft_fuer = AID
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 409 and r.json() == {"fehler": satz, "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+
+
+# --- Welle 1c: die Marke aus dem Auftrag, wenn der Laden freigegeben ist --------------------------------------------
+
+def _ohne_firma():
+    k = konzept()
+    del k["firma"]
+    return k
+
+
+def test_video_fuer_freigegebene_marke(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(konzept(firma="markeb")), headers=KOPF)
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "markeb"}
+    (_, (laden, mandant, art, _eingabe)), = buch.buch_aufrufe
+    assert (laden, mandant, art) == ("ivan", "markeb", "video")
+
+
+def test_video_ohne_firma_antwortet_mit_laden_marke(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(_ohne_firma()), headers=KOPF)
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "vibemind"}
+    assert buch.buch_aufrufe[0][1][1] == "vibemind"
+
+
+def test_video_nicht_frei_400(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    r = client.post(URL, json=rumpf(konzept(firma="markeb")), headers=KOPF)
+    assert r.status_code == 400
+    assert r.json() == {"fehler": "Dieser Laden ist für die Marke markeb nicht freigegeben."}
+    assert buch.anlegen == [] and buch.bestaetigungen == []          # keine Zeile in video_uebergabe
+
+
+def test_video_schon_nachgeholt_nennt_die_marke(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    buch.antwort = ("entschieden", video_uebergabe.SATZ_ENTSCHIEDEN)
+    buch.zustand = {"status": "bestaetigt", "auftrag_id": AID, "fehler": None}
+    r = client.post(URL, json=rumpf(konzept(firma="MarkeB")), headers=KOPF)
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "markeb"}
 
 
 def test_compose_gibt_die_marketing_anzeige_weiter():

@@ -4412,6 +4412,12 @@ diesem Laden noch nicht eingerichtet.“).
      nicht in der Compose-Datei, die Annahme rechnet mit dem Vorgabewert `sales` (offen aus der
      Prüfung vom 14.11.2026, M4). Heißt der Laden anders, zählen Rowboat und Salesman die Tagesgrenze unter
      verschiedenen Namen.
+   - `MARKETING_MANDANTEN_ERLAUBT` (Welle 1c, an `sales-ui`, `sales-mcp` und `auftrag-bote`): weitere Marken
+     (Kurznamen wie `markeb`, durch Komma getrennt), für die Rowboat über diesen Laden Video-Aufträge geben darf.
+     Leer = nur `MARKETING_MANDANT`. Steht im Konzept keine `firma`, gilt `MARKETING_MANDANT`; steht dort eine
+     Marke, für die der Laden nicht freigegeben ist, antwortet die Annahme 400 („Dieser Laden ist für die Marke …
+     nicht freigegeben.“). Das Nachholen prüft die Liste neu: wird eine Marke gestrichen, verwirft es ihre offenen
+     Übergaben. Einträge, die kein Kurzname sind, zählen nicht (Warnzeile im Log, ohne den Wert).
 5. **Den Werkbank-Arbeiter neu starten, bevor die erste Übergabe kommt.** Die Marketing-Dienste auf dem PC aus dem
    neuen vibemind-os-Stand neu starten und prüfen, dass der laufende Prozess ihn hat (der PC läuft aus dem
    Haupt-Checkout, abgekoppelt). Ein altes Programm baut die erste Gliederung nicht eins zu eins aus dem Konzept. Eine

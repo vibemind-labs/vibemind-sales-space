@@ -9,7 +9,9 @@ Rechte: db/video-uebergabe.sql, je Laden-Schema.
   Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine neue
   Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
   `offen`/`wird_uebergeben`, hoechstens OFFEN_MAX offen. Beides laeuft unter einer Beratungssperre je Schema.
-- Ablehnung des Auftragsbuchs (Firma, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
+- Marke (Welle 1c): `marke_des_auftrags` bestimmt sie aus `firma` im Konzept, bei der Annahme und bei jedem Ja neu;
+  ohne `firma` gilt die Marke des Ladens, sonst muss der Laden fuer sie freigegeben sein (MARKETING_MANDANTEN_ERLAUBT).
+- Ablehnung des Auftragsbuchs (Firma, Marke, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
   `verworfen`, der Satz steht in `fehler`; ein neuer Versuch ist moeglich. Ausnahmen, die Zeile bleibt `offen` und
   der Satz steht in `fehler`: die Tagesgrenze (voruebergehend; die Annahme antwortet 429, die Nachholung legt den
   Auftrag an, sobald die Grenze es zulaesst) und Saetze, die am Laden liegen (kein Auftragsbuch, keine Firma) -
@@ -60,6 +62,11 @@ SATZ_ENTSCHIEDEN = "Diese Übergabe ist schon entschieden."
 SATZ_FEHLT = "Diese Übergabe gibt es nicht."
 SATZ_KEINE_FIRMA = "Für diesen Laden ist keine Marketing-Firma eingetragen."
 SATZ_FIRMA = "Das Konzept gehört zu einer anderen Firma als dieser Laden."
+# Welle 1c: die Marke aus dem Konzept ist ein Kurzname, aber dieser Laden darf fuer sie keine Auftraege geben. Liegt am
+# Konzept, nicht am Laden: die Uebergabe wird verworfen (nicht in SAETZE_LADEN).
+SATZ_MARKE_NICHT_FREI = "Dieser Laden ist für die Marke {marke} nicht freigegeben."
+MANDANTEN_ERLAUBT_ENV = "MARKETING_MANDANTEN_ERLAUBT"
+_KURZNAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 SATZ_KEIN_AUFTRAGSBUCH = "Aufträge gibt es in diesem Laden noch nicht."     # derselbe Satz wie bei der Annahme
 SATZ_NICHT_EINGERICHTET = "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."
 SATZ_NICHT_LESBAR = "Die Übergaben sind gerade nicht lesbar."
@@ -217,9 +224,47 @@ def verwerfen(kennung, von: str) -> bool:
     return bool(z)
 
 
+def _erlaubte_marken() -> list[str]:
+    """Die Kurznamen aus MARKETING_MANDANTEN_ERLAUBT (durch Komma getrennt, je getrimmt; leere Eintraege zaehlen
+    nicht). Ein Eintrag, der kein Kurzname ist, zaehlt nicht; dazu eine Warnzeile, die den Wert nicht nennt."""
+    eintraege = [e.strip() for e in os.environ.get(MANDANTEN_ERLAUBT_ENV, "").split(",")]
+    eintraege = [e for e in eintraege if e]
+    gueltig = [e for e in eintraege if _KURZNAME.fullmatch(e)]
+    if len(gueltig) < len(eintraege):
+        LOG.warning("%s: %d Eintraege sind keine Kurznamen und zaehlen nicht", MANDANTEN_ERLAUBT_ENV,
+                    len(eintraege) - len(gueltig))
+    return gueltig
+
+
+def marke_des_auftrags(konzept: dict) -> tuple[str | None, str | None]:
+    """Die Marke (mandant), fuer die der Auftrag angelegt wird -> (mandant, None) oder (None, Satz).
+
+    Ohne Marke des Ladens (MARKETING_MANDANT leer) gibt es keinen Auftrag. Ohne `firma` im Konzept gilt die Marke des
+    Ladens, wie vor Welle 1c. Mit `firma` (getrimmt wie JavaScript, ohne Gross- und Kleinschreibung): die Marke des
+    Ladens oder ein Eintrag aus MARKETING_MANDANTEN_ERLAUBT (Ergebnis ist der Eintrag). Kein Kurzname -> SATZ_FIRMA,
+    ein Kurzname ohne Freigabe -> SATZ_MARKE_NICHT_FREI. Freier Text aus `firma` steht nie in einem Satz."""
+    mandant = os.environ.get("MARKETING_MANDANT", "").strip()
+    if not mandant:
+        return None, SATZ_KEINE_FIRMA
+    firma = konzept.get("firma")
+    firma = js_trim(firma) if isinstance(firma, str) else ""
+    if not firma or firma == mandant:                    # wie vor Welle 1c
+        return mandant, None
+    marke = firma.lower()
+    if not firma.isascii() or not _KURZNAME.fullmatch(marke):   # isascii: das Kelvinzeichen wird klein zu "k"
+        return None, SATZ_FIRMA
+    if marke == mandant.lower():
+        return mandant, None
+    for eintrag in _erlaubte_marken():
+        if eintrag == marke:
+            return eintrag, None
+    return None, SATZ_MARKE_NICHT_FREI.format(marke=marke)
+
+
 def _bestellung(kennung: str, konzept: dict):
     """Die Angaben des Auftrags aus dem gespeicherten Konzept, mit denselben Pruefungen wie bei der Annahme
-    (Laden mit Auftragsbuch, gemeinsamer Pruefer, Firma) -> ((laden, mandant, eingabe), None) oder (None, Fehlersatz)."""
+    (Laden mit Auftragsbuch, gemeinsamer Pruefer, Marke) -> ((laden, mandant, eingabe), None) oder (None, Fehlersatz).
+    Die Marke wird hier neu bestimmt: gilt die Freigabe nicht mehr, wird nichts angelegt."""
     if server.SCHEMA not in server._AUFTRAG_SCHEMAS:      # wie bei der Annahme; die Zeile bleibt offen, der Satz steht dabei
         return None, SATZ_KEIN_AUFTRAGSBUCH
     satz = video_konzept.pruefen(konzept)                # der gemeinsame Pruefer, dieselben Regeln wie bei der Annahme
@@ -227,12 +272,9 @@ def _bestellung(kennung: str, konzept: dict):
         return None, satz
     thema, zielgruppe = js_trim(konzept["thema"]), js_trim(konzept["zielgruppe"])
     beschreibung = video_konzept.beschreibung_aus(konzept)
-    mandant = os.environ.get("MARKETING_MANDANT", "").strip()
-    if not mandant:
-        return None, SATZ_KEINE_FIRMA
-    firma = konzept.get("firma")
-    if isinstance(firma, str) and js_trim(firma) and js_trim(firma) != mandant:
-        return None, SATZ_FIRMA
+    mandant, satz = marke_des_auftrags(konzept)
+    if satz:
+        return None, satz
     laden = _laden()
     sha = video_konzept.block_hash(konzept)
     eingabe = {"thema": thema, "beschreibung": beschreibung, "minuten": int(konzept["minuten"]),
