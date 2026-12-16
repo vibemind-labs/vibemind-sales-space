@@ -9,8 +9,10 @@ Rechte: db/video-uebergabe.sql, je Laden-Schema.
   Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine neue
   Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
   `offen`/`wird_uebergeben`, hoechstens OFFEN_MAX offen. Beides laeuft unter einer Beratungssperre je Schema.
-- Marke (Welle 1c): `marke_des_auftrags` bestimmt sie aus `firma` im Konzept, bei der Annahme und bei jedem Ja neu;
-  ohne `firma` gilt die Marke des Ladens, sonst muss der Laden fuer sie freigegeben sein (MARKETING_MANDANTEN_ERLAUBT).
+- Marke (Welle 1c): `marke_des_auftrags` bestimmt sie bei der Annahme und bei jedem Ja neu. Die Freigabeliste
+  MARKETING_MANDANTEN_ERLAUBT gilt NUR fuer das Feld `marke`, das Rowboat-Auftraege aus der aktiven Marke der App
+  setzt, nie fuer eine `firma` aus dem Konzept (die Konzeptdatei schreibt das Modell). Ohne `marke` gilt fuer `firma`
+  die Regel von vor Welle 1c. `marke` gehoert zum Hash: dasselbe Konzept fuer zwei Marken sind zwei Uebergaben.
 - Ablehnung des Auftragsbuchs (Firma, Marke, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
   `verworfen`, der Satz steht in `fehler`; ein neuer Versuch ist moeglich. Ausnahmen, die Zeile bleibt `offen` und
   der Satz steht in `fehler`: die Tagesgrenze (voruebergehend; die Annahme antwortet 429, die Nachholung legt den
@@ -62,7 +64,7 @@ SATZ_ENTSCHIEDEN = "Diese Übergabe ist schon entschieden."
 SATZ_FEHLT = "Diese Übergabe gibt es nicht."
 SATZ_KEINE_FIRMA = "Für diesen Laden ist keine Marketing-Firma eingetragen."
 SATZ_FIRMA = "Das Konzept gehört zu einer anderen Firma als dieser Laden."
-# Welle 1c: die Marke aus dem Konzept ist ein Kurzname, aber dieser Laden darf fuer sie keine Auftraege geben. Liegt am
+# Welle 1c: das Feld `marke` ist ein Kurzname, aber dieser Laden darf fuer sie keine Auftraege geben. Liegt am
 # Konzept, nicht am Laden: die Uebergabe wird verworfen (nicht in SAETZE_LADEN).
 SATZ_MARKE_NICHT_FREI = "Dieser Laden ist für die Marke {marke} nicht freigegeben."
 MANDANTEN_ERLAUBT_ENV = "MARKETING_MANDANTEN_ERLAUBT"
@@ -239,19 +241,29 @@ def _erlaubte_marken() -> list[str]:
 def marke_des_auftrags(konzept: dict) -> tuple[str | None, str | None]:
     """Die Marke (mandant), fuer die der Auftrag angelegt wird -> (mandant, None) oder (None, Satz).
 
-    Ohne Marke des Ladens (MARKETING_MANDANT leer) gibt es keinen Auftrag. Ohne `firma` im Konzept gilt die Marke des
-    Ladens, wie vor Welle 1c. Mit `firma` (getrimmt wie JavaScript, ohne Gross- und Kleinschreibung): die Marke des
-    Ladens oder ein Eintrag aus MARKETING_MANDANTEN_ERLAUBT (Ergebnis ist der Eintrag). Kein Kurzname -> SATZ_FIRMA,
-    ein Kurzname ohne Freigabe -> SATZ_MARKE_NICHT_FREI. Freier Text aus `firma` steht nie in einem Satz."""
+    Ohne Marke des Ladens (MARKETING_MANDANT leer) gibt es keinen Auftrag.
+
+    Ohne Feld `marke` im Konzept gilt genau die Regel von vor Welle 1c: keine `firma` oder `firma` (wie JavaScript
+    getrimmt) gleich der Marke des Ladens -> Marke des Ladens, jede andere `firma` -> SATZ_FIRMA. Die Freigabeliste
+    wird auf diesem Weg nie gelesen: `firma` steht in der Konzeptdatei, und die schreibt das Modell.
+
+    Das Feld `marke` setzt nur Rowboat-Auftraege, aus der aktiven Marke der App. Es muss genau ein Kurzname sein
+    (nicht getrimmt, nicht klein geschrieben), sonst SATZ_FIRMA; eine `firma` daneben muss genau gleich sein, sonst
+    SATZ_FIRMA (ein Widerspruch wird abgelehnt, nicht aufgeloest). Die Marke des Ladens (ohne Gross- und
+    Kleinschreibung) gilt immer, sonst ein Eintrag aus MARKETING_MANDANTEN_ERLAUBT, sonst SATZ_MARKE_NICHT_FREI.
+    Freier Text steht nie in einem Satz."""
     mandant = os.environ.get("MARKETING_MANDANT", "").strip()
     if not mandant:
         return None, SATZ_KEINE_FIRMA
     firma = konzept.get("firma")
-    firma = js_trim(firma) if isinstance(firma, str) else ""
-    if not firma or firma == mandant:                    # wie vor Welle 1c
+    if "marke" not in konzept:                           # wie vor Welle 1c
+        if isinstance(firma, str) and js_trim(firma) and js_trim(firma) != mandant:
+            return None, SATZ_FIRMA
         return mandant, None
-    marke = firma.lower()
-    if not firma.isascii() or not _KURZNAME.fullmatch(marke):   # isascii: das Kelvinzeichen wird klein zu "k"
+    marke = konzept["marke"]
+    if not isinstance(marke, str) or not _KURZNAME.fullmatch(marke):
+        return None, SATZ_FIRMA
+    if firma is not None and firma != marke:
         return None, SATZ_FIRMA
     if marke == mandant.lower():
         return mandant, None

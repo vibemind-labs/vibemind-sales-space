@@ -212,8 +212,10 @@ def test_nachholen_skript_fuehrt_nicht_aus_wenn_die_liste_scheitert(buch, monkey
 
 def test_nachholen_prueft_liste_erneut(buch, monkeypatch):
     # Welle 1c: angenommen, als der Laden fuer markeb freigegeben war; beim Nachholen ist die Liste leer.
+    # Die Marke steht im Feld `marke`, das Rowboat-Auftraege aus der aktiven Marke setzt.
     monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
-    k = konzept(firma="markeb")
+    k = video_konzept.bereinigen(konzept(firma="markeb", marke="markeb"))
+    assert k["marke"] == "markeb"
     assert vu.marke_des_auftrags(k) == ("markeb", None)
     kennung = _roh(k)
     monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "")

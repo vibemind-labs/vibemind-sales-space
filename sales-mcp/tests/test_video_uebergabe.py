@@ -644,6 +644,8 @@ def test_log_doppelschutz_nennt_den_auftrag_nicht_als_uebergabe(buch, caplog):
 
 
 # --- Welle 1c: die Marke aus dem Auftrag, wenn der Laden freigegeben ist -------------------------------------------
+# Korrektur "Herkunft der Marke": die Freigabeliste gilt nur fuer das Feld `marke`, das Rowboat-Auftraege aus der
+# aktiven Marke der App setzt. Ohne `marke` gilt fuer `firma` die Regel von vor Welle 1c, die Liste wird nie gelesen.
 
 @pytest.fixture
 def marken(monkeypatch):
@@ -653,8 +655,8 @@ def marken(monkeypatch):
     return lambda liste: monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", liste)
 
 
-def _ohne_firma():
-    k = konzept()
+def _ohne_firma(**ueber):
+    k = konzept(**ueber)
     del k["firma"]
     return k
 
@@ -662,61 +664,124 @@ def _ohne_firma():
 def test_marke_ohne_firma_ist_laden(marken):
     assert vu.marke_des_auftrags(_ohne_firma()) == ("vibemind", None)
     assert vu.marke_des_auftrags(konzept(firma="  ")) == ("vibemind", None)
+    assert vu.marke_des_auftrags(konzept(firma="﻿vibemind ")) == ("vibemind", None)   # wie vor Welle 1c
+
+
+def test_firma_ohne_feld_marke_liest_die_liste_nie(marken, caplog):
+    # Der Befund: ohne Feld `marke` legt eine `firma` aus der Liste keinen Auftrag fuer diese Marke an.
+    marken("markeb, Marke_B")                                         # ein ungueltiger Eintrag: gelesen = Warnzeile
+    with caplog.at_level(logging.DEBUG, logger="sales-ui"):
+        for firma in ("markeb", " MarkeB ", "VibeMind", "acme"):
+            assert vu.marke_des_auftrags(konzept(firma=firma)) == (None, vu.SATZ_FIRMA)
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
 def test_marke_aus_liste(marken):
     marken("markeb, acme")
-    assert vu.marke_des_auftrags(konzept(firma="markeb")) == ("markeb", None)
-    assert vu.marke_des_auftrags(konzept(firma="acme")) == ("acme", None)
-    assert vu.marke_des_auftrags(konzept(firma="vibemind")) == ("vibemind", None)    # die Laden-Marke gilt immer
+    assert vu.marke_des_auftrags(_ohne_firma(marke="markeb")) == ("markeb", None)
+    assert vu.marke_des_auftrags(konzept(firma="acme", marke="acme")) == ("acme", None)
+    assert vu.marke_des_auftrags(_ohne_firma(marke="vibemind")) == ("vibemind", None)    # die Laden-Marke gilt immer
 
 
-def test_marke_gross_geschrieben(marken):
+def test_marke_mit_gleicher_firma(marken):
+    marken("markeb")
+    assert vu.marke_des_auftrags(konzept(firma="markeb", marke="markeb")) == ("markeb", None)
+
+
+@pytest.mark.parametrize("firma", ["Acme", "acme", "MarkeB", " markeb", "vibemind"])
+def test_marke_und_abweichende_firma(marken, firma):
+    # Widerspruch zwischen den beiden Feldern: ablehnen, nicht eins von beiden nehmen.
     marken("markeb, acme")
-    assert vu.marke_des_auftrags(konzept(firma=" MarkeB ")) == ("markeb", None)
-    assert vu.marke_des_auftrags(konzept(firma="﻿VibeMind")) == ("vibemind", None)
+    assert vu.marke_des_auftrags(konzept(firma=firma, marke="markeb")) == (None, vu.SATZ_FIRMA)
+
+
+def test_marke_gross_geschrieben(marken, monkeypatch):
+    # Das Feld `marke` wird weder getrimmt noch klein geschrieben; nur die Laden-Marke vergleicht ohne Gross/klein.
+    marken("markeb, acme")
+    for marke in (" markeb ", "MARKEB", "MarkeB", "﻿markeb"):
+        assert vu.marke_des_auftrags(_ohne_firma(marke=marke)) == (None, vu.SATZ_FIRMA)
+    monkeypatch.setenv("MARKETING_MANDANT", "VibeMind")
+    assert vu.marke_des_auftrags(_ohne_firma(marke="vibemind")) == ("VibeMind", None)
 
 
 def test_marke_nicht_frei(marken):
-    assert vu.marke_des_auftrags(konzept(firma="markeb")) == (
+    assert vu.marke_des_auftrags(_ohne_firma(marke="markeb")) == (
         None, "Dieser Laden ist für die Marke markeb nicht freigegeben.")
     assert vu.SATZ_MARKE_NICHT_FREI == "Dieser Laden ist für die Marke {marke} nicht freigegeben."
     marken("acme")
-    assert vu.marke_des_auftrags(konzept(firma="MarkeB")) == (None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markeb"))
+    assert vu.marke_des_auftrags(konzept(firma="markeb", marke="markeb")) == (
+        None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markeb"))
 
 
-def test_marke_kein_kurzname(marken):
+def test_marke_gleich_laden_ohne_liste(marken):
+    assert vu.marke_des_auftrags(konzept(firma="vibemind", marke="vibemind")) == ("vibemind", None)
+
+
+@pytest.mark.parametrize("marke", ["Marke B", "", 7, " markeb ", "MARKEB", None, ["markeb"]])
+def test_marke_kein_kurzname(marken, marke):
     marken("markeb")
-    marke, satz = vu.marke_des_auftrags(konzept(firma="Marke B GmbH"))
-    assert (marke, satz) == (None, vu.SATZ_FIRMA)
-    assert "Marke B" not in satz and "GmbH" not in satz               # der freie Text steht nicht im Satz
+    gefunden, satz = vu.marke_des_auftrags(_ohne_firma(marke=marke))
+    assert (gefunden, satz) == (None, vu.SATZ_FIRMA)
+    assert "Marke B" not in satz                                      # der freie Text steht nicht im Satz
 
 
 # Zu kurz, Unterstrich, Ziffer vorn, zu lang, Kelvinzeichen (wird klein zu "k"), U+0085 (trimmt JavaScript nicht).
-@pytest.mark.parametrize("firma", ["marke_b", "m", "1markeb", "a" * 32, "marKeb", "\x85markeb"])
-def test_marke_kurzname_grenzen(marken, firma):
+@pytest.mark.parametrize("marke", ["marke_b", "m", "1markeb", "a" * 32, "marKeb", "\x85markeb", "markeb\n"])
+def test_marke_kurzname_grenzen(marken, marke):
     marken("markeb")
-    assert vu.marke_des_auftrags(konzept(firma=firma)) == (None, vu.SATZ_FIRMA)
+    assert vu.marke_des_auftrags(_ohne_firma(marke=marke)) == (None, vu.SATZ_FIRMA)
     marken("a" * 31)
-    assert vu.marke_des_auftrags(konzept(firma="a" * 31)) == ("a" * 31, None)    # 31 Zeichen sind die Obergrenze
+    assert vu.marke_des_auftrags(_ohne_firma(marke="a" * 31)) == ("a" * 31, None)    # 31 Zeichen sind die Obergrenze
 
 
 def test_liste_mit_ungueltigem_eintrag(marken, caplog):
     marken("markeb, Marke_B,")
     with caplog.at_level(logging.DEBUG, logger="sales-ui"):
-        assert vu.marke_des_auftrags(konzept(firma="markeb")) == ("markeb", None)
+        assert vu.marke_des_auftrags(_ohne_firma(marke="markeb")) == ("markeb", None)
     warnungen = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnungen) == 1 and "MARKETING_MANDANTEN_ERLAUBT" in warnungen[0].getMessage()
     assert "Marke_B" not in caplog.text and "marke_b" not in caplog.text
     marken("MarkeC")                                                  # Grossbuchstaben in der Liste: kein Kurzname
-    assert vu.marke_des_auftrags(konzept(firma="markec")) == (None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markec"))
+    assert vu.marke_des_auftrags(_ohne_firma(marke="markec")) == (None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markec"))
 
 
 def test_ohne_laden_marke(marken, monkeypatch):
     monkeypatch.setenv("MARKETING_MANDANT", "")
     marken("markeb")
-    assert vu.marke_des_auftrags(konzept(firma="markeb")) == (None, vu.SATZ_KEINE_FIRMA)
+    assert vu.marke_des_auftrags(konzept(firma="markeb", marke="markeb")) == (None, vu.SATZ_KEINE_FIRMA)
     assert vu.marke_des_auftrags(_ohne_firma()) == (None, vu.SATZ_KEINE_FIRMA)
+
+
+def test_ja_fuer_die_marke_aus_dem_feld(buch, monkeypatch):
+    # Das echte Ja: die Marke kommt aus dem gespeicherten Feld `marke`, nicht aus `firma` allein.
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    k = video_konzept.bereinigen(konzept(firma="markeb", marke="markeb"))
+    assert k["marke"] == "markeb"                                     # das Feld bleibt im gespeicherten Konzept
+    assert vu.anlegen(k, video_konzept.block_hash(k)).satz is None
+    assert vu.bestaetigen(eine_id(), "rowboat")[0] == "ok"
+    (laden, mandant, art, eingabe), = buch.aufrufe
+    assert (laden, mandant, art) == ("ivan", "markeb", "video") and eingabe["konzept"]["marke"] == "markeb"
+
+
+def test_ja_firma_aus_der_liste_ohne_feld_marke_legt_nichts_an(buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    vorbereiten(firma="markeb")
+    assert vu.bestaetigen(eine_id(), "rowboat", ablehnung_verwirft=True) == ("abgelehnt", vu.SATZ_FIRMA)
+    assert buch.aufrufe == [] and zeile()["status"] == "verworfen"
+
+
+def test_dasselbe_konzept_fuer_zwei_marken_sind_zwei_auftraege(buch, monkeypatch):
+    # Der Hash umfasst `marke` (wie `firma`): der Doppelschutz haelt dasselbe Konzept fuer zwei Marken nicht auf.
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    buch.ids = [AID, "0123abce-0000-4000-8000-000000000002"]
+    for marke in ("markeb", "acme"):
+        k = video_konzept.bereinigen(konzept(firma=marke, marke=marke))
+        anlage = vu.anlegen(k, video_konzept.block_hash(k))
+        assert anlage.satz is None
+        assert vu.bestaetigen(anlage.kennung, "rowboat")[0] == "ok"
+    assert [a[1] for a in buch.aufrufe] == ["markeb", "acme"]
+    k = video_konzept.bereinigen(konzept(firma="markeb", marke="markeb"))
+    assert vu.anlegen(k, video_konzept.block_hash(k)).laeuft == AID   # dieselbe Marke noch einmal: Doppelschutz
 
 
 # --- Lesefunktion fuer den Marketing-Chat (db/video-uebergabe.sql) ----------------------------------------------

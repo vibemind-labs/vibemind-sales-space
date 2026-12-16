@@ -4414,10 +4414,14 @@ diesem Laden noch nicht eingerichtet.“).
      verschiedenen Namen.
    - `MARKETING_MANDANTEN_ERLAUBT` (Welle 1c, an `sales-ui`, `sales-mcp` und `auftrag-bote`): weitere Marken
      (Kurznamen wie `markeb`, durch Komma getrennt), für die Rowboat über diesen Laden Video-Aufträge geben darf.
-     Leer = nur `MARKETING_MANDANT`. Steht im Konzept keine `firma`, gilt `MARKETING_MANDANT`; steht dort eine
-     Marke, für die der Laden nicht freigegeben ist, antwortet die Annahme 400 („Dieser Laden ist für die Marke …
-     nicht freigegeben.“). Das Nachholen prüft die Liste neu: wird eine Marke gestrichen, verwirft es ihre offenen
-     Übergaben. Einträge, die kein Kurzname sind, zählen nicht (Warnzeile im Log, ohne den Wert).
+     Leer = nur `MARKETING_MANDANT`. Die Liste gilt **nur für die Marke, die Rowboat aus der aktiven Marke der App
+     setzt** (Feld `marke` im Konzept), nie für eine `firma` aus dem Konzept: die Konzeptdatei schreibt das Modell.
+     Ohne Feld `marke` gilt die Regel von vor Welle 1c (keine `firma` oder `firma` = `MARKETING_MANDANT`, sonst 400
+     „Das Konzept gehört zu einer anderen Firma als dieser Laden.“). Mit `marke` muss eine `firma` daneben genau
+     gleich sein. Steht in `marke` eine Marke, für die der Laden nicht freigegeben ist, antwortet die Annahme 400
+     („Dieser Laden ist für die Marke … nicht freigegeben.“). Das Nachholen prüft die Liste neu: wird eine Marke
+     gestrichen, verwirft es ihre offenen Übergaben. Einträge, die kein Kurzname sind, zählen nicht (Warnzeile im
+     Log, ohne den Wert). Reihenfolge: Sales vor Rowboat-Aufträge ausrollen (altes Rowboat schickt kein `marke`).
 5. **Den Werkbank-Arbeiter neu starten, bevor die erste Übergabe kommt.** Die Marketing-Dienste auf dem PC aus dem
    neuen vibemind-os-Stand neu starten und prüfen, dass der laufende Prozess ihn hat (der PC läuft aus dem
    Haupt-Checkout, abgekoppelt). Ein altes Programm baut die erste Gliederung nicht eins zu eins aus dem Konzept. Eine
