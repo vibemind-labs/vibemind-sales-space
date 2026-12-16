@@ -5,15 +5,15 @@ sie sofort (`bestaetigen(kennung, "rowboat", ablehnung_verwirft=True)`): erst da
 Tagesgrenze des Auftragsbuchs), ohne Klick in Sales. Die Tabelle bleibt das Protokoll jeder Uebergabe. Tabelle und
 Rechte: db/video-uebergabe.sql, je Laden-Schema.
 
-- Doppelschutz: Laeuft aus demselben Konzept (gleicher Schluessel `konzept_sha`) noch ein Auftrag (die juengste
+- Doppelschutz: Laeuft aus demselben Konzept (gleicher Schluessel `konzept_sha`) noch ein Auftrag (irgendeine
   bestaetigte Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine
   neue Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
   `offen`/`wird_uebergeben`, hoechstens OFFEN_MAX offen. Beides laeuft unter einer Beratungssperre je Schema.
 - Schluessel (`schluessel`): der Hash ueber den Inhalt des Konzepts ohne `firma` und `marke`, dazu die Marke des
   Auftrags, wenn es nicht die des Ladens ist. Er haengt also nicht daran, auf welchem Weg die Marke ankam (ohne
   `firma`, mit `firma` aus der Datei oder mit `marke` aus Rowboat). Fuer ein Konzept ohne `firma` ist er byte-gleich
-  zum Hash von vor Welle 1c. Zeilen von davor mit einer `firma` tragen den Hash samt `firma`; der wird fuer die Marke
-  des Ladens mit gefragt (nie gespeichert).
+  zum Hash von vor Welle 1c. Zeilen von davor mit einer `firma` tragen den Hash samt `firma`; fuer die Marke des
+  Ladens werden die alten Hashes mit gefragt (nie gespeichert), s. `schluessel`.
 - Marke (Welle 1c): `marke_des_auftrags` bestimmt sie bei der Annahme und bei jedem Ja neu. Die Freigabeliste
   MARKETING_MANDANTEN_ERLAUBT gilt NUR fuer das Feld `marke`, das Rowboat-Auftraege aus der aktiven Marke der App
   setzt, nie fuer eine `firma` aus dem Konzept (die Konzeptdatei schreibt das Modell). Ohne `marke` gilt fuer `firma`
@@ -129,15 +129,23 @@ def schluessel(konzept: dict, marke: str) -> tuple[str, ...]:
     """Die Schluessel des Doppelschutzes fuer ein (bereinigtes) Konzept und die Marke des Auftrags (aus
     `marke_des_auftrags`). Der erste wird gespeichert und geht ins Auftragsbuch: der Hash ueber das Konzept ohne
     `firma` und `marke`, fuer eine andere Marke als die des Ladens mit dieser Marke als `marke`. Fuer die Marke des
-    Ladens folgt, wenn er anders ist, der Hash von vor Welle 1c (samt `firma`): so wurden die Zeilen von davor
-    gespeichert, und nur fuer die Marke des Ladens gab es sie."""
+    Ladens folgen die Hashes von vor Welle 1c (samt `firma`), soweit sie anders sind: so wurden die Zeilen von davor
+    gespeichert, und nur fuer die Marke des Ladens gab es sie. Gefragt werden die `firma` dieses Konzepts, `firma`
+    gleich MARKETING_MANDANT in der eingetragenen Schreibweise und `firma: ""` (vor Welle 1c wie keine Firma
+    angenommen): hoechstens vier Schluessel. Andere alte Schreibweisen (Leerzeichen oder BOM am Rand, nur
+    Leerzeichen) findet nur der Weg mit genau dieser `firma` (Runbook, Video-Uebergaben)."""
     inhalt = {k: v for k, v in konzept.items() if k not in ("firma", "marke")}
-    if marke != os.environ.get("MARKETING_MANDANT", "").strip():
+    laden = os.environ.get("MARKETING_MANDANT", "").strip()
+    if marke != laden:
         inhalt["marke"] = marke
         return (video_konzept.block_hash(inhalt),)
-    neu = video_konzept.block_hash(inhalt)
-    alt = video_konzept.block_hash({k: v for k, v in konzept.items() if k != "marke"})
-    return (neu,) if alt == neu else (neu, alt)
+    schl = [video_konzept.block_hash(inhalt)]
+    eigene = {k: v for k, v in konzept.items() if k != "marke"}
+    for alt in (eigene, {**inhalt, "firma": laden}, {**inhalt, "firma": ""}):
+        h = video_konzept.block_hash(alt)
+        if h not in schl:
+            schl.append(h)
+    return tuple(schl)
 
 
 def _schluessel_der_zeile(konzept, gespeichert: str) -> list[str]:
@@ -152,21 +160,25 @@ def _schluessel_der_zeile(konzept, gespeichert: str) -> list[str]:
 
 
 def _laeuft(conn, *shas: str) -> str | None:
-    """Volle id des Auftrags der juengsten bestaetigten Uebergabe mit einem dieser Schluessel, wenn er noch laeuft;
-    sonst None. Das Auftragsbuch wird nur gefragt, wenn es eine solche Uebergabe gibt."""
-    z = conn.execute("select auftrag_id from video_uebergabe where konzept_sha = any(%s) and status = 'bestaetigt' "
-                     "and auftrag_id is not null order by entschieden_am desc limit 1", (list(shas),)).fetchone()
-    if z is None:
+    """Volle id eines noch laufenden Auftrags aus einer bestaetigten Uebergabe mit einem dieser Schluessel (bei
+    mehreren der juengsten Uebergabe), sonst None. Jede gefundene Uebergabe zaehlt, nicht nur die juengste: eine alte
+    Zeile kann noch laufen, waehrend eine neuere unter einem anderen Schluessel fertig ist. Das Auftragsbuch wird nur
+    gefragt, wenn es eine solche Uebergabe gibt."""
+    zeilen = conn.execute("select auftrag_id from video_uebergabe where konzept_sha = any(%s) "
+                          "and status = 'bestaetigt' and auftrag_id is not null "
+                          "order by entschieden_am desc nulls last", (list(shas),)).fetchall()
+    if not zeilen:
         return None
-    aid = str(z["auftrag_id"])
 
     def q(sql, params=()):
         cur = conn.execute(sql, params)
         return cur.fetchall() if cur.description else []
 
-    for a in auftrag_buch.eigene(q, _laden(), list(LAUFENDE_STAENDE)):
-        if isinstance(a, dict) and str(a.get("id")) == aid:
-            return aid
+    laufend = {str(a.get("id")) for a in auftrag_buch.eigene(q, _laden(), list(LAUFENDE_STAENDE))
+               if isinstance(a, dict)}
+    for z in zeilen:
+        if str(z["auftrag_id"]) in laufend:
+            return str(z["auftrag_id"])
     return None
 
 

@@ -145,6 +145,11 @@ def _schluessel_laden(k):
     return video_konzept.block_hash({f: w for f, w in k.items() if f not in ("firma", "marke")})
 
 
+def _alt_mit_firma(k, firma):
+    """Der Hash, den 192f1af fuer dieses Konzept mit genau dieser `firma` gespeichert haette."""
+    return video_konzept.block_hash({**{f: w for f, w in k.items() if f not in ("firma", "marke")}, "firma": firma})
+
+
 def rumpf(k=None, **ueber):
     """Rumpf wie ihn der Dienst baut: die Angaben oben stammen aus dem Konzept."""
     k = konzept() if k is None else k
@@ -163,7 +168,7 @@ def test_gueltig_legt_an_und_bestaetigt_sofort(client, buch):
     # Schluessel des Doppelschutzes: fuer die Laden-Marke der Hash ohne `firma`; der Hash von vor Welle 1c (mit
     # `firma`) wird dazu gefragt, damit alte Zeilen erkannt werden.
     assert sha == _schluessel_laden(konzept())
-    assert buch.frueher == [(video_konzept.block_hash(konzept()),)]
+    assert buch.frueher == [(video_konzept.block_hash(konzept()), _alt_mit_firma(konzept(), ""))]
     assert buch.bestaetigungen == [(UID, "rowboat", (), {"ablehnung_verwirft": True})]   # volle id der Uebergabe
 
 
@@ -835,7 +840,36 @@ def test_schluessel_haengt_nicht_am_weg_der_marke(client, buch, monkeypatch):
     assert status == [200, 409, 409, 409, 200, 409]
     (_, laden), (_, markeb) = buch.anlegen
     assert laden == _schluessel_laden(konzept()) and markeb != laden
-    assert buch.frueher == [(), ()]                    # ohne `firma` gibt es keinen anderen alten Hash
+    # Fuer die Laden-Marke werden die alten Hashes mit `firma` gleich MARKETING_MANDANT und mit `firma: ""` gefragt;
+    # fuer eine andere Marke gab es vor Welle 1c keine Zeilen.
+    assert buch.frueher == [(_alt_mit_firma(konzept(), "vibemind"), _alt_mit_firma(konzept(), "")), ()]
+
+
+@pytest.mark.parametrize("mandant", ["vibemind", "VibeMind"])
+def test_schluessel_wenige_und_ohne_zusammenfall(monkeypatch, mandant):
+    # Hoechstens vier Schluessel je Abfrage (Laden-Marke), genau einer fuer jede andere Marke; Marken und Konzepte
+    # fallen nie zusammen.
+    monkeypatch.setenv("MARKETING_MANDANT", mandant)
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    a, b = konzept(), konzept(hook="Ein anderer Hook?")
+    for k in (a, b):
+        wege = [_ohne_firma(), konzept(firma=mandant), konzept(firma=mandant.lower(), marke=mandant.lower()),
+                konzept(firma=" " + mandant), konzept(firma="")]
+        wege = [{**w, "hook": k["hook"]} for w in wege]
+        laden = [video_uebergabe.schluessel(video_konzept.bereinigen(w), mandant) for w in wege]
+        assert all(1 <= len(s) <= 4 and len(set(s)) == len(s) for s in laden)
+        assert len({s[0] for s in laden}) == 1                           # ein Schluessel, gleich welcher Weg
+        assert all(set(s[1:]) >= {_alt_mit_firma(k, mandant), _alt_mit_firma(k, "")} for s in laden)
+        fremd = [video_uebergabe.schluessel(video_konzept.bereinigen({**konzept(firma=m, marke=m), "hook": k["hook"]}),
+                                            m) for m in ("markeb", "acme")]
+        assert all(len(s) == 1 for s in fremd) and fremd[0] != fremd[1]
+        alle_laden = {h for s in laden for h in s}
+        assert not alle_laden & {s[0] for s in fremd}
+    sa = {h for w in (_ohne_firma(), konzept(firma="")) for h in video_uebergabe.schluessel(
+        video_konzept.bereinigen(w), mandant)}
+    sb = {h for w in (_ohne_firma(hook=b["hook"]), konzept(firma="", hook=b["hook"])) for h in
+          video_uebergabe.schluessel(video_konzept.bereinigen(w), mandant)}
+    assert not sa & sb                                                   # zwei Konzepte teilen keinen Schluessel
 
 
 def test_compose_gibt_die_marketing_anzeige_weiter():

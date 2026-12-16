@@ -4423,10 +4423,28 @@ diesem Laden noch nicht eingerichtet.“).
      gestrichen, verwirft es ihre offenen Übergaben. Einträge, die kein Kurzname sind, zählen nicht (Warnzeile im
      Log, ohne den Wert). Reihenfolge: Sales vor Rowboat-Aufträge ausrollen (altes Rowboat schickt kein `marke`).
      Doppelschutz: Dasselbe Konzept für dieselbe Marke ist derselbe Auftrag, egal ob es ohne `firma`, mit `firma`
-     oder mit `marke` ankommt. Eine verbleibende Lücke aus der Zeit vor Welle 1c: Stand in der Konzeptdatei die
-     Marke des Ladens mit Leerzeichen am Rand als `firma`, erkennt Sales deren alte Übergabe nicht, wenn dasselbe
-     Konzept mit aktiver Marke kommt. Das gilt, solange die alte Übergabe offen ist (höchstens 24 Stunden, beim
-     Nachholen abgelaufener bis 14 Tage) oder ihr Auftrag läuft.
+     oder mit `marke` ankommt. Übergaben aus der Zeit vor dem Ausrollen erkennt Sales, wenn ihre `firma` fehlte,
+     leer war (`""`) oder genau `MARKETING_MANDANT` in der eingetragenen Schreibweise war.
+     - **Verbleibende Lücke:** Eine alte Übergabe, deren `firma` die Marke des Ladens mit Leerzeichen oder BOM am
+       Rand war (etwa `" vibemind"`) oder nur aus Leerzeichen bestand (etwa `" "`). Kommt dasselbe Konzept **mit
+       aktiver Marke** (Rowboat setzt `marke` und `firma = marke`), entsteht ein zweiter Auftrag. Ohne aktive Marke
+       trägt dieselbe Konzeptdatei dieselbe `firma`, dann greift der Doppelschutz.
+     - **Wie lange:** bis keine solche Übergabe mehr offen ist (höchstens 24 Stunden; abgelaufene holt das
+       Einmal-Skript `nachholen(alte_tage=14)` bis 14 Tage zurück) und ihr Auftrag nicht mehr läuft (Stand `offen`,
+       `in_arbeit`, `werkbank`, `erzeugt` oder `wartet_freigabe`).
+     - **Vor dem Neustart nachsehen** (nur lesend; `<AUFRUF>` ist der übliche psql-Aufruf gegen die Datenbank des
+       Ladens, `<schema>` das Laden-Schema, `<MARKETING_MANDANT>` der eingetragene Wert). Jede Zeile im Ergebnis
+       ist ein solcher Fall; leeres Ergebnis heißt: keine Lücke offen.
+
+           <AUFRUF> -c "select u.id, u.status, u.erstellt_am, u.auftrag_id from <schema>.video_uebergabe u where u.konzept ? 'firma' and not u.konzept ? 'marke' and u.konzept->>'firma' not in ('<MARKETING_MANDANT>', '') and (u.status in ('offen','wird_uebergeben') or (u.status = 'abgelaufen' and u.erstellt_am > now() - interval '14 days') or (u.status = 'bestaetigt' and exists (select 1 from auftrag.auftraege a where a.id = u.auftrag_id and a.stand in ('offen','in_arbeit','werkbank','erzeugt','wartet_freigabe'))))"
+
+       Die Abfrage zeigt auch Übergaben mit einer ganz anderen `firma`; die hat Sales nie angenommen, sie sind keine
+       Lücke. Wer sicher gehen will, wartet mit dem Neustart, bis das Ergebnis leer ist.
+     - **`MARKETING_MANDANT` wird geändert:** Der Schlüssel der Marke des Ladens enthält keinen Markennamen. Ein
+       offenes oder laufendes Konzept der bisherigen Laden-Marke blockiert danach dasselbe Konzept für die neue
+       Laden-Marke. Steht die bisherige Marke danach in `MARKETING_MANDANTEN_ERLAUBT`, erkennt Sales ihre alten
+       Übergaben nicht mehr (ihr Schlüssel enthält jetzt den Namen). Darum nur ändern, wenn keine Übergabe offen ist
+       und kein Auftrag aus ihr läuft (dieselbe Abfrage ohne die Bedingungen zu `firma` und `marke`).
 5. **Den Werkbank-Arbeiter neu starten, bevor die erste Übergabe kommt.** Die Marketing-Dienste auf dem PC aus dem
    neuen vibemind-os-Stand neu starten und prüfen, dass der laufende Prozess ihn hat (der PC läuft aus dem
    Haupt-Checkout, abgekoppelt). Ein altes Programm baut die erste Gliederung nicht eins zu eins aus dem Konzept. Eine

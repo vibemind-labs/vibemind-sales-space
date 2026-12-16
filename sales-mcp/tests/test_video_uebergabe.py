@@ -803,7 +803,8 @@ WEGE = {
     "firma": lambda: konzept(firma="vibemind"),
     "marke": lambda: konzept(firma="vibemind", marke="vibemind"),
 }
-PAARE = [("ohne", "marke"), ("marke", "ohne"), ("firma", "marke"), ("marke", "firma"), ("ohne", "firma")]
+PAARE = [("ohne", "marke"), ("marke", "ohne"), ("firma", "marke"), ("marke", "firma"), ("ohne", "firma"),
+         ("firma", "ohne")]
 
 
 @pytest.fixture
@@ -919,13 +920,97 @@ def test_alte_zeile_bestaetigt_beim_ja_gegen_neue_laufende(annahme, buch):
     assert len(buch.aufrufe) == 1
 
 
-def test_luecke_alte_zeile_mit_firma_mit_leerzeichen(annahme, buch):
+@pytest.mark.parametrize("firma", [" vibemind", "﻿vibemind", " "])
+def test_luecke_alte_zeile_mit_firma_mit_leerzeichen(annahme, buch, firma):
     # Die verbleibende Luecke (im Bericht und im Runbook genannt): eine alte Zeile, deren `firma` die Laden-Marke mit
-    # Leerzeichen am Rand war, hat einen Hash, den kein neuer Weg nachbauen kann. Mit aktiver Marke entsteht dann ein
-    # zweiter Auftrag, solange die alte Zeile offen liegt oder ihr Auftrag laeuft.
-    _alte_zeile("bestaetigt", AID, firma=" vibemind")
+    # Leerzeichen oder BOM am Rand war oder nur aus Leerzeichen bestand, hat einen Hash, den der Weg mit `marke` nicht
+    # nachbauen kann. Dann entsteht ein zweiter Auftrag, solange die alte Zeile offen liegt oder ihr Auftrag laeuft.
+    _alte_zeile("bestaetigt", AID, firma=firma)
     buch.staende[AID] = "werkbank"
     buch.ids = [AID2]
+    assert annahme(WEGE["marke"]()).status_code == 200
+    assert len(buch.aufrufe) == 1
+
+
+@pytest.mark.parametrize("firma", [" vibemind", " "])
+def test_alte_zeile_mit_leerzeichen_auf_dem_weg_mit_firma_erkannt(annahme, buch, firma):
+    # Dieselbe Konzeptdatei ohne aktive Marke traegt dieselbe `firma`: ihr alter Hash wird mit gefragt.
+    _alte_zeile("bestaetigt", AID, firma=firma)
+    buch.staende[AID] = "werkbank"
+    r = annahme(konzept(firma=firma))
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+
+
+@pytest.mark.parametrize("weg", ["marke", "marke_ohne_firma", "ohne"])
+def test_alte_zeile_mit_leerer_firma_wird_erkannt(annahme, buch, weg):
+    # Vor Welle 1c galt `firma: ""` wie keine Firma, der Hash enthielt sie aber.
+    _alte_zeile("bestaetigt", AID, firma="")
+    buch.staende[AID] = "werkbank"
+    k = _ohne_firma(marke="vibemind") if weg == "marke_ohne_firma" else WEGE[weg]()
+    r = annahme(k)
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert buch.aufrufe == []
+
+
+@pytest.mark.parametrize("k", [lambda: konzept(firma="vibemind", marke="vibemind"),
+                               lambda: _ohne_firma(marke="vibemind"), lambda: _ohne_firma()])
+def test_alte_zeile_mit_mandant_in_grossbuchstaben_wird_erkannt(annahme, buch, monkeypatch, k):
+    # MARKETING_MANDANT=VibeMind: alte Zeilen tragen `firma` in genau dieser Schreibweise, der Weg mit `marke` ist klein.
+    monkeypatch.setenv("MARKETING_MANDANT", "VibeMind")
+    _alte_zeile("bestaetigt", AID, firma="VibeMind")
+    buch.staende[AID] = "werkbank"
+    r = annahme(k())
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert buch.aufrufe == []
+
+
+def test_alte_offene_zeile_mit_mandant_in_grossbuchstaben_wird_erkannt(annahme, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "VibeMind")
+    _alte_zeile(firma="VibeMind")
+    r = annahme(konzept(firma="vibemind", marke="vibemind"))
+    assert r.status_code == 409 and r.json() == {"fehler": vu.SATZ_DOPPELT}
+
+
+def _juengere_zeile_fertig(aid):
+    """Eine neuere bestaetigte Zeile mit dem Inhalts-Schluessel, deren Auftrag fertig ist."""
+    server._q("update video_uebergabe set entschieden_am = now() - interval '1 hour' returning id")
+    k = video_konzept.bereinigen(_ohne_firma())
+    server._q("insert into video_uebergabe (konzept, konzept_sha, status, auftrag_id, entschieden_am) "
+              "values (%s::jsonb, %s, 'bestaetigt', %s::uuid, now()) returning id",
+              (json.dumps(k), ALT_OHNE_FIRMA, aid))
+
+
+def test_laeuft_irgendein_auftrag_nicht_nur_der_juengste(annahme, buch):
+    # Beispiel des Pruefers: alte Zeile X (Hash mit `firma`) laeuft noch, neuere Zeile Y (Inhalts-Schluessel) ist fertig.
+    x = _alte_zeile("bestaetigt", AID)
+    _juengere_zeile_fertig(AID2)
+    buch.staende.update({AID: "werkbank", AID2: "fertig"})
+    satz = vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    for k in (WEGE["marke"](), WEGE["ohne"]()):
+        r = annahme(k)
+        assert r.status_code == 409 and r.json()["fehler"] == satz
+    assert buch.aufrufe == []
+    # Das Ja und `laeuft_fuer` sehen es ebenso (eine offene Zeile am Annahme-Weg vorbei).
+    k = video_konzept.bereinigen(_ohne_firma())
+    offen = str(server._q("insert into video_uebergabe (konzept, konzept_sha) values (%s::jsonb, %s) returning id",
+                          (json.dumps(k), "d" * 64))[0]["id"])
+    assert vu.laeuft_fuer(offen) == AID and vu.laeuft_fuer(x) == AID
+    assert vu.bestaetigen(offen, "nachholung", ablehnung_verwirft=True) == ("abgelehnt", satz)
+
+
+def test_laeuft_bei_mehreren_der_juengste(annahme, buch):
+    _alte_zeile("bestaetigt", AID)
+    _juengere_zeile_fertig(AID2)
+    buch.staende.update({AID: "werkbank", AID2: "in_arbeit"})
+    r = annahme(WEGE["marke"]())
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID2[:8])
+
+
+def test_laeuft_gegenprobe_beide_fertig(annahme, buch):
+    _alte_zeile("bestaetigt", AID)
+    _juengere_zeile_fertig(AID2)
+    buch.staende.update({AID: "fertig", AID2: "fertig"})
+    buch.ids = ["0123abcd-0000-4000-8000-000000000003"]
     assert annahme(WEGE["marke"]()).status_code == 200
     assert len(buch.aufrufe) == 1
 
