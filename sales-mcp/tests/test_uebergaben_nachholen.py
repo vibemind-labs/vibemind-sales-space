@@ -81,6 +81,7 @@ def buch(monkeypatch):
     monkeypatch.setattr(auftrag_buch, "anlegen", b)
     monkeypatch.setattr(auftrag_buch, "eigene", b.eigene)
     monkeypatch.setenv("MARKETING_MANDANT", "alpha")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
     monkeypatch.setenv("LADEN_PRAEFIX", "alpha")
     return b
 
@@ -207,6 +208,24 @@ def test_nachholen_skript_fuehrt_nicht_aus_wenn_die_liste_scheitert(buch, monkey
     aus = capsys.readouterr().out
     assert _stand() == vorher and buch.aufrufe == []           # nichts nachgeholt
     assert skript.SATZ_NICHT_AUSGEFUEHRT in aus and "Auftragsbuch weg" not in aus
+
+
+def test_nachholen_prueft_liste_erneut(buch, monkeypatch):
+    # Welle 1c: angenommen, als der Laden fuer markeb freigegeben war; beim Nachholen ist die Liste leer.
+    # Die Marke steht im Feld `marke`, das Rowboat-Auftraege aus der aktiven Marke setzt.
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    k = video_konzept.bereinigen(konzept(firma="markeb", marke="markeb"))
+    assert k["marke"] == "markeb"
+    assert vu.marke_des_auftrags(k) == ("markeb", None)
+    kennung = _roh(k)
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "")
+    satz = vu.SATZ_MARKE_NICHT_FREI.format(marke="markeb")
+    assert satz not in vu.SAETZE_LADEN                          # liegt am Konzept: die Uebergabe wird verworfen
+    (e,) = vu.nachholen()
+    assert (e["kennung8"], e["ergebnis"], e["satz"]) == (kennung[:8], "abgelehnt", satz)
+    (z,) = _stand()
+    assert z["status"] == "verworfen" and z["fehler"] == satz and z["auftrag_id"] is None
+    assert buch.aufrufe == []
 
 
 def test_nachholen_skript_hilfe_nennt_die_reihenfolge(capsys):

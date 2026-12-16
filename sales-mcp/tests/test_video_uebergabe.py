@@ -73,6 +73,7 @@ def buch(monkeypatch):
     monkeypatch.setattr(auftrag_buch, "anlegen", b)
     monkeypatch.setattr(auftrag_buch, "eigene", b.eigene)
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
     return b
 
@@ -232,7 +233,9 @@ def test_ja_legt_auftrag_an_und_setzt_bestaetigt(buch):
     (laden, mandant, bart, eingabe), = buch.aufrufe
     assert (laden, mandant, bart) == ("ivan", "fin2gether", "video")
     assert eingabe["von"] == "rowboat" and eingabe["konzept"] == konzept()
-    assert eingabe["konzept_sha"] == video_konzept.block_hash(konzept()) and eingabe["uebergabe"] == kennung
+    # Ins Auftragsbuch geht der Schluessel des Doppelschutzes: fuer die Laden-Marke der Hash ohne `firma`.
+    ohne_firma = {k: v for k, v in konzept().items() if k != "firma"}
+    assert eingabe["konzept_sha"] == video_konzept.block_hash(ohne_firma) and eingabe["uebergabe"] == kennung
     assert eingabe["beschreibung"] == "Wer früh antwortet, gewinnt.\n\nJetzt anfragen."
     z = zeile(kennung)
     assert z["status"] == "bestaetigt" and str(z["auftrag_id"]) == AID
@@ -640,6 +643,377 @@ def test_log_doppelschutz_nennt_den_auftrag_nicht_als_uebergabe(buch, caplog):
         vorbereiten()
     zeilen = [r.getMessage() for r in caplog.records if "status=laeuft" in r.getMessage()]
     assert zeilen and all(f"auftrag={aid[:8]}" in z and "id=" not in z for z in zeilen)
+
+
+# --- Welle 1c: die Marke aus dem Auftrag, wenn der Laden freigegeben ist -------------------------------------------
+# Korrektur "Herkunft der Marke": die Freigabeliste gilt nur fuer das Feld `marke`, das Rowboat-Auftraege aus der
+# aktiven Marke der App setzt. Ohne `marke` gilt fuer `firma` die Regel von vor Welle 1c, die Liste wird nie gelesen.
+
+@pytest.fixture
+def marken(monkeypatch):
+    """Laden-Marke vibemind; freigegebene Marken setzt jeder Test selbst (leer = nur die Laden-Marke)."""
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
+    return lambda liste: monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", liste)
+
+
+def _ohne_firma(**ueber):
+    k = konzept(**ueber)
+    del k["firma"]
+    return k
+
+
+def test_marke_ohne_firma_ist_laden(marken):
+    assert vu.marke_des_auftrags(_ohne_firma()) == ("vibemind", None)
+    assert vu.marke_des_auftrags(konzept(firma="  ")) == ("vibemind", None)
+    assert vu.marke_des_auftrags(konzept(firma="\ufeffvibemind\u00a0")) == ("vibemind", None)   # wie vor Welle 1c
+
+
+def test_firma_ohne_feld_marke_liest_die_liste_nie(marken, caplog):
+    # Der Befund: ohne Feld `marke` legt eine `firma` aus der Liste keinen Auftrag fuer diese Marke an.
+    marken("markeb, Marke_B")                                         # ein ungueltiger Eintrag: gelesen = Warnzeile
+    with caplog.at_level(logging.DEBUG, logger="sales-ui"):
+        for firma in ("markeb", " MarkeB ", "VibeMind", "acme"):
+            assert vu.marke_des_auftrags(konzept(firma=firma)) == (None, vu.SATZ_FIRMA)
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_marke_aus_liste(marken):
+    marken("markeb, acme")
+    assert vu.marke_des_auftrags(_ohne_firma(marke="markeb")) == ("markeb", None)
+    assert vu.marke_des_auftrags(konzept(firma="acme", marke="acme")) == ("acme", None)
+    assert vu.marke_des_auftrags(_ohne_firma(marke="vibemind")) == ("vibemind", None)    # die Laden-Marke gilt immer
+
+
+def test_marke_mit_gleicher_firma(marken):
+    marken("markeb")
+    assert vu.marke_des_auftrags(konzept(firma="markeb", marke="markeb")) == ("markeb", None)
+
+
+@pytest.mark.parametrize("firma", ["Acme", "acme", "MarkeB", " markeb", "vibemind"])
+def test_marke_und_abweichende_firma(marken, firma):
+    # Widerspruch zwischen den beiden Feldern: ablehnen, nicht eins von beiden nehmen.
+    marken("markeb, acme")
+    assert vu.marke_des_auftrags(konzept(firma=firma, marke="markeb")) == (None, vu.SATZ_FIRMA)
+
+
+def test_marke_gross_geschrieben(marken, monkeypatch):
+    # Das Feld `marke` wird weder getrimmt noch klein geschrieben; nur die Laden-Marke vergleicht ohne Gross/klein.
+    marken("markeb, acme")
+    for marke in (" markeb ", "MARKEB", "MarkeB", "\ufeffmarkeb"):
+        assert vu.marke_des_auftrags(_ohne_firma(marke=marke)) == (None, vu.SATZ_FIRMA)
+    monkeypatch.setenv("MARKETING_MANDANT", "VibeMind")
+    assert vu.marke_des_auftrags(_ohne_firma(marke="vibemind")) == ("VibeMind", None)
+
+
+def test_marke_nicht_frei(marken):
+    assert vu.marke_des_auftrags(_ohne_firma(marke="markeb")) == (
+        None, "Dieser Laden ist für die Marke markeb nicht freigegeben.")
+    assert vu.SATZ_MARKE_NICHT_FREI == "Dieser Laden ist für die Marke {marke} nicht freigegeben."
+    marken("acme")
+    assert vu.marke_des_auftrags(konzept(firma="markeb", marke="markeb")) == (
+        None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markeb"))
+
+
+def test_marke_gleich_laden_ohne_liste(marken):
+    assert vu.marke_des_auftrags(konzept(firma="vibemind", marke="vibemind")) == ("vibemind", None)
+
+
+@pytest.mark.parametrize("marke", ["Marke B", "", 7, " markeb ", "MARKEB", None, ["markeb"]])
+def test_marke_kein_kurzname(marken, marke):
+    marken("markeb")
+    gefunden, satz = vu.marke_des_auftrags(_ohne_firma(marke=marke))
+    assert (gefunden, satz) == (None, vu.SATZ_FIRMA)
+    assert "Marke B" not in satz                                      # der freie Text steht nicht im Satz
+
+
+# Zu kurz, Unterstrich, Ziffer vorn, zu lang, Kelvinzeichen (wird klein zu "k"), U+0085 (trimmt JavaScript nicht).
+@pytest.mark.parametrize("marke", ["marke_b", "m", "1markeb", "a" * 32, "marKeb", "\x85markeb", "markeb\n"])
+def test_marke_kurzname_grenzen(marken, marke):
+    marken("markeb")
+    assert vu.marke_des_auftrags(_ohne_firma(marke=marke)) == (None, vu.SATZ_FIRMA)
+    marken("a" * 31)
+    assert vu.marke_des_auftrags(_ohne_firma(marke="a" * 31)) == ("a" * 31, None)    # 31 Zeichen sind die Obergrenze
+
+
+def test_liste_mit_ungueltigem_eintrag(marken, caplog):
+    marken("markeb, Marke_B,")
+    with caplog.at_level(logging.DEBUG, logger="sales-ui"):
+        assert vu.marke_des_auftrags(_ohne_firma(marke="markeb")) == ("markeb", None)
+    warnungen = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnungen) == 1 and "MARKETING_MANDANTEN_ERLAUBT" in warnungen[0].getMessage()
+    assert "Marke_B" not in caplog.text and "marke_b" not in caplog.text
+    marken("MarkeC")                                                  # Grossbuchstaben in der Liste: kein Kurzname
+    assert vu.marke_des_auftrags(_ohne_firma(marke="markec")) == (None, vu.SATZ_MARKE_NICHT_FREI.format(marke="markec"))
+
+
+def test_ohne_laden_marke(marken, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "")
+    marken("markeb")
+    assert vu.marke_des_auftrags(konzept(firma="markeb", marke="markeb")) == (None, vu.SATZ_KEINE_FIRMA)
+    assert vu.marke_des_auftrags(_ohne_firma()) == (None, vu.SATZ_KEINE_FIRMA)
+
+
+def test_ja_fuer_die_marke_aus_dem_feld(buch, monkeypatch):
+    # Das echte Ja: die Marke kommt aus dem gespeicherten Feld `marke`, nicht aus `firma` allein.
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    monkeypatch.setenv("LADEN_PRAEFIX", "laden1")
+    k = video_konzept.bereinigen(konzept(firma="markeb", marke="markeb"))
+    assert k["marke"] == "markeb"                                     # das Feld bleibt im gespeicherten Konzept
+    assert vu.anlegen(k, video_konzept.block_hash(k)).satz is None
+    assert vu.bestaetigen(eine_id(), "rowboat")[0] == "ok"
+    (laden, mandant, art, eingabe), = buch.aufrufe
+    assert (laden, mandant, art) == ("laden1", "markeb", "video") and eingabe["konzept"]["marke"] == "markeb"
+
+
+def test_ja_firma_aus_der_liste_ohne_feld_marke_legt_nichts_an(buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    vorbereiten(firma="markeb")
+    assert vu.bestaetigen(eine_id(), "rowboat", ablehnung_verwirft=True) == ("abgelehnt", vu.SATZ_FIRMA)
+    assert buch.aufrufe == [] and zeile()["status"] == "verworfen"
+
+
+def test_dasselbe_konzept_fuer_zwei_marken_sind_zwei_auftraege(buch, monkeypatch):
+    # Der Schluessel des Doppelschutzes umfasst die Marke des Auftrags: dasselbe Konzept fuer zwei Marken sind zwei
+    # Auftraege.
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    buch.ids = [AID, "0123abce-0000-4000-8000-000000000002"]
+    for marke in ("markeb", "acme"):
+        k = video_konzept.bereinigen(konzept(firma=marke, marke=marke))
+        anlage = vu.anlegen(k, *vu.schluessel(k, marke))
+        assert anlage.satz is None
+        assert vu.bestaetigen(anlage.kennung, "rowboat")[0] == "ok"
+    assert [a[1] for a in buch.aufrufe] == ["markeb", "acme"]
+    k = video_konzept.bereinigen(konzept(firma="markeb", marke="markeb"))
+    assert vu.anlegen(k, *vu.schluessel(k, "markeb")).laeuft == AID   # dieselbe Marke noch einmal: Doppelschutz
+
+
+# --- Korrektur Doppelschutz: der Schluessel haengt am Inhalt und an der Marke des Auftrags, nicht am Weg -----------
+# Dasselbe Konzept fuer die Marke des Ladens kommt auf drei Wegen an: ohne `firma` (Konzeptdatei ohne Firma, keine
+# aktive Marke), mit `firma` gleich der Laden-Marke (aus der Datei) oder mit `marke` (Rowboat setzt dann auch `firma`
+# gleich). Alle drei sind derselbe Auftrag. Die Annahme laeuft hier echt (ui.app), nur das Auftragsbuch ist ersetzt.
+
+URL = "/api/auftraege/video"
+# Hash von 192f1af (vor Welle 1c) fuer `konzept()` ohne `firma`, mit dem damaligen Code berechnet: bleibt der Schluessel.
+ALT_OHNE_FIRMA = "0e6fba40132942116a154b5ff34af39703bb0049f8e5759d3b4747a540536579"
+# Ebenso fuer `konzept(firma="vibemind")`: so stehen Zeilen von vor Welle 1c mit einer `firma` in der Tabelle.
+ALT_MIT_FIRMA = "998ef9405c4d4656ce9d9de60ab663d783776916c6546fef502c526add886c34"
+
+WEGE = {
+    "ohne": lambda: _ohne_firma(),
+    "firma": lambda: konzept(firma="vibemind"),
+    "marke": lambda: konzept(firma="vibemind", marke="vibemind"),
+}
+PAARE = [("ohne", "marke"), ("marke", "ohne"), ("firma", "marke"), ("marke", "firma"), ("ohne", "firma"),
+         ("firma", "ohne")]
+
+
+@pytest.fixture
+def annahme(buch, marken, monkeypatch):
+    """POST /api/auftraege/video ueber die echte Annahme; nur die Pruefung des Rowboat-Schluessels ist ersetzt."""
+    from starlette.testclient import TestClient
+    import ui
+    import ui_freigabe_api
+    monkeypatch.setattr(ui_freigabe_api, "_herkunft", lambda request: "rowboat")
+    monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
+    monkeypatch.delenv(vu.MARKETING_ANZEIGE_ENV, raising=False)
+    client = TestClient(ui.app, headers={"host": "127.0.0.1:8791"})
+
+    def schicken(k):
+        rumpf = {"thema": k["thema"], "minuten": k["minuten"], "zielgruppe": k["zielgruppe"],
+                 "beschreibung": video_konzept.beschreibung_aus(k), "konzept": k}
+        return client.post(URL, json=rumpf, headers={"Authorization": "Bearer egal"})
+    return schicken
+
+
+def _anzahl():
+    return server._q("select count(*) as n from video_uebergabe")[0]["n"]
+
+
+@pytest.mark.parametrize("erst,dann", PAARE)
+def test_doppelschutz_laeuft_auf_jedem_weg_der_laden_marke(annahme, buch, erst, dann):
+    assert annahme(WEGE[erst]()).status_code == 200
+    r = annahme(WEGE[dann]())
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert len(buch.aufrufe) == 1 and _anzahl() == 1
+
+
+@pytest.mark.parametrize("erst,dann", PAARE)
+def test_doppelschutz_offen_auf_jedem_weg_der_laden_marke(annahme, buch, erst, dann):
+    buch.ablehnung = TAGESGRENZE
+    assert annahme(WEGE[erst]()).status_code == 429                     # die Uebergabe bleibt offen
+    r = annahme(WEGE[dann]())
+    assert r.status_code == 409 and r.json() == {"fehler": vu.SATZ_DOPPELT}
+    assert _anzahl() == 1
+    buch.ablehnung = None                                               # der Bote holt die eine nach
+    assert [e["ergebnis"] for e in vu.nachholen()] == ["ok"] and len(buch.aufrufe) == 1
+
+
+@pytest.mark.parametrize("weg", sorted(WEGE))
+def test_schluessel_der_laden_marke_ist_der_von_vor_welle_1c(annahme, buch, weg):
+    # Gespeichert, beim Ja neu gebaut und ins Auftragsbuch gegeben: auf jedem Weg derselbe Wert, und der ist
+    # byte-gleich zum Hash von 192f1af fuer das Konzept ohne `firma` und ohne `marke`.
+    assert annahme(WEGE[weg]()).status_code == 200
+    assert zeile()["konzept_sha"] == ALT_OHNE_FIRMA
+    assert buch.aufrufe[0][3]["konzept_sha"] == ALT_OHNE_FIRMA
+    assert video_konzept.block_hash(video_konzept.bereinigen(_ohne_firma())) == ALT_OHNE_FIRMA
+
+
+def test_andere_marke_anderer_schluessel(annahme, buch, marken):
+    marken("markeb")
+    buch.ids = [AID, AID2]
+    assert annahme(_ohne_firma()).status_code == 200
+    r = annahme(konzept(firma="markeb", marke="markeb"))
+    assert r.status_code == 200 and r.json()["marke"] == "markeb"
+    assert [a[1] for a in buch.aufrufe] == ["vibemind", "markeb"]
+    laden, markeb = (z["konzept_sha"] for z in server._q("select konzept_sha from video_uebergabe order by erstellt_am"))
+    assert laden == ALT_OHNE_FIRMA and markeb != laden
+    assert buch.aufrufe[1][3]["konzept_sha"] == markeb                 # beim Ja neu gebaut: gleich dem gespeicherten
+    r = annahme(_ohne_firma(marke="markeb"))                            # dieselbe Marke ohne `firma`: Doppelschutz
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID2[:8])
+    assert len(buch.aufrufe) == 2
+
+
+def _alte_zeile(status="offen", auftrag=None, firma="vibemind", stunden=0):
+    """Eine Zeile, wie sie 192f1af gespeichert hat: Hash ueber das Konzept samt `firma`."""
+    k = video_konzept.bereinigen(konzept(firma=firma))
+    return str(server._q("insert into video_uebergabe (konzept, konzept_sha, status, auftrag_id, erstellt_am, "
+                         "entschieden_am) values (%s::jsonb, %s, %s, %s::uuid, now() - make_interval(hours => %s), "
+                         "case when %s then now() end) returning id",
+                         (json.dumps(k), video_konzept.block_hash(k), status, auftrag, stunden,
+                          status != "offen"))[0]["id"])
+
+
+@pytest.mark.parametrize("weg", ["firma", "marke"])
+def test_alte_zeile_mit_firma_die_laeuft_wird_erkannt(annahme, buch, weg):
+    alt = _alte_zeile("bestaetigt", AID)
+    assert zeile(alt)["konzept_sha"] == ALT_MIT_FIRMA
+    buch.staende[AID] = "werkbank"
+    r = annahme(WEGE[weg]())
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert buch.aufrufe == [] and _anzahl() == 1
+
+
+@pytest.mark.parametrize("weg", ["firma", "marke"])
+def test_alte_offene_zeile_mit_firma_wird_erkannt(annahme, buch, weg):
+    _alte_zeile()
+    r = annahme(WEGE[weg]())
+    assert r.status_code == 409 and r.json() == {"fehler": vu.SATZ_DOPPELT}
+    assert buch.aufrufe == [] and _anzahl() == 1
+
+
+def test_alte_abgelaufene_zeile_neben_einer_neuen_offenen(annahme, buch):
+    alt = _alte_zeile("abgelaufen", stunden=48)
+    buch.ablehnung = TAGESGRENZE
+    assert annahme(WEGE["marke"]()).status_code == 429                  # neue Zeile, neuer Schluessel, offen
+    buch.ablehnung = None
+    ergebnisse = vu.nachholen(alte_tage=14)
+    assert [(e["kennung8"], e["ergebnis"]) for e in ergebnisse][0] == (alt[:8], "doppelt")
+    assert zeile(alt)["status"] == "abgelaufen" and len(buch.aufrufe) == 1
+
+
+def test_alte_zeile_bestaetigt_beim_ja_gegen_neue_laufende(annahme, buch):
+    # Eine alte offene Zeile (Hash mit `firma`) wird nachgeholt, waehrend derselbe Auftrag schon auf neuem Weg laeuft.
+    alt = _alte_zeile(stunden=30)                                       # ueber 24 h: die Annahme sieht sie nicht mehr
+    assert annahme(WEGE["marke"]()).status_code == 200
+    (e,) = vu.nachholen(alte_tage=14)
+    assert (e["kennung8"], e["ergebnis"]) == (alt[:8], "abgelehnt") and e["satz"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert len(buch.aufrufe) == 1
+
+
+@pytest.mark.parametrize("firma", [" vibemind", "\ufeffvibemind", " "])
+def test_luecke_alte_zeile_mit_firma_mit_leerzeichen(annahme, buch, firma):
+    # Die verbleibende Luecke (im Bericht und im Runbook genannt): eine alte Zeile, deren `firma` die Laden-Marke mit
+    # Leerzeichen oder BOM am Rand war oder nur aus Leerzeichen bestand, hat einen Hash, den der Weg mit `marke` nicht
+    # nachbauen kann. Dann entsteht ein zweiter Auftrag, solange die alte Zeile offen liegt oder ihr Auftrag laeuft.
+    _alte_zeile("bestaetigt", AID, firma=firma)
+    buch.staende[AID] = "werkbank"
+    buch.ids = [AID2]
+    assert annahme(WEGE["marke"]()).status_code == 200
+    assert len(buch.aufrufe) == 1
+
+
+@pytest.mark.parametrize("firma", [" vibemind", " "])
+def test_alte_zeile_mit_leerzeichen_auf_dem_weg_mit_firma_erkannt(annahme, buch, firma):
+    # Dieselbe Konzeptdatei ohne aktive Marke traegt dieselbe `firma`: ihr alter Hash wird mit gefragt.
+    _alte_zeile("bestaetigt", AID, firma=firma)
+    buch.staende[AID] = "werkbank"
+    r = annahme(konzept(firma=firma))
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+
+
+@pytest.mark.parametrize("weg", ["marke", "marke_ohne_firma", "ohne"])
+def test_alte_zeile_mit_leerer_firma_wird_erkannt(annahme, buch, weg):
+    # Vor Welle 1c galt `firma: ""` wie keine Firma, der Hash enthielt sie aber.
+    _alte_zeile("bestaetigt", AID, firma="")
+    buch.staende[AID] = "werkbank"
+    k = _ohne_firma(marke="vibemind") if weg == "marke_ohne_firma" else WEGE[weg]()
+    r = annahme(k)
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert buch.aufrufe == []
+
+
+@pytest.mark.parametrize("k", [lambda: konzept(firma="vibemind", marke="vibemind"),
+                               lambda: _ohne_firma(marke="vibemind"), lambda: _ohne_firma()])
+def test_alte_zeile_mit_mandant_in_grossbuchstaben_wird_erkannt(annahme, buch, monkeypatch, k):
+    # MARKETING_MANDANT=VibeMind: alte Zeilen tragen `firma` in genau dieser Schreibweise, der Weg mit `marke` ist klein.
+    monkeypatch.setenv("MARKETING_MANDANT", "VibeMind")
+    _alte_zeile("bestaetigt", AID, firma="VibeMind")
+    buch.staende[AID] = "werkbank"
+    r = annahme(k())
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    assert buch.aufrufe == []
+
+
+def test_alte_offene_zeile_mit_mandant_in_grossbuchstaben_wird_erkannt(annahme, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "VibeMind")
+    _alte_zeile(firma="VibeMind")
+    r = annahme(konzept(firma="vibemind", marke="vibemind"))
+    assert r.status_code == 409 and r.json() == {"fehler": vu.SATZ_DOPPELT}
+
+
+def _juengere_zeile_fertig(aid):
+    """Eine neuere bestaetigte Zeile mit dem Inhalts-Schluessel, deren Auftrag fertig ist."""
+    server._q("update video_uebergabe set entschieden_am = now() - interval '1 hour' returning id")
+    k = video_konzept.bereinigen(_ohne_firma())
+    server._q("insert into video_uebergabe (konzept, konzept_sha, status, auftrag_id, entschieden_am) "
+              "values (%s::jsonb, %s, 'bestaetigt', %s::uuid, now()) returning id",
+              (json.dumps(k), ALT_OHNE_FIRMA, aid))
+
+
+def test_laeuft_irgendein_auftrag_nicht_nur_der_juengste(annahme, buch):
+    # Beispiel des Pruefers: alte Zeile X (Hash mit `firma`) laeuft noch, neuere Zeile Y (Inhalts-Schluessel) ist fertig.
+    x = _alte_zeile("bestaetigt", AID)
+    _juengere_zeile_fertig(AID2)
+    buch.staende.update({AID: "werkbank", AID2: "fertig"})
+    satz = vu.SATZ_LAEUFT.format(kurz=AID[:8])
+    for k in (WEGE["marke"](), WEGE["ohne"]()):
+        r = annahme(k)
+        assert r.status_code == 409 and r.json()["fehler"] == satz
+    assert buch.aufrufe == []
+    # Das Ja und `laeuft_fuer` sehen es ebenso (eine offene Zeile am Annahme-Weg vorbei).
+    k = video_konzept.bereinigen(_ohne_firma())
+    offen = str(server._q("insert into video_uebergabe (konzept, konzept_sha) values (%s::jsonb, %s) returning id",
+                          (json.dumps(k), "d" * 64))[0]["id"])
+    assert vu.laeuft_fuer(offen) == AID and vu.laeuft_fuer(x) == AID
+    assert vu.bestaetigen(offen, "nachholung", ablehnung_verwirft=True) == ("abgelehnt", satz)
+
+
+def test_laeuft_bei_mehreren_der_juengste(annahme, buch):
+    _alte_zeile("bestaetigt", AID)
+    _juengere_zeile_fertig(AID2)
+    buch.staende.update({AID: "werkbank", AID2: "in_arbeit"})
+    r = annahme(WEGE["marke"]())
+    assert r.status_code == 409 and r.json()["fehler"] == vu.SATZ_LAEUFT.format(kurz=AID2[:8])
+
+
+def test_laeuft_gegenprobe_beide_fertig(annahme, buch):
+    _alte_zeile("bestaetigt", AID)
+    _juengere_zeile_fertig(AID2)
+    buch.staende.update({AID: "fertig", AID2: "fertig"})
+    buch.ids = ["0123abcd-0000-4000-8000-000000000003"]
+    assert annahme(WEGE["marke"]()).status_code == 200
+    assert len(buch.aufrufe) == 1
 
 
 # --- Lesefunktion fuer den Marketing-Chat (db/video-uebergabe.sql) ----------------------------------------------

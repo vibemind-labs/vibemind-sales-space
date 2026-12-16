@@ -19,6 +19,7 @@ os.environ.setdefault("SALES_DB_URL", "postgresql://x:y@127.0.0.1:1/x")
 
 from starlette.testclient import TestClient  # noqa: E402
 
+import auftrag_buch  # noqa: E402
 import freigabe_eingang as fe  # noqa: E402
 import server  # noqa: E402
 import ui  # noqa: E402
@@ -44,6 +45,7 @@ class Buch:
 
     def __init__(self):
         self.anlegen = []
+        self.frueher = []            # die weiteren Schluessel je Anlage (Hash von vor Welle 1c, wenn er anders ist)
         self.buch_aufrufe = []
         self.satz = None             # erzwungene Antwort der Uebergabe (Fehlersatz)
         self.laeuft = None           # erzwungener Doppelschutz: volle id des laufenden Auftrags
@@ -53,6 +55,7 @@ class Buch:
         self.ausfall = None          # Ausnahme in bestaetigen
         self.zustand = None          # Antwort von video_uebergabe.zustand
         self.laeuft_fuer = None      # Antwort von video_uebergabe.laeuft_fuer (volle Auftrags-id)
+        self.bestellen = False       # bestaetigen bestellt wie das echte Ja (video_uebergabe._bestellung)
         self.schluessel = [{"herkunft": "rowboat", "hash": fe._hash(SCHLUESSEL)},
                            {"herkunft": "debugger-claw", "hash": fe._hash(FREMD)}]
 
@@ -66,20 +69,28 @@ class Buch:
             return [{"id": AID}]
         raise AssertionError(f"unerwartete Abfrage: {sql}")
 
-    def vorbereiten(self, konzept, sha):
+    def vorbereiten(self, konzept, sha, *frueher):
         if self.laeuft:
             return video_uebergabe.Anlage("", video_uebergabe.SATZ_LAEUFT.format(kurz=self.laeuft[:8]), self.laeuft)
         if self.satz:
             return video_uebergabe.Anlage("", self.satz, None)
-        if any(s == sha for _, s in self.anlegen):
+        if any(s in (sha, *frueher) for _, s in self.anlegen):
             return video_uebergabe.Anlage("", video_uebergabe.SATZ_DOPPELT, None)
         self.anlegen.append((konzept, sha))
+        self.frueher.append(frueher)
         return video_uebergabe.Anlage(UID, None, None)
 
     def bestaetigen(self, kennung, von, *args, **kw):
         self.bestaetigungen.append((kennung, von, args, kw))
         if self.ausfall:
             raise self.ausfall
+        if self.bestellen:
+            # Wie das echte Ja (ohne Tabelle): die Angaben aus dem gespeicherten Konzept, dann das Auftragsbuch.
+            bestellung, satz = video_uebergabe._bestellung(kennung, self.anlegen[-1][0])
+            if satz:
+                return "abgelehnt", satz
+            aid = auftrag_buch.anlegen(server._q, *bestellung[:2], "video", bestellung[2])
+            return "ok", {"auftrag": aid[:8], "id": aid}
         return self.antwort
 
 
@@ -98,6 +109,7 @@ def buch(monkeypatch):
     monkeypatch.setattr(video_uebergabe, "laeuft_fuer", lambda kennung: b.laeuft_fuer)
     monkeypatch.delenv("MARKETING_ANZEIGE_URL", raising=False)
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
     monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
     monkeypatch.setattr(ui, "UI_BASIS_URL", "http://laden.example:8792")
@@ -128,6 +140,21 @@ def konzept(**ueber):
     return k
 
 
+def _laden_marke():
+    """Die Marke des Ladens, wie sie die Fixture `buch` setzt (MARKETING_MANDANT)."""
+    return os.environ["MARKETING_MANDANT"]
+
+
+def _schluessel_laden(k):
+    """Der Schluessel fuer die Laden-Marke: der Hash ueber das Konzept ohne `firma` und ohne `marke`."""
+    return video_konzept.block_hash({f: w for f, w in k.items() if f not in ("firma", "marke")})
+
+
+def _alt_mit_firma(k, firma):
+    """Der Hash, den 192f1af fuer dieses Konzept mit genau dieser `firma` gespeichert haette."""
+    return video_konzept.block_hash({**{f: w for f, w in k.items() if f not in ("firma", "marke")}, "firma": firma})
+
+
 def rumpf(k=None, **ueber):
     """Rumpf wie ihn der Dienst baut: die Angaben oben stammen aus dem Konzept."""
     k = konzept() if k is None else k
@@ -140,10 +167,13 @@ def rumpf(k=None, **ueber):
 def test_gueltig_legt_an_und_bestaetigt_sofort(client, buch):
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8]}          # ohne MARKETING_ANZEIGE_URL kein Link
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke()}   # ohne MARKETING_ANZEIGE_URL kein Link
     (gespeichert, sha), = buch.anlegen
     assert gespeichert == konzept()
-    assert sha == video_konzept.block_hash(konzept())
+    # Schluessel des Doppelschutzes: fuer die Laden-Marke der Hash ohne `firma`; der Hash von vor Welle 1c (mit
+    # `firma`) wird dazu gefragt, damit alte Zeilen erkannt werden.
+    assert sha == _schluessel_laden(konzept())
+    assert buch.frueher == [(video_konzept.block_hash(konzept()), _alt_mit_firma(konzept(), ""))]
     assert buch.bestaetigungen == [(UID, "rowboat", (), {"ablehnung_verwirft": True})]   # volle id der Uebergabe
 
 
@@ -174,7 +204,7 @@ def test_unbekannte_felder_werden_nicht_gespeichert(client, buch):
     gespeichert, sha = buch.anlegen[0]
     assert gespeichert == konzept()                         # nur die bekannten Felder
     assert "Ignoriere" not in json.dumps(gespeichert)
-    assert sha == video_konzept.block_hash(konzept())       # Hash ueber das Gespeicherte
+    assert sha == _schluessel_laden(konzept())              # Hash ueber das Gespeicherte
 
 
 def test_unbekannte_felder_aendern_den_hash_nicht(client, buch):
@@ -229,7 +259,7 @@ def test_minuten_4_0_gilt_und_wird_als_4_gespeichert(client, buch):
     assert r.status_code == 200
     (gespeichert, sha), = buch.anlegen
     assert isinstance(gespeichert["minuten"], int) and gespeichert == konzept()
-    assert sha == video_konzept.block_hash(konzept())          # 4 und 4.0 hashen gleich
+    assert sha == _schluessel_laden(konzept())                  # 4 und 4.0 hashen gleich
 
 
 def test_minuten_oben_und_im_konzept_muessen_gleich_sein(client, buch):
@@ -391,7 +421,7 @@ def test_ohne_sitzungsgeheimnis_legt_die_annahme_weiter_an(client, buch, monkeyp
 
 
 def test_fehlende_tabelle_ist_503_keine_ablehnung(client, buch, monkeypatch):
-    def fehlt(konzept_, sha):
+    def fehlt(konzept_, sha, *frueher):
         raise psycopg.errors.UndefinedTable("relation video_uebergabe does not exist")
     monkeypatch.setattr(video_uebergabe, "anlegen", fehlt)
     r = client.post(URL, json=rumpf(), headers=KOPF)
@@ -571,7 +601,8 @@ def test_annahme_angelegt_mit_link(client, buch, monkeypatch):
     monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE + "/")
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke(),
+                        "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
     assert r.json()["link"].endswith("/oberflaeche/werkbank/" + AID)            # volle id des Auftrags
 
 
@@ -580,7 +611,7 @@ def test_annahme_ohne_env_ohne_link(client, buch, monkeypatch, wert):
     if wert is not None:
         monkeypatch.setenv("MARKETING_ANZEIGE_URL", wert)
     r = client.post(URL, json=rumpf(), headers=KOPF)
-    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8]}
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke()}
 
 
 def test_annahme_doppelt_409_mit_link(client, buch, monkeypatch):
@@ -636,7 +667,8 @@ def test_annahme_schon_nachgeholt_gilt_als_angelegt(client, buch, monkeypatch):
     buch.zustand = {"status": "bestaetigt", "auftrag_id": AID, "fehler": None}
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke(),
+                        "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
 
 
 def test_annahme_sonst_entschieden_409(client, buch):
@@ -687,6 +719,163 @@ def test_annahme_vom_boten_wegen_doppelschutz_abgelehnt_mit_link(client, buch, m
     buch.laeuft_fuer = AID
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 409 and r.json() == {"fehler": satz, "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
+
+
+# --- Welle 1c: die Marke aus dem Auftrag, wenn der Laden freigegeben ist --------------------------------------------
+# Korrektur "Herkunft der Marke": die Freigabeliste gilt nur fuer das Feld `marke`, das Rowboat-Auftraege aus der
+# aktiven Marke der App setzt; ohne `marke` gilt fuer `firma` die Regel von vor Welle 1c.
+
+def _ohne_firma(**ueber):
+    k = konzept(**ueber)
+    del k["firma"]
+    return k
+
+
+def test_video_fuer_freigegebene_marke(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    monkeypatch.setenv("LADEN_PRAEFIX", "laden1")
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(konzept(firma="markeb", marke="markeb")), headers=KOPF)
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "markeb"}
+    (_, (laden, mandant, art, _eingabe)), = buch.buch_aufrufe
+    assert (laden, mandant, art) == ("laden1", "markeb", "video")
+    assert buch.anlegen[0][0]["marke"] == "markeb"                  # gespeichert: das Ja bestimmt die Marke neu
+
+
+def test_video_marke_ohne_firma(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(_ohne_firma(marke="markeb")), headers=KOPF)
+    assert r.status_code == 200 and r.json()["marke"] == "markeb"
+    assert buch.buch_aufrufe[0][1][1] == "markeb"
+
+
+def test_video_firma_aus_der_liste_ohne_feld_marke_400(client, buch, monkeypatch):
+    # Der Befund: ohne `marke` entscheidet eine `firma` aus der Konzeptdatei (vom Modell geschrieben) nie die Marke.
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    r = client.post(URL, json=rumpf(konzept(firma="markeb")), headers=KOPF)
+    assert r.status_code == 400 and r.json() == {"fehler": video_uebergabe.SATZ_FIRMA}
+    assert buch.anlegen == [] and buch.bestaetigungen == []
+
+
+@pytest.mark.parametrize("k", [lambda: _ohne_firma(), lambda: konzept(firma="vibemind")])
+def test_video_ohne_feld_marke_antwortet_mit_laden_marke(client, buch, monkeypatch, k):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(k()), headers=KOPF)
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "vibemind"}
+    assert buch.buch_aufrufe[0][1][1] == "vibemind"
+
+
+def test_video_marke_gleich_laden_ohne_liste(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(konzept(firma="vibemind", marke="vibemind")), headers=KOPF)
+    assert r.status_code == 200 and r.json()["marke"] == "vibemind"
+
+
+def test_video_nicht_frei_400(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    r = client.post(URL, json=rumpf(konzept(firma="markeb", marke="markeb")), headers=KOPF)
+    assert r.status_code == 400
+    assert r.json() == {"fehler": "Dieser Laden ist für die Marke markeb nicht freigegeben."}
+    assert buch.anlegen == [] and buch.bestaetigungen == []          # keine Zeile in video_uebergabe
+
+
+@pytest.mark.parametrize("marke", ["Marke B", "", 7, " markeb ", "MARKEB", None])
+def test_video_marke_kein_kurzname_400(client, buch, monkeypatch, marke):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    r = client.post(URL, json=rumpf(_ohne_firma(marke=marke)), headers=KOPF)
+    assert r.status_code == 400 and r.json() == {"fehler": video_uebergabe.SATZ_FIRMA}
+    assert buch.anlegen == [] and buch.bestaetigungen == []
+
+
+@pytest.mark.parametrize("firma", ["Acme", "acme", "MarkeB"])
+def test_video_marke_und_abweichende_firma_400(client, buch, monkeypatch, firma):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    r = client.post(URL, json=rumpf(konzept(firma=firma, marke="markeb")), headers=KOPF)
+    assert r.status_code == 400 and r.json() == {"fehler": video_uebergabe.SATZ_FIRMA}
+    assert buch.anlegen == [] and buch.bestaetigungen == []
+
+
+@pytest.mark.parametrize("kopf", [{}, {"Authorization": "Bearer falsch"}, {"Authorization": "Bearer " + FREMD}])
+def test_video_marke_ohne_ausweis_legt_nichts_an(client, buch, monkeypatch, kopf):
+    # Der Ausweis ist der Bearer-Schluessel der Herkunft `rowboat`; ohne ihn hilft auch ein gesetztes `marke` nicht.
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(konzept(firma="markeb", marke="markeb")), headers=kopf)
+    assert r.status_code == 401 and r.json() == {"fehler": "Nicht berechtigt."}
+    assert buch.anlegen == [] and buch.bestaetigungen == [] and buch.buch_aufrufe == []
+
+
+def test_video_schon_nachgeholt_nennt_die_marke(client, buch, monkeypatch):
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    buch.antwort = ("entschieden", video_uebergabe.SATZ_ENTSCHIEDEN)
+    buch.zustand = {"status": "bestaetigt", "auftrag_id": AID, "fehler": None}
+    r = client.post(URL, json=rumpf(konzept(firma="markeb", marke="markeb")), headers=KOPF)
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "markeb"}
+
+
+def test_marke_aendert_den_hash(client, buch, monkeypatch):
+    # Ohne `marke` bleibt der Hash wie vor Welle 1c; mit `marke` ist dasselbe Konzept je Marke ein eigener Block.
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    for k in (_ohne_firma(), _ohne_firma(marke="markeb"), _ohne_firma(marke="acme")):
+        assert client.post(URL, json=rumpf(k), headers=KOPF).status_code == 200
+    ohne, markeb, acme = (sha for _, sha in buch.anlegen)
+    assert ohne == video_konzept.block_hash(video_konzept.bereinigen(_ohne_firma()))
+    assert len({ohne, markeb, acme}) == 3
+
+
+def test_schluessel_haengt_nicht_am_weg_der_marke(client, buch, monkeypatch):
+    # Korrektur Doppelschutz: dasselbe Konzept fuer die Laden-Marke ist auf jedem Weg derselbe Schluessel (ohne
+    # `firma`, mit `firma` gleich der Laden-Marke, mit `marke`); eine andere Marke ist ein anderer.
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    wege = (_ohne_firma(), konzept(firma="vibemind"), konzept(firma="vibemind", marke="vibemind"),
+            _ohne_firma(marke="vibemind"), konzept(firma="markeb", marke="markeb"), _ohne_firma(marke="markeb"))
+    status = [client.post(URL, json=rumpf(k), headers=KOPF).status_code for k in wege]
+    assert status == [200, 409, 409, 409, 200, 409]
+    (_, laden), (_, markeb) = buch.anlegen
+    assert laden == _schluessel_laden(konzept()) and markeb != laden
+    # Fuer die Laden-Marke werden die alten Hashes mit `firma` gleich MARKETING_MANDANT und mit `firma: ""` gefragt;
+    # fuer eine andere Marke gab es vor Welle 1c keine Zeilen.
+    assert buch.frueher == [(_alt_mit_firma(konzept(), "vibemind"), _alt_mit_firma(konzept(), "")), ()]
+
+
+@pytest.mark.parametrize("mandant", ["vibemind", "VibeMind"])
+def test_schluessel_wenige_und_ohne_zusammenfall(monkeypatch, mandant):
+    # Hoechstens vier Schluessel je Abfrage (Laden-Marke), genau einer fuer jede andere Marke; Marken und Konzepte
+    # fallen nie zusammen.
+    monkeypatch.setenv("MARKETING_MANDANT", mandant)
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    a, b = konzept(), konzept(hook="Ein anderer Hook?")
+    for k in (a, b):
+        wege = [_ohne_firma(), konzept(firma=mandant), konzept(firma=mandant.lower(), marke=mandant.lower()),
+                konzept(firma=" " + mandant), konzept(firma="")]
+        wege = [{**w, "hook": k["hook"]} for w in wege]
+        laden = [video_uebergabe.schluessel(video_konzept.bereinigen(w), mandant) for w in wege]
+        assert all(1 <= len(s) <= 4 and len(set(s)) == len(s) for s in laden)
+        assert len({s[0] for s in laden}) == 1                           # ein Schluessel, gleich welcher Weg
+        assert all(set(s[1:]) >= {_alt_mit_firma(k, mandant), _alt_mit_firma(k, "")} for s in laden)
+        fremd = [video_uebergabe.schluessel(video_konzept.bereinigen({**konzept(firma=m, marke=m), "hook": k["hook"]}),
+                                            m) for m in ("markeb", "acme")]
+        assert all(len(s) == 1 for s in fremd) and fremd[0] != fremd[1]
+        alle_laden = {h for s in laden for h in s}
+        assert not alle_laden & {s[0] for s in fremd}
+    sa = {h for w in (_ohne_firma(), konzept(firma="")) for h in video_uebergabe.schluessel(
+        video_konzept.bereinigen(w), mandant)}
+    sb = {h for w in (_ohne_firma(hook=b["hook"]), konzept(firma="", hook=b["hook"])) for h in
+          video_uebergabe.schluessel(video_konzept.bereinigen(w), mandant)}
+    assert not sa & sb                                                   # zwei Konzepte teilen keinen Schluessel
 
 
 def test_compose_gibt_die_marketing_anzeige_weiter():

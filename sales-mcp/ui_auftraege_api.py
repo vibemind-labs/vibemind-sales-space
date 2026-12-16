@@ -5,7 +5,8 @@ Anmelde-Wache in ui.py laesst genau diesen Pfad durch. Seit dem Selbstlauf (10.1
 ein Auftrag, ohne Klick in Sales: `video_uebergabe.anlegen` legt die Zeile an, `video_uebergabe.bestaetigen`
 (von "rowboat") legt im selben Zug den Auftrag an - mit denselben Pruefungen und derselben Tagesgrenze wie das Ja.
 
-Antworten: 200 {status: "angelegt", auftrag: <8 Hex>, link?}; Fehler {fehler: "<Satz>"} mit 400 (Pruefung),
+Antworten: 200 {status: "angelegt", auftrag: <8 Hex>, marke: <Kurzname>, link?}; Fehler {fehler: "<Satz>"} mit 400
+(Pruefung, auch der Marke: video_uebergabe.marke_des_auftrags),
 401 (Schluessel), 409 (schon offen, laeuft schon als Auftrag - dann mit link? -, oder vom Auftragsbuch abgelehnt;
 die Uebergabe ist dann verworfen), 413 (Rumpf), 429 (5 Uebergaben offen oder Tagesgrenze; an der Tagesgrenze bleibt
 die Uebergabe offen und der Auftrag-Bote legt den Auftrag an, sobald die Grenze es zulaesst), 503 (Stoerung; die
@@ -18,7 +19,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -46,8 +46,8 @@ def _mit_link(daten: dict, aid: str, status: int = 200) -> JSONResponse:
     return JSONResponse({**daten, **({"link": link} if link else {})}, status_code=status)
 
 
-def _angelegt(aid: str) -> JSONResponse:
-    return _mit_link({"status": "angelegt", "auftrag": aid[:8]}, aid)
+def _angelegt(aid: str, marke: str) -> JSONResponse:
+    return _mit_link({"status": "angelegt", "auftrag": aid[:8], "marke": marke}, aid)
 
 
 def _abgewiesen(satz: str, aid_laufend: str | None) -> JSONResponse:
@@ -144,16 +144,14 @@ def routen(ui) -> list[Route]:
                 or js_trim(zielgruppe or "") != js_trim(konzept["zielgruppe"])
                 or (beschreibung or "") != video_konzept.beschreibung_aus(konzept)):
             return _fehler(400, "Die Angaben passen nicht zum Konzept.")
-        mandant = os.environ.get("MARKETING_MANDANT", "").strip()
-        if not mandant:
-            return _fehler(400, video_uebergabe.SATZ_KEINE_FIRMA)
-        firma = konzept.get("firma")
-        if isinstance(firma, str) and js_trim(firma) and js_trim(firma) != mandant:
-            return _fehler(400, video_uebergabe.SATZ_FIRMA)
+        marke, satz = video_uebergabe.marke_des_auftrags(konzept)
+        if satz:
+            return _fehler(400, satz)
         konzept = video_konzept.bereinigen(konzept)           # nur bekannte Felder werden gespeichert
-        sha = video_konzept.block_hash(konzept)
+        # Doppelschutz: Inhalt und Marke des Auftrags, nicht der Weg, auf dem die Marke ankam
+        schluessel = video_uebergabe.schluessel(konzept, marke)
         try:
-            anlage = await run_in_threadpool(video_uebergabe.anlegen, konzept, sha)
+            anlage = await run_in_threadpool(video_uebergabe.anlegen, konzept, *schluessel)
         except video_uebergabe.NICHT_EINGERICHTET as f:      # Tabelle oder Recht fehlt: Ausfall, keine Ablehnung
             LOG.error("Uebergabe nicht eingerichtet: %s", type(f).__name__)
             return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
@@ -170,7 +168,7 @@ def routen(ui) -> list[Route]:
                 return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
             return _fehler(503, video_uebergabe.SATZ_UNKLAR)
         if art == "ok":
-            return _angelegt(wert["id"])
+            return _angelegt(wert["id"], marke)
         if art == "abgelehnt":
             return await _abgelehnt(wert, anlage.kennung)
         # Dazwischen hat der Auftrag-Bote die Uebergabe nachgeholt: dann gilt sein Ergebnis (Auftrag oder Satz).
@@ -180,7 +178,7 @@ def routen(ui) -> list[Route]:
             LOG.error("Uebergabe nicht lesbar: %s", type(f).__name__)
             z = None
         if z and z.get("status") == "bestaetigt" and z.get("auftrag_id"):
-            return _angelegt(str(z["auftrag_id"]))
+            return _angelegt(str(z["auftrag_id"]), marke)      # dieselbe Marke: der Bote prueft dasselbe Konzept
         if z and z.get("fehler"):
             return await _abgelehnt(z["fehler"], anlage.kennung)
         return _fehler(409, wert)

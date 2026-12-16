@@ -5,11 +5,20 @@ sie sofort (`bestaetigen(kennung, "rowboat", ablehnung_verwirft=True)`): erst da
 Tagesgrenze des Auftragsbuchs), ohne Klick in Sales. Die Tabelle bleibt das Protokoll jeder Uebergabe. Tabelle und
 Rechte: db/video-uebergabe.sql, je Laden-Schema.
 
-- Doppelschutz: Laeuft aus demselben Konzept (gleicher `konzept_sha`) noch ein Auftrag (die juengste bestaetigte
-  Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine neue
-  Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
+- Doppelschutz: Laeuft aus demselben Konzept (gleicher Schluessel `konzept_sha`) noch ein Auftrag (irgendeine
+  bestaetigte Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine
+  neue Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
   `offen`/`wird_uebergeben`, hoechstens OFFEN_MAX offen. Beides laeuft unter einer Beratungssperre je Schema.
-- Ablehnung des Auftragsbuchs (Firma, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
+- Schluessel (`schluessel`): der Hash ueber den Inhalt des Konzepts ohne `firma` und `marke`, dazu die Marke des
+  Auftrags, wenn es nicht die des Ladens ist. Er haengt also nicht daran, auf welchem Weg die Marke ankam (ohne
+  `firma`, mit `firma` aus der Datei oder mit `marke` aus Rowboat). Fuer ein Konzept ohne `firma` ist er byte-gleich
+  zum Hash von vor Welle 1c. Zeilen von davor mit einer `firma` tragen den Hash samt `firma`; fuer die Marke des
+  Ladens werden die alten Hashes mit gefragt (nie gespeichert), s. `schluessel`.
+- Marke (Welle 1c): `marke_des_auftrags` bestimmt sie bei der Annahme und bei jedem Ja neu. Die Freigabeliste
+  MARKETING_MANDANTEN_ERLAUBT gilt NUR fuer das Feld `marke`, das Rowboat-Auftraege aus der aktiven Marke der App
+  setzt, nie fuer eine `firma` aus dem Konzept (die Konzeptdatei schreibt das Modell). Ohne `marke` gilt fuer `firma`
+  die Regel von vor Welle 1c. Dasselbe Konzept fuer zwei Marken sind zwei Uebergaben (zwei Schluessel).
+- Ablehnung des Auftragsbuchs (Firma, Marke, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
   `verworfen`, der Satz steht in `fehler`; ein neuer Versuch ist moeglich. Ausnahmen, die Zeile bleibt `offen` und
   der Satz steht in `fehler`: die Tagesgrenze (voruebergehend; die Annahme antwortet 429, die Nachholung legt den
   Auftrag an, sobald die Grenze es zulaesst) und Saetze, die am Laden liegen (kein Auftragsbuch, keine Firma) -
@@ -60,6 +69,11 @@ SATZ_ENTSCHIEDEN = "Diese Übergabe ist schon entschieden."
 SATZ_FEHLT = "Diese Übergabe gibt es nicht."
 SATZ_KEINE_FIRMA = "Für diesen Laden ist keine Marketing-Firma eingetragen."
 SATZ_FIRMA = "Das Konzept gehört zu einer anderen Firma als dieser Laden."
+# Welle 1c: das Feld `marke` ist ein Kurzname, aber dieser Laden darf fuer sie keine Auftraege geben. Liegt am
+# Konzept, nicht am Laden: die Uebergabe wird verworfen (nicht in SAETZE_LADEN).
+SATZ_MARKE_NICHT_FREI = "Dieser Laden ist für die Marke {marke} nicht freigegeben."
+MANDANTEN_ERLAUBT_ENV = "MARKETING_MANDANTEN_ERLAUBT"
+_KURZNAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 SATZ_KEIN_AUFTRAGSBUCH = "Aufträge gibt es in diesem Laden noch nicht."     # derselbe Satz wie bei der Annahme
 SATZ_NICHT_EINGERICHTET = "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."
 SATZ_NICHT_LESBAR = "Die Übergaben sind gerade nicht lesbar."
@@ -111,38 +125,78 @@ def _laden() -> str:
     return os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
 
 
-def _laeuft(conn, sha: str) -> str | None:
-    """Volle id des Auftrags der juengsten bestaetigten Uebergabe mit diesem Hash, wenn er noch laeuft; sonst None.
-    Das Auftragsbuch wird nur gefragt, wenn es eine solche Uebergabe gibt."""
-    z = conn.execute("select auftrag_id from video_uebergabe where konzept_sha = %s and status = 'bestaetigt' "
-                     "and auftrag_id is not null order by entschieden_am desc limit 1", (sha,)).fetchone()
-    if z is None:
+def schluessel(konzept: dict, marke: str) -> tuple[str, ...]:
+    """Die Schluessel des Doppelschutzes fuer ein (bereinigtes) Konzept und die Marke des Auftrags (aus
+    `marke_des_auftrags`). Der erste wird gespeichert und geht ins Auftragsbuch: der Hash ueber das Konzept ohne
+    `firma` und `marke`, fuer eine andere Marke als die des Ladens mit dieser Marke als `marke`. Fuer die Marke des
+    Ladens folgen die Hashes von vor Welle 1c (samt `firma`), soweit sie anders sind: so wurden die Zeilen von davor
+    gespeichert, und nur fuer die Marke des Ladens gab es sie. Gefragt werden die `firma` dieses Konzepts, `firma`
+    gleich MARKETING_MANDANT in der eingetragenen Schreibweise und `firma: ""` (vor Welle 1c wie keine Firma
+    angenommen): hoechstens vier Schluessel. Andere alte Schreibweisen (Leerzeichen oder BOM am Rand, nur
+    Leerzeichen) findet nur der Weg mit genau dieser `firma` (Runbook, Video-Uebergaben)."""
+    inhalt = {k: v for k, v in konzept.items() if k not in ("firma", "marke")}
+    laden = os.environ.get("MARKETING_MANDANT", "").strip()
+    if marke != laden:
+        inhalt["marke"] = marke
+        return (video_konzept.block_hash(inhalt),)
+    schl = [video_konzept.block_hash(inhalt)]
+    eigene = {k: v for k, v in konzept.items() if k != "marke"}
+    for alt in (eigene, {**inhalt, "firma": laden}, {**inhalt, "firma": ""}):
+        h = video_konzept.block_hash(alt)
+        if h not in schl:
+            schl.append(h)
+    return tuple(schl)
+
+
+def _schluessel_der_zeile(konzept, gespeichert: str) -> list[str]:
+    """Der gespeicherte Schluessel einer Zeile und die, die ihr Konzept heute ergibt (wenn die Marke bestimmbar ist)."""
+    schl = [gespeichert]
+    if not isinstance(konzept, dict):
+        return schl
+    marke, satz = marke_des_auftrags(konzept)
+    if not satz:
+        schl += [s for s in schluessel(konzept, marke) if s not in schl]
+    return schl
+
+
+def _laeuft(conn, *shas: str) -> str | None:
+    """Volle id eines noch laufenden Auftrags aus einer bestaetigten Uebergabe mit einem dieser Schluessel (bei
+    mehreren der juengsten Uebergabe), sonst None. Jede gefundene Uebergabe zaehlt, nicht nur die juengste: eine alte
+    Zeile kann noch laufen, waehrend eine neuere unter einem anderen Schluessel fertig ist. Das Auftragsbuch wird nur
+    gefragt, wenn es eine solche Uebergabe gibt."""
+    zeilen = conn.execute("select auftrag_id from video_uebergabe where konzept_sha = any(%s) "
+                          "and status = 'bestaetigt' and auftrag_id is not null "
+                          "order by entschieden_am desc nulls last", (list(shas),)).fetchall()
+    if not zeilen:
         return None
-    aid = str(z["auftrag_id"])
 
     def q(sql, params=()):
         cur = conn.execute(sql, params)
         return cur.fetchall() if cur.description else []
 
-    for a in auftrag_buch.eigene(q, _laden(), list(LAUFENDE_STAENDE)):
-        if isinstance(a, dict) and str(a.get("id")) == aid:
-            return aid
+    laufend = {str(a.get("id")) for a in auftrag_buch.eigene(q, _laden(), list(LAUFENDE_STAENDE))
+               if isinstance(a, dict)}
+    for z in zeilen:
+        if str(z["auftrag_id"]) in laufend:
+            return str(z["auftrag_id"])
     return None
 
 
-def anlegen(konzept: dict, sha: str) -> Anlage:
-    """-> Anlage(volle id, None, None) oder Anlage("", Fehlersatz, laufende Auftrags-id | None). Zaehlen,
-    Doppelpruefungen und Einfuegen laufen unter einer Beratungssperre je Schema: zwei gleichzeitige Anlagen ergeben
-    hoechstens OFFEN_MAX offene und nie zwei Auftraege aus demselben Konzept."""
+def anlegen(konzept: dict, sha: str, *frueher: str) -> Anlage:
+    """-> Anlage(volle id, None, None) oder Anlage("", Fehlersatz, laufende Auftrags-id | None). `sha` ist der
+    Schluessel, unter dem die Uebergabe gespeichert wird, `frueher` weitere, die nur gefragt werden (`schluessel`).
+    Zaehlen, Doppelpruefungen und Einfuegen laufen unter einer Beratungssperre je Schema: zwei gleichzeitige Anlagen
+    ergeben hoechstens OFFEN_MAX offene und nie zwei Auftraege aus demselben Konzept."""
+    alle = [sha, *frueher]
     try:
         with server.pool.connection() as conn:
             _sperre(conn)
             conn.execute("update video_uebergabe set status = 'abgelaufen', entschieden_am = now() "
                          f"where status = 'offen' and erstellt_am <= now() - {VERFALL}")
-            if conn.execute("select 1 as x from video_uebergabe where konzept_sha = %s "
-                            "and status in ('offen','wird_uebergeben')", (sha,)).fetchone():
+            if conn.execute("select 1 as x from video_uebergabe where konzept_sha = any(%s) "
+                            "and status in ('offen','wird_uebergeben')", (alle,)).fetchone():
                 return Anlage("", SATZ_DOPPELT, None)
-            laeuft = _laeuft(conn, sha)
+            laeuft = _laeuft(conn, *alle)
             if laeuft:                               # die Auftrags-id ist keine Uebergabe: eigenes Feld im Log
                 LOG.info("video-uebergabe status=laeuft auftrag=%s hash=%s", laeuft[:8], str(sha)[:8])
                 return Anlage("", SATZ_LAEUFT.format(kurz=laeuft[:8]), laeuft)
@@ -174,8 +228,8 @@ def laeuft_fuer(kennung) -> str | None:
     if not _gueltig(kennung):
         return None
     with server.pool.connection() as conn:
-        z = conn.execute("select konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
-        return _laeuft(conn, z["konzept_sha"]) if z else None
+        z = conn.execute("select konzept, konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
+        return _laeuft(conn, *_schluessel_der_zeile(z["konzept"], z["konzept_sha"])) if z else None
 
 
 def zustand(kennung) -> dict | None:
@@ -217,9 +271,57 @@ def verwerfen(kennung, von: str) -> bool:
     return bool(z)
 
 
+def _erlaubte_marken() -> list[str]:
+    """Die Kurznamen aus MARKETING_MANDANTEN_ERLAUBT (durch Komma getrennt, je getrimmt; leere Eintraege zaehlen
+    nicht). Ein Eintrag, der kein Kurzname ist, zaehlt nicht; dazu eine Warnzeile, die den Wert nicht nennt."""
+    eintraege = [e.strip() for e in os.environ.get(MANDANTEN_ERLAUBT_ENV, "").split(",")]
+    eintraege = [e for e in eintraege if e]
+    gueltig = [e for e in eintraege if _KURZNAME.fullmatch(e)]
+    if len(gueltig) < len(eintraege):
+        LOG.warning("%s: %d Eintraege sind keine Kurznamen und zaehlen nicht", MANDANTEN_ERLAUBT_ENV,
+                    len(eintraege) - len(gueltig))
+    return gueltig
+
+
+def marke_des_auftrags(konzept: dict) -> tuple[str | None, str | None]:
+    """Die Marke (mandant), fuer die der Auftrag angelegt wird -> (mandant, None) oder (None, Satz).
+
+    Ohne Marke des Ladens (MARKETING_MANDANT leer) gibt es keinen Auftrag.
+
+    Ohne Feld `marke` im Konzept gilt genau die Regel von vor Welle 1c: keine `firma` oder `firma` (wie JavaScript
+    getrimmt) gleich der Marke des Ladens -> Marke des Ladens, jede andere `firma` -> SATZ_FIRMA. Die Freigabeliste
+    wird auf diesem Weg nie gelesen: `firma` steht in der Konzeptdatei, und die schreibt das Modell.
+
+    Das Feld `marke` setzt nur Rowboat-Auftraege, aus der aktiven Marke der App. Es muss genau ein Kurzname sein
+    (nicht getrimmt, nicht klein geschrieben), sonst SATZ_FIRMA; eine `firma` daneben muss genau gleich sein, sonst
+    SATZ_FIRMA (ein Widerspruch wird abgelehnt, nicht aufgeloest). Die Marke des Ladens (ohne Gross- und
+    Kleinschreibung) gilt immer, sonst ein Eintrag aus MARKETING_MANDANTEN_ERLAUBT, sonst SATZ_MARKE_NICHT_FREI.
+    Freier Text steht nie in einem Satz."""
+    mandant = os.environ.get("MARKETING_MANDANT", "").strip()
+    if not mandant:
+        return None, SATZ_KEINE_FIRMA
+    firma = konzept.get("firma")
+    if "marke" not in konzept:                           # wie vor Welle 1c
+        if isinstance(firma, str) and js_trim(firma) and js_trim(firma) != mandant:
+            return None, SATZ_FIRMA
+        return mandant, None
+    marke = konzept["marke"]
+    if not isinstance(marke, str) or not _KURZNAME.fullmatch(marke):
+        return None, SATZ_FIRMA
+    if firma is not None and firma != marke:
+        return None, SATZ_FIRMA
+    if marke == mandant.lower():
+        return mandant, None
+    for eintrag in _erlaubte_marken():
+        if eintrag == marke:
+            return eintrag, None
+    return None, SATZ_MARKE_NICHT_FREI.format(marke=marke)
+
+
 def _bestellung(kennung: str, konzept: dict):
     """Die Angaben des Auftrags aus dem gespeicherten Konzept, mit denselben Pruefungen wie bei der Annahme
-    (Laden mit Auftragsbuch, gemeinsamer Pruefer, Firma) -> ((laden, mandant, eingabe), None) oder (None, Fehlersatz)."""
+    (Laden mit Auftragsbuch, gemeinsamer Pruefer, Marke) -> ((laden, mandant, eingabe), None) oder (None, Fehlersatz).
+    Die Marke wird hier neu bestimmt: gilt die Freigabe nicht mehr, wird nichts angelegt."""
     if server.SCHEMA not in server._AUFTRAG_SCHEMAS:      # wie bei der Annahme; die Zeile bleibt offen, der Satz steht dabei
         return None, SATZ_KEIN_AUFTRAGSBUCH
     satz = video_konzept.pruefen(konzept)                # der gemeinsame Pruefer, dieselben Regeln wie bei der Annahme
@@ -227,14 +329,11 @@ def _bestellung(kennung: str, konzept: dict):
         return None, satz
     thema, zielgruppe = js_trim(konzept["thema"]), js_trim(konzept["zielgruppe"])
     beschreibung = video_konzept.beschreibung_aus(konzept)
-    mandant = os.environ.get("MARKETING_MANDANT", "").strip()
-    if not mandant:
-        return None, SATZ_KEINE_FIRMA
-    firma = konzept.get("firma")
-    if isinstance(firma, str) and js_trim(firma) and js_trim(firma) != mandant:
-        return None, SATZ_FIRMA
+    mandant, satz = marke_des_auftrags(konzept)
+    if satz:
+        return None, satz
     laden = _laden()
-    sha = video_konzept.block_hash(konzept)
+    sha = schluessel(konzept, mandant)[0]                # derselbe Schluessel wie bei der Annahme
     eingabe = {"thema": thema, "beschreibung": beschreibung, "minuten": int(konzept["minuten"]),
                "zielgruppe": zielgruppe, "von": "rowboat", "konzept": konzept, "konzept_sha": sha,
                "uebergabe": kennung}
@@ -271,9 +370,10 @@ def _bestaetigen(conn, kennung: str, von: str, ablehnung_verwirft: bool, alter_e
 
     _sperre(conn)                                    # vor jeder Zeilensperre, wie in `anlegen`
     if wieder_oeffnen:
-        if conn.execute("select 1 as x from video_uebergabe a join video_uebergabe b "
-                        "on b.konzept_sha = a.konzept_sha and b.id <> a.id "
-                        "and b.status in ('offen','wird_uebergeben') where a.id = %s", (kennung,)).fetchone():
+        a = conn.execute("select konzept, konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
+        if a and conn.execute("select 1 as x from video_uebergabe where id <> %s and konzept_sha = any(%s) "
+                              "and status in ('offen','wird_uebergeben')",
+                              (kennung, _schluessel_der_zeile(a["konzept"], a["konzept_sha"]))).fetchone():
             return "doppelt", SATZ_DOPPELT
         conn.execute("update video_uebergabe set status = 'offen', entschieden_am = null, entschieden_von = null "
                      "where id = %s and status = 'abgelaufen'", (kennung,))
@@ -288,8 +388,8 @@ def _bestaetigen(conn, kennung: str, von: str, ablehnung_verwirft: bool, alter_e
     # 2. Pruefungen, Doppelschutz und Auftrag (mit der Tagesgrenze) in diesem Moment; Sicherungspunkt um die Anlage.
     bestellung, satz = _bestellung(kennung, konzept)
     aid = None
-    if bestellung is not None:
-        laeuft = _laeuft(conn, z["konzept_sha"])
+    if bestellung is not None:                       # gespeicherter Schluessel und die, die das Konzept heute ergibt
+        laeuft = _laeuft(conn, z["konzept_sha"], *schluessel(konzept, bestellung[1]))
         if laeuft:
             satz = SATZ_LAEUFT.format(kurz=laeuft[:8])
     if bestellung is not None and satz is None:

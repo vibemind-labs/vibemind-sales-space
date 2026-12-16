@@ -4,7 +4,8 @@ Die Regeln fuer das Konzept selbst stehen NICHT hier, sondern im gemeinsamen Pru
 (byte-gleich aus vibemind-os vendort, per Hash gepinnt): dieselbe Datei prueft in Sales, im MCP-Dienst
 und fuer die Seite in Rowboat, damit sie nie auseinanderlaufen. Laengen zaehlen dort in UTF-16-Einheiten,
 getrimmt wird wie in JavaScript (`js_trim`). Hier bleiben nur die Regeln fuer Sales' eigene Felder
-(`firma`, `pfad`, `name`), die Groesse des gespeicherten Blocks, der Neuaufbau und der Hash.
+(`firma`, `pfad`, `name`; `marke` behaelt der Neuaufbau, geprueft wird es als Kurzname in
+`video_uebergabe.marke_des_auftrags`), die Groesse des gespeicherten Blocks, der Neuaufbau und der Hash.
 """
 from __future__ import annotations
 
@@ -68,7 +69,9 @@ def bereinigen(konzept: dict) -> dict:
                 neu["notiz"] = sz["notiz"]
             szenen.append(neu)
         sauber["stufen"].append({"name": s["name"], "szenen": szenen})
-    for feld in ("firma", "pfad", "name"):
+    # `marke` (Welle 1c) setzt nur Rowboat-Auftraege, aus der aktiven Marke der App. Es bleibt gespeichert, damit jedes
+    # Ja die Marke neu bestimmt (video_uebergabe.marke_des_auftrags prueft es dort als Kurzname), und gehoert zum Hash.
+    for feld in ("firma", "pfad", "name", "marke"):
         if konzept.get(feld) is not None:
             sauber[feld] = konzept[feld]
     return sauber

@@ -199,6 +199,17 @@ def test_bereinigen_laesst_nur_bekannte_felder_uebrig():
     assert vk.bereinigen(konzept(firma=None)).get("firma") is None and "firma" not in vk.bereinigen(konzept(firma=None))
 
 
+def test_bereinigen_behaelt_das_feld_marke():
+    # Welle 1c (Herkunft der Marke): `marke` setzt Rowboat-Auftraege; Sales behaelt es, damit jedes Ja die Marke neu
+    # bestimmt. Es gehoert zum Inhalt: dasselbe Konzept fuer zwei Marken hat zwei Hashes, ohne `marke` bleibt er gleich.
+    assert vk.bereinigen(konzept(marke="markeb"))["marke"] == "markeb"
+    assert "marke" not in vk.bereinigen(konzept()) and "marke" not in vk.bereinigen(konzept(marke=None))
+    assert vk.pruefen(konzept(marke="markeb")) is None
+    assert vk.block_hash(vk.bereinigen(konzept(marke="markeb"))) != vk.block_hash(vk.bereinigen(konzept(marke="acme")))
+    assert vk.block_hash(vk.bereinigen(konzept(marke="markeb"))) != vk.block_hash(konzept())
+    assert vk.block_hash(vk.bereinigen(konzept())) == vk.block_hash(konzept())
+
+
 def test_blockgroesse_zaehlt_nur_bekannte_felder():
     k = vk.bereinigen(_auf_laenge(vk.BLOCK_MAX))
     k["unbekannt"] = "u" * 5000

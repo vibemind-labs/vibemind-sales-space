@@ -58,6 +58,7 @@ def sauber(monkeypatch):
         conn.execute("truncate auftrag.auftraege")
         conn.execute("update auftrag.test_modus set modus = 'ok'")
     monkeypatch.setenv("MARKETING_MANDANT", "fin2gether")
+    monkeypatch.delenv("MARKETING_MANDANTEN_ERLAUBT", raising=False)
     monkeypatch.setenv("LADEN_PRAEFIX", "ivan")
     yield
 
@@ -252,7 +253,8 @@ def test_annahme_legt_sofort_den_auftrag_an(annahme):
     assert r.status_code == 200
     (a,) = auftraege()
     aid = str(a["id"])
-    assert r.json() == {"status": "angelegt", "auftrag": aid[:8], "link": f"{ANZEIGE}/oberflaeche/werkbank/{aid}"}
+    assert r.json() == {"status": "angelegt", "auftrag": aid[:8], "marke": os.environ["MARKETING_MANDANT"],
+                        "link": f"{ANZEIGE}/oberflaeche/werkbank/{aid}"}
     (z,) = server._q("select * from video_uebergabe")
     assert z["status"] == "bestaetigt" and str(z["auftrag_id"]) == aid and z["entschieden_von"] == "rowboat"
     assert a["eingabe"]["uebergabe"] == str(z["id"]) and a["art"] == "video"
