@@ -666,7 +666,7 @@ def _ohne_firma(**ueber):
 def test_marke_ohne_firma_ist_laden(marken):
     assert vu.marke_des_auftrags(_ohne_firma()) == ("vibemind", None)
     assert vu.marke_des_auftrags(konzept(firma="  ")) == ("vibemind", None)
-    assert vu.marke_des_auftrags(konzept(firma="﻿vibemind ")) == ("vibemind", None)   # wie vor Welle 1c
+    assert vu.marke_des_auftrags(konzept(firma="\ufeffvibemind\u00a0")) == ("vibemind", None)   # wie vor Welle 1c
 
 
 def test_firma_ohne_feld_marke_liest_die_liste_nie(marken, caplog):
@@ -700,7 +700,7 @@ def test_marke_und_abweichende_firma(marken, firma):
 def test_marke_gross_geschrieben(marken, monkeypatch):
     # Das Feld `marke` wird weder getrimmt noch klein geschrieben; nur die Laden-Marke vergleicht ohne Gross/klein.
     marken("markeb, acme")
-    for marke in (" markeb ", "MARKEB", "MarkeB", "﻿markeb"):
+    for marke in (" markeb ", "MARKEB", "MarkeB", "\ufeffmarkeb"):
         assert vu.marke_des_auftrags(_ohne_firma(marke=marke)) == (None, vu.SATZ_FIRMA)
     monkeypatch.setenv("MARKETING_MANDANT", "VibeMind")
     assert vu.marke_des_auftrags(_ohne_firma(marke="vibemind")) == ("VibeMind", None)
@@ -757,12 +757,13 @@ def test_ohne_laden_marke(marken, monkeypatch):
 def test_ja_fuer_die_marke_aus_dem_feld(buch, monkeypatch):
     # Das echte Ja: die Marke kommt aus dem gespeicherten Feld `marke`, nicht aus `firma` allein.
     monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    monkeypatch.setenv("LADEN_PRAEFIX", "laden1")
     k = video_konzept.bereinigen(konzept(firma="markeb", marke="markeb"))
     assert k["marke"] == "markeb"                                     # das Feld bleibt im gespeicherten Konzept
     assert vu.anlegen(k, video_konzept.block_hash(k)).satz is None
     assert vu.bestaetigen(eine_id(), "rowboat")[0] == "ok"
     (laden, mandant, art, eingabe), = buch.aufrufe
-    assert (laden, mandant, art) == ("ivan", "markeb", "video") and eingabe["konzept"]["marke"] == "markeb"
+    assert (laden, mandant, art) == ("laden1", "markeb", "video") and eingabe["konzept"]["marke"] == "markeb"
 
 
 def test_ja_firma_aus_der_liste_ohne_feld_marke_legt_nichts_an(buch, monkeypatch):
@@ -920,7 +921,7 @@ def test_alte_zeile_bestaetigt_beim_ja_gegen_neue_laufende(annahme, buch):
     assert len(buch.aufrufe) == 1
 
 
-@pytest.mark.parametrize("firma", [" vibemind", "﻿vibemind", " "])
+@pytest.mark.parametrize("firma", [" vibemind", "\ufeffvibemind", " "])
 def test_luecke_alte_zeile_mit_firma_mit_leerzeichen(annahme, buch, firma):
     # Die verbleibende Luecke (im Bericht und im Runbook genannt): eine alte Zeile, deren `firma` die Laden-Marke mit
     # Leerzeichen oder BOM am Rand war oder nur aus Leerzeichen bestand, hat einen Hash, den der Weg mit `marke` nicht

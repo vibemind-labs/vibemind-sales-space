@@ -140,6 +140,11 @@ def konzept(**ueber):
     return k
 
 
+def _laden_marke():
+    """Die Marke des Ladens, wie sie die Fixture `buch` setzt (MARKETING_MANDANT)."""
+    return os.environ["MARKETING_MANDANT"]
+
+
 def _schluessel_laden(k):
     """Der Schluessel fuer die Laden-Marke: der Hash ueber das Konzept ohne `firma` und ohne `marke`."""
     return video_konzept.block_hash({f: w for f, w in k.items() if f not in ("firma", "marke")})
@@ -162,7 +167,7 @@ def rumpf(k=None, **ueber):
 def test_gueltig_legt_an_und_bestaetigt_sofort(client, buch):
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether"}   # ohne MARKETING_ANZEIGE_URL kein Link
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke()}   # ohne MARKETING_ANZEIGE_URL kein Link
     (gespeichert, sha), = buch.anlegen
     assert gespeichert == konzept()
     # Schluessel des Doppelschutzes: fuer die Laden-Marke der Hash ohne `firma`; der Hash von vor Welle 1c (mit
@@ -596,7 +601,7 @@ def test_annahme_angelegt_mit_link(client, buch, monkeypatch):
     monkeypatch.setenv("MARKETING_ANZEIGE_URL", ANZEIGE + "/")
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether",
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke(),
                         "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
     assert r.json()["link"].endswith("/oberflaeche/werkbank/" + AID)            # volle id des Auftrags
 
@@ -606,7 +611,7 @@ def test_annahme_ohne_env_ohne_link(client, buch, monkeypatch, wert):
     if wert is not None:
         monkeypatch.setenv("MARKETING_ANZEIGE_URL", wert)
     r = client.post(URL, json=rumpf(), headers=KOPF)
-    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether"}
+    assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke()}
 
 
 def test_annahme_doppelt_409_mit_link(client, buch, monkeypatch):
@@ -662,7 +667,7 @@ def test_annahme_schon_nachgeholt_gilt_als_angelegt(client, buch, monkeypatch):
     buch.zustand = {"status": "bestaetigt", "auftrag_id": AID, "fehler": None}
     r = client.post(URL, json=rumpf(), headers=KOPF)
     assert r.status_code == 200
-    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether",
+    assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": _laden_marke(),
                         "link": f"{ANZEIGE}/oberflaeche/werkbank/{AID}"}
 
 
@@ -729,11 +734,12 @@ def _ohne_firma(**ueber):
 def test_video_fuer_freigegebene_marke(client, buch, monkeypatch):
     monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
     monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb, acme")
+    monkeypatch.setenv("LADEN_PRAEFIX", "laden1")
     buch.bestellen = True
     r = client.post(URL, json=rumpf(konzept(firma="markeb", marke="markeb")), headers=KOPF)
     assert r.status_code == 200 and r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "markeb"}
     (_, (laden, mandant, art, _eingabe)), = buch.buch_aufrufe
-    assert (laden, mandant, art) == ("ivan", "markeb", "video")
+    assert (laden, mandant, art) == ("laden1", "markeb", "video")
     assert buch.anlegen[0][0]["marke"] == "markeb"                  # gespeichert: das Ja bestimmt die Marke neu
 
 

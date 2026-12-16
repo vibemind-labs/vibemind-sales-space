@@ -253,7 +253,7 @@ def test_annahme_legt_sofort_den_auftrag_an(annahme):
     assert r.status_code == 200
     (a,) = auftraege()
     aid = str(a["id"])
-    assert r.json() == {"status": "angelegt", "auftrag": aid[:8], "marke": "fin2gether",
+    assert r.json() == {"status": "angelegt", "auftrag": aid[:8], "marke": os.environ["MARKETING_MANDANT"],
                         "link": f"{ANZEIGE}/oberflaeche/werkbank/{aid}"}
     (z,) = server._q("select * from video_uebergabe")
     assert z["status"] == "bestaetigt" and str(z["auftrag_id"]) == aid and z["entschieden_von"] == "rowboat"
