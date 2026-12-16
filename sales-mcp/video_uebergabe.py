@@ -5,14 +5,19 @@ sie sofort (`bestaetigen(kennung, "rowboat", ablehnung_verwirft=True)`): erst da
 Tagesgrenze des Auftragsbuchs), ohne Klick in Sales. Die Tabelle bleibt das Protokoll jeder Uebergabe. Tabelle und
 Rechte: db/video-uebergabe.sql, je Laden-Schema.
 
-- Doppelschutz: Laeuft aus demselben Konzept (gleicher `konzept_sha`) noch ein Auftrag (die juengste bestaetigte
-  Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine neue
-  Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
+- Doppelschutz: Laeuft aus demselben Konzept (gleicher Schluessel `konzept_sha`) noch ein Auftrag (die juengste
+  bestaetigte Uebergabe, deren Auftrag nicht `fertig`, `abgebrochen`, `fehler` oder `abgelaufen` ist), entsteht keine
+  neue Uebergabe (`Anlage.laeuft` = dessen volle id). Dazu bleibt der alte Schutz: dasselbe Konzept hoechstens einmal
   `offen`/`wird_uebergeben`, hoechstens OFFEN_MAX offen. Beides laeuft unter einer Beratungssperre je Schema.
+- Schluessel (`schluessel`): der Hash ueber den Inhalt des Konzepts ohne `firma` und `marke`, dazu die Marke des
+  Auftrags, wenn es nicht die des Ladens ist. Er haengt also nicht daran, auf welchem Weg die Marke ankam (ohne
+  `firma`, mit `firma` aus der Datei oder mit `marke` aus Rowboat). Fuer ein Konzept ohne `firma` ist er byte-gleich
+  zum Hash von vor Welle 1c. Zeilen von davor mit einer `firma` tragen den Hash samt `firma`; der wird fuer die Marke
+  des Ladens mit gefragt (nie gespeichert).
 - Marke (Welle 1c): `marke_des_auftrags` bestimmt sie bei der Annahme und bei jedem Ja neu. Die Freigabeliste
   MARKETING_MANDANTEN_ERLAUBT gilt NUR fuer das Feld `marke`, das Rowboat-Auftraege aus der aktiven Marke der App
   setzt, nie fuer eine `firma` aus dem Konzept (die Konzeptdatei schreibt das Modell). Ohne `marke` gilt fuer `firma`
-  die Regel von vor Welle 1c. `marke` gehoert zum Hash: dasselbe Konzept fuer zwei Marken sind zwei Uebergaben.
+  die Regel von vor Welle 1c. Dasselbe Konzept fuer zwei Marken sind zwei Uebergaben (zwei Schluessel).
 - Ablehnung des Auftragsbuchs (Firma, Marke, Pruefer, Doppelschutz): mit `ablehnung_verwirft` wird die Uebergabe
   `verworfen`, der Satz steht in `fehler`; ein neuer Versuch ist moeglich. Ausnahmen, die Zeile bleibt `offen` und
   der Satz steht in `fehler`: die Tagesgrenze (voruebergehend; die Annahme antwortet 429, die Nachholung legt den
@@ -120,11 +125,37 @@ def _laden() -> str:
     return os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
 
 
-def _laeuft(conn, sha: str) -> str | None:
-    """Volle id des Auftrags der juengsten bestaetigten Uebergabe mit diesem Hash, wenn er noch laeuft; sonst None.
-    Das Auftragsbuch wird nur gefragt, wenn es eine solche Uebergabe gibt."""
-    z = conn.execute("select auftrag_id from video_uebergabe where konzept_sha = %s and status = 'bestaetigt' "
-                     "and auftrag_id is not null order by entschieden_am desc limit 1", (sha,)).fetchone()
+def schluessel(konzept: dict, marke: str) -> tuple[str, ...]:
+    """Die Schluessel des Doppelschutzes fuer ein (bereinigtes) Konzept und die Marke des Auftrags (aus
+    `marke_des_auftrags`). Der erste wird gespeichert und geht ins Auftragsbuch: der Hash ueber das Konzept ohne
+    `firma` und `marke`, fuer eine andere Marke als die des Ladens mit dieser Marke als `marke`. Fuer die Marke des
+    Ladens folgt, wenn er anders ist, der Hash von vor Welle 1c (samt `firma`): so wurden die Zeilen von davor
+    gespeichert, und nur fuer die Marke des Ladens gab es sie."""
+    inhalt = {k: v for k, v in konzept.items() if k not in ("firma", "marke")}
+    if marke != os.environ.get("MARKETING_MANDANT", "").strip():
+        inhalt["marke"] = marke
+        return (video_konzept.block_hash(inhalt),)
+    neu = video_konzept.block_hash(inhalt)
+    alt = video_konzept.block_hash({k: v for k, v in konzept.items() if k != "marke"})
+    return (neu,) if alt == neu else (neu, alt)
+
+
+def _schluessel_der_zeile(konzept, gespeichert: str) -> list[str]:
+    """Der gespeicherte Schluessel einer Zeile und die, die ihr Konzept heute ergibt (wenn die Marke bestimmbar ist)."""
+    schl = [gespeichert]
+    if not isinstance(konzept, dict):
+        return schl
+    marke, satz = marke_des_auftrags(konzept)
+    if not satz:
+        schl += [s for s in schluessel(konzept, marke) if s not in schl]
+    return schl
+
+
+def _laeuft(conn, *shas: str) -> str | None:
+    """Volle id des Auftrags der juengsten bestaetigten Uebergabe mit einem dieser Schluessel, wenn er noch laeuft;
+    sonst None. Das Auftragsbuch wird nur gefragt, wenn es eine solche Uebergabe gibt."""
+    z = conn.execute("select auftrag_id from video_uebergabe where konzept_sha = any(%s) and status = 'bestaetigt' "
+                     "and auftrag_id is not null order by entschieden_am desc limit 1", (list(shas),)).fetchone()
     if z is None:
         return None
     aid = str(z["auftrag_id"])
@@ -139,19 +170,21 @@ def _laeuft(conn, sha: str) -> str | None:
     return None
 
 
-def anlegen(konzept: dict, sha: str) -> Anlage:
-    """-> Anlage(volle id, None, None) oder Anlage("", Fehlersatz, laufende Auftrags-id | None). Zaehlen,
-    Doppelpruefungen und Einfuegen laufen unter einer Beratungssperre je Schema: zwei gleichzeitige Anlagen ergeben
-    hoechstens OFFEN_MAX offene und nie zwei Auftraege aus demselben Konzept."""
+def anlegen(konzept: dict, sha: str, *frueher: str) -> Anlage:
+    """-> Anlage(volle id, None, None) oder Anlage("", Fehlersatz, laufende Auftrags-id | None). `sha` ist der
+    Schluessel, unter dem die Uebergabe gespeichert wird, `frueher` weitere, die nur gefragt werden (`schluessel`).
+    Zaehlen, Doppelpruefungen und Einfuegen laufen unter einer Beratungssperre je Schema: zwei gleichzeitige Anlagen
+    ergeben hoechstens OFFEN_MAX offene und nie zwei Auftraege aus demselben Konzept."""
+    alle = [sha, *frueher]
     try:
         with server.pool.connection() as conn:
             _sperre(conn)
             conn.execute("update video_uebergabe set status = 'abgelaufen', entschieden_am = now() "
                          f"where status = 'offen' and erstellt_am <= now() - {VERFALL}")
-            if conn.execute("select 1 as x from video_uebergabe where konzept_sha = %s "
-                            "and status in ('offen','wird_uebergeben')", (sha,)).fetchone():
+            if conn.execute("select 1 as x from video_uebergabe where konzept_sha = any(%s) "
+                            "and status in ('offen','wird_uebergeben')", (alle,)).fetchone():
                 return Anlage("", SATZ_DOPPELT, None)
-            laeuft = _laeuft(conn, sha)
+            laeuft = _laeuft(conn, *alle)
             if laeuft:                               # die Auftrags-id ist keine Uebergabe: eigenes Feld im Log
                 LOG.info("video-uebergabe status=laeuft auftrag=%s hash=%s", laeuft[:8], str(sha)[:8])
                 return Anlage("", SATZ_LAEUFT.format(kurz=laeuft[:8]), laeuft)
@@ -183,8 +216,8 @@ def laeuft_fuer(kennung) -> str | None:
     if not _gueltig(kennung):
         return None
     with server.pool.connection() as conn:
-        z = conn.execute("select konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
-        return _laeuft(conn, z["konzept_sha"]) if z else None
+        z = conn.execute("select konzept, konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
+        return _laeuft(conn, *_schluessel_der_zeile(z["konzept"], z["konzept_sha"])) if z else None
 
 
 def zustand(kennung) -> dict | None:
@@ -288,7 +321,7 @@ def _bestellung(kennung: str, konzept: dict):
     if satz:
         return None, satz
     laden = _laden()
-    sha = video_konzept.block_hash(konzept)
+    sha = schluessel(konzept, mandant)[0]                # derselbe Schluessel wie bei der Annahme
     eingabe = {"thema": thema, "beschreibung": beschreibung, "minuten": int(konzept["minuten"]),
                "zielgruppe": zielgruppe, "von": "rowboat", "konzept": konzept, "konzept_sha": sha,
                "uebergabe": kennung}
@@ -325,9 +358,10 @@ def _bestaetigen(conn, kennung: str, von: str, ablehnung_verwirft: bool, alter_e
 
     _sperre(conn)                                    # vor jeder Zeilensperre, wie in `anlegen`
     if wieder_oeffnen:
-        if conn.execute("select 1 as x from video_uebergabe a join video_uebergabe b "
-                        "on b.konzept_sha = a.konzept_sha and b.id <> a.id "
-                        "and b.status in ('offen','wird_uebergeben') where a.id = %s", (kennung,)).fetchone():
+        a = conn.execute("select konzept, konzept_sha from video_uebergabe where id = %s", (kennung,)).fetchone()
+        if a and conn.execute("select 1 as x from video_uebergabe where id <> %s and konzept_sha = any(%s) "
+                              "and status in ('offen','wird_uebergeben')",
+                              (kennung, _schluessel_der_zeile(a["konzept"], a["konzept_sha"]))).fetchone():
             return "doppelt", SATZ_DOPPELT
         conn.execute("update video_uebergabe set status = 'offen', entschieden_am = null, entschieden_von = null "
                      "where id = %s and status = 'abgelaufen'", (kennung,))
@@ -342,8 +376,8 @@ def _bestaetigen(conn, kennung: str, von: str, ablehnung_verwirft: bool, alter_e
     # 2. Pruefungen, Doppelschutz und Auftrag (mit der Tagesgrenze) in diesem Moment; Sicherungspunkt um die Anlage.
     bestellung, satz = _bestellung(kennung, konzept)
     aid = None
-    if bestellung is not None:
-        laeuft = _laeuft(conn, z["konzept_sha"])
+    if bestellung is not None:                       # gespeicherter Schluessel und die, die das Konzept heute ergibt
+        laeuft = _laeuft(conn, z["konzept_sha"], *schluessel(konzept, bestellung[1]))
         if laeuft:
             satz = SATZ_LAEUFT.format(kurz=laeuft[:8])
     if bestellung is not None and satz is None:

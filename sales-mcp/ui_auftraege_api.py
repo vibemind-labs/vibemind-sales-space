@@ -148,9 +148,10 @@ def routen(ui) -> list[Route]:
         if satz:
             return _fehler(400, satz)
         konzept = video_konzept.bereinigen(konzept)           # nur bekannte Felder werden gespeichert
-        sha = video_konzept.block_hash(konzept)
+        # Doppelschutz: Inhalt und Marke des Auftrags, nicht der Weg, auf dem die Marke ankam
+        schluessel = video_uebergabe.schluessel(konzept, marke)
         try:
-            anlage = await run_in_threadpool(video_uebergabe.anlegen, konzept, sha)
+            anlage = await run_in_threadpool(video_uebergabe.anlegen, konzept, *schluessel)
         except video_uebergabe.NICHT_EINGERICHTET as f:      # Tabelle oder Recht fehlt: Ausfall, keine Ablehnung
             LOG.error("Uebergabe nicht eingerichtet: %s", type(f).__name__)
             return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)

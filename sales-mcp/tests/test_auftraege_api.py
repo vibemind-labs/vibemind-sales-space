@@ -45,6 +45,7 @@ class Buch:
 
     def __init__(self):
         self.anlegen = []
+        self.frueher = []            # die weiteren Schluessel je Anlage (Hash von vor Welle 1c, wenn er anders ist)
         self.buch_aufrufe = []
         self.satz = None             # erzwungene Antwort der Uebergabe (Fehlersatz)
         self.laeuft = None           # erzwungener Doppelschutz: volle id des laufenden Auftrags
@@ -68,14 +69,15 @@ class Buch:
             return [{"id": AID}]
         raise AssertionError(f"unerwartete Abfrage: {sql}")
 
-    def vorbereiten(self, konzept, sha):
+    def vorbereiten(self, konzept, sha, *frueher):
         if self.laeuft:
             return video_uebergabe.Anlage("", video_uebergabe.SATZ_LAEUFT.format(kurz=self.laeuft[:8]), self.laeuft)
         if self.satz:
             return video_uebergabe.Anlage("", self.satz, None)
-        if any(s == sha for _, s in self.anlegen):
+        if any(s in (sha, *frueher) for _, s in self.anlegen):
             return video_uebergabe.Anlage("", video_uebergabe.SATZ_DOPPELT, None)
         self.anlegen.append((konzept, sha))
+        self.frueher.append(frueher)
         return video_uebergabe.Anlage(UID, None, None)
 
     def bestaetigen(self, kennung, von, *args, **kw):
@@ -138,6 +140,11 @@ def konzept(**ueber):
     return k
 
 
+def _schluessel_laden(k):
+    """Der Schluessel fuer die Laden-Marke: der Hash ueber das Konzept ohne `firma` und ohne `marke`."""
+    return video_konzept.block_hash({f: w for f, w in k.items() if f not in ("firma", "marke")})
+
+
 def rumpf(k=None, **ueber):
     """Rumpf wie ihn der Dienst baut: die Angaben oben stammen aus dem Konzept."""
     k = konzept() if k is None else k
@@ -153,7 +160,10 @@ def test_gueltig_legt_an_und_bestaetigt_sofort(client, buch):
     assert r.json() == {"status": "angelegt", "auftrag": AID[:8], "marke": "fin2gether"}   # ohne MARKETING_ANZEIGE_URL kein Link
     (gespeichert, sha), = buch.anlegen
     assert gespeichert == konzept()
-    assert sha == video_konzept.block_hash(konzept())
+    # Schluessel des Doppelschutzes: fuer die Laden-Marke der Hash ohne `firma`; der Hash von vor Welle 1c (mit
+    # `firma`) wird dazu gefragt, damit alte Zeilen erkannt werden.
+    assert sha == _schluessel_laden(konzept())
+    assert buch.frueher == [(video_konzept.block_hash(konzept()),)]
     assert buch.bestaetigungen == [(UID, "rowboat", (), {"ablehnung_verwirft": True})]   # volle id der Uebergabe
 
 
@@ -184,7 +194,7 @@ def test_unbekannte_felder_werden_nicht_gespeichert(client, buch):
     gespeichert, sha = buch.anlegen[0]
     assert gespeichert == konzept()                         # nur die bekannten Felder
     assert "Ignoriere" not in json.dumps(gespeichert)
-    assert sha == video_konzept.block_hash(konzept())       # Hash ueber das Gespeicherte
+    assert sha == _schluessel_laden(konzept())              # Hash ueber das Gespeicherte
 
 
 def test_unbekannte_felder_aendern_den_hash_nicht(client, buch):
@@ -239,7 +249,7 @@ def test_minuten_4_0_gilt_und_wird_als_4_gespeichert(client, buch):
     assert r.status_code == 200
     (gespeichert, sha), = buch.anlegen
     assert isinstance(gespeichert["minuten"], int) and gespeichert == konzept()
-    assert sha == video_konzept.block_hash(konzept())          # 4 und 4.0 hashen gleich
+    assert sha == _schluessel_laden(konzept())                  # 4 und 4.0 hashen gleich
 
 
 def test_minuten_oben_und_im_konzept_muessen_gleich_sein(client, buch):
@@ -401,7 +411,7 @@ def test_ohne_sitzungsgeheimnis_legt_die_annahme_weiter_an(client, buch, monkeyp
 
 
 def test_fehlende_tabelle_ist_503_keine_ablehnung(client, buch, monkeypatch):
-    def fehlt(konzept_, sha):
+    def fehlt(konzept_, sha, *frueher):
         raise psycopg.errors.UndefinedTable("relation video_uebergabe does not exist")
     monkeypatch.setattr(video_uebergabe, "anlegen", fehlt)
     r = client.post(URL, json=rumpf(), headers=KOPF)
@@ -812,6 +822,20 @@ def test_marke_aendert_den_hash(client, buch, monkeypatch):
     ohne, markeb, acme = (sha for _, sha in buch.anlegen)
     assert ohne == video_konzept.block_hash(video_konzept.bereinigen(_ohne_firma()))
     assert len({ohne, markeb, acme}) == 3
+
+
+def test_schluessel_haengt_nicht_am_weg_der_marke(client, buch, monkeypatch):
+    # Korrektur Doppelschutz: dasselbe Konzept fuer die Laden-Marke ist auf jedem Weg derselbe Schluessel (ohne
+    # `firma`, mit `firma` gleich der Laden-Marke, mit `marke`); eine andere Marke ist ein anderer.
+    monkeypatch.setenv("MARKETING_MANDANT", "vibemind")
+    monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
+    wege = (_ohne_firma(), konzept(firma="vibemind"), konzept(firma="vibemind", marke="vibemind"),
+            _ohne_firma(marke="vibemind"), konzept(firma="markeb", marke="markeb"), _ohne_firma(marke="markeb"))
+    status = [client.post(URL, json=rumpf(k), headers=KOPF).status_code for k in wege]
+    assert status == [200, 409, 409, 409, 200, 409]
+    (_, laden), (_, markeb) = buch.anlegen
+    assert laden == _schluessel_laden(konzept()) and markeb != laden
+    assert buch.frueher == [(), ()]                    # ohne `firma` gibt es keinen anderen alten Hash
 
 
 def test_compose_gibt_die_marketing_anzeige_weiter():

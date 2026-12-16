@@ -4422,6 +4422,11 @@ diesem Laden noch nicht eingerichtet.“).
      („Dieser Laden ist für die Marke … nicht freigegeben.“). Das Nachholen prüft die Liste neu: wird eine Marke
      gestrichen, verwirft es ihre offenen Übergaben. Einträge, die kein Kurzname sind, zählen nicht (Warnzeile im
      Log, ohne den Wert). Reihenfolge: Sales vor Rowboat-Aufträge ausrollen (altes Rowboat schickt kein `marke`).
+     Doppelschutz: Dasselbe Konzept für dieselbe Marke ist derselbe Auftrag, egal ob es ohne `firma`, mit `firma`
+     oder mit `marke` ankommt. Eine verbleibende Lücke aus der Zeit vor Welle 1c: Stand in der Konzeptdatei die
+     Marke des Ladens mit Leerzeichen am Rand als `firma`, erkennt Sales deren alte Übergabe nicht, wenn dasselbe
+     Konzept mit aktiver Marke kommt. Das gilt, solange die alte Übergabe offen ist (höchstens 24 Stunden, beim
+     Nachholen abgelaufener bis 14 Tage) oder ihr Auftrag läuft.
 5. **Den Werkbank-Arbeiter neu starten, bevor die erste Übergabe kommt.** Die Marketing-Dienste auf dem PC aus dem
    neuen vibemind-os-Stand neu starten und prüfen, dass der laufende Prozess ihn hat (der PC läuft aus dem
    Haupt-Checkout, abgekoppelt). Ein altes Programm baut die erste Gliederung nicht eins zu eins aus dem Konzept. Eine
