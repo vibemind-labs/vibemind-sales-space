@@ -71,8 +71,9 @@ def eigener_beitrag(auftrag: dict, firma: str) -> bool:
 
 
 def takt(q) -> dict:
-    """Ein Takt. -> Zaehler {angelegt, abgesagt, offen, fehler}."""
-    zaehler = {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
+    """Ein Takt. -> Zaehler {angelegt, abgesagt, offen, fehler, vergeben}. vergeben: der Auftrag war beim Anlegen
+    nicht mehr offen (das Chat-Werkzeug war schneller), es entstand kein Entwurf."""
+    zaehler = {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0, "vergeben": 0}
     firma = eigene_firma()
     if not eingeschaltet() or not firma:
         return zaehler
@@ -96,6 +97,10 @@ def takt(q) -> dict:
         elif out.get("abgelehnt"):
             zaehler["abgesagt"] += 1
             LOG.warning("Versandauftrag %s auf %s: abgesagt, Grund steht am Auftrag", aid[:8], kanal)
+        elif out.get("vergeben"):
+            zaehler["vergeben"] += 1
+            LOG.info("Versandauftrag %s auf %s: schon anderweitig uebernommen", aid[:8], kanal)
+            continue
         else:
             zaehler["offen"] += 1
             _NICHT_NOCHMAL.discard(aid)              # Datenbankausfall: naechster Takt versucht neu

@@ -336,12 +336,15 @@ def test_postkanaele_sind_eine_zuordnung():
     assert set(lead_fluss.POST_KANAL.values()) - {"linkedin"} == set(kanaele.KANAELE)
 
 
-def _kanal_post_faelschen(monkeypatch, antwort=None):
+def _kanal_post_faelschen(monkeypatch, antwort=None, buchungen=None):
+    """`buchungen`: Liste, in die der Auftrag kommt, den der Aufruf mitbuchen soll (server._BUCHUNG)."""
     gesehen = []
 
     def falscher_kanal_post(kanal, thema, text, titel="", medien_dateien="",
                             trotzdem=False):
         gesehen.append((kanal, thema, text, titel, medien_dateien))
+        if buchungen is not None:
+            buchungen.append(server._BUCHUNG.get())
         return json.dumps(antwort or {"draft_id": "d-k", "status": "pending"})
 
     def kein_linkedin(*a, **kw):
@@ -355,7 +358,8 @@ def _kanal_post_faelschen(monkeypatch, antwort=None):
 
 
 def test_bluesky_auftrag_geht_an_kanal_post_entwurf(monkeypatch):
-    gesehen = _kanal_post_faelschen(monkeypatch)
+    buchungen = []
+    gesehen = _kanal_post_faelschen(monkeypatch, buchungen=buchungen)
     auftrag = {**AUFTRAG, "kanal": "bluesky_post", "empfaenger": "",
                "betreff": "Herbst", "nachricht": "Hallo", "medien_datei": ""}
     q = verteiler([_offene(auftrag),
@@ -365,9 +369,23 @@ def test_bluesky_auftrag_geht_an_kanal_post_entwurf(monkeypatch):
     out = json.loads(server.versandauftrag_uebernehmen("a-1"))
     assert gesehen == [("bluesky", "Herbst", "Hallo", "", "")]
     assert out["draft_id"] == "d-k" and out["kanal"] == "bluesky_post"
-    erledigt = [p for sql, p in q.aufrufe if "versandauftrag_erledigen" in sql][0]
-    assert erledigt[1] == "angenommen" and erledigt[2] == "d-k"
+    # Gebucht wird in derselben Anweisung wie das Anlegen (Behebungsrunde 3): der Aufruf lief mit dem Auftrag.
+    assert buchungen == ["a-1"] and out["auftrag_erledigt"] is True
+    assert server._BUCHUNG.get() is None                        # danach wieder aus
+    assert all("versandauftrag_erledigen" not in sql for sql, _ in q.aufrufe)
     assert all("from leads" not in sql for sql, _ in q.aufrufe)
+
+
+def test_beitrag_einfuegen_ohne_auftrag_ist_ein_schlichtes_insert(monkeypatch):
+    """Das Werkzeug kanal_post_entwurf allein (ohne Auftrag) bucht nichts."""
+    q = verteiler([("insert into drafts", [{"id": "d-1", "status": "pending"}])])
+    monkeypatch.setattr(server, "_q", q)
+    assert server._beitrag_einfuegen("l", "bluesky", "b", "t", None, "th") == [{"id": "d-1", "status": "pending"}]
+    assert "versandauftrag_erledigen" not in q.aufrufe[0][0]
+    with server._mit_buchung("a-1"):
+        server._beitrag_einfuegen("l", "bluesky", "b", "t", None, "th")
+    sql, params = q.aufrufe[1]
+    assert "with buchung as materialized" in sql and params[0] == "a-1" and params[1] == params[2]
 
 
 def test_devto_auftrag_betreff_wird_titel(monkeypatch):

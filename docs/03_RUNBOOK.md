@@ -4517,6 +4517,10 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
 - **Medien:** der Takt hängt nur Dateien aus dem Ordner der erzeugten Medien an (`media-erzeugt`), nie eine aus dem
   Ordner der Menschen (`media`), auch nicht bei gleichem Namen. Sonst Absage „Die Datei des Auftrags liegt nicht bei
   den erzeugten Medien …“ ohne Dateinamen. Das Chat-Werkzeug darf weiter beide Ordner.
+- **Nie zwei Entwürfe aus einem Auftrag:** Anlegen des Entwurfs und Buchen des Auftrags (`angenommen`) sind eine
+  einzige SQL-Anweisung (`server._beitrag_einfuegen`), für Takt und Chat-Werkzeug gleich. Erst wird der Auftrag aus
+  `offen` gebucht, nur dann entsteht der Entwurf; scheitert etwas, ist beides zurückgerollt. Nimmt das Werkzeug
+  denselben Auftrag zeitgleich, entsteht beim zweiten kein Entwurf („nicht mehr offen“).
 - **Absage:** Fällt ein Auftrag durch, steht der Grund am Auftrag (`abgelehnt`), wie bei einer Absage durch das
   Werkzeug. Er wird nicht erneut versucht. Nur wenn die Datenbank beim Anlegen nicht erreichbar war, bleibt der
   Auftrag offen und der nächste Takt versucht ihn neu.

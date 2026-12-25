@@ -19,7 +19,10 @@ import inspect
 import json
 import logging
 import os
+import re
+from datetime import datetime, timezone
 
+import psycopg
 import pytest
 
 os.environ["SALES_DB_SCHEMA"] = "sales_test"
@@ -59,6 +62,8 @@ def echte_db(offene, verbunden=("bluesky", "mastodon", "devto", "youtube"), erle
     status = [{"kanal": k, "verbunden": True, "geprueft_am": None, "letzter_fehler": None} for k in verbunden]
     return verteiler([
         ("versandauftraege_offen", offene),
+        # Anlegen mit Buchung in einer Anweisung (Behebungsrunde 3): leer, wenn der Auftrag nicht mehr offen war.
+        ("with buchung", [{"id": "d-neu", "status": "pending"}] if erledigt else []),
         ("versandauftrag_erledigen", [{"ok": erledigt}]),
         ("from kanal_status", status),
         ("from medien_meta", []),
@@ -82,7 +87,73 @@ def _takt(monkeypatch, q):
 
 
 def _erledigt(q):
-    return [p for sql, p in q.aufrufe if "versandauftrag_erledigen" in sql]
+    """Buchungen als (auftrag, status, draft_id, grund) - auch die Buchung in der Anlege-Anweisung."""
+    return [(p[0], "angenommen", p[1], "") if "with buchung" in sql else p
+            for sql, p in q.aufrufe if "versandauftrag_erledigen" in sql]
+
+
+class NachgebauteDB:
+    """Haelt drafts und Buchungen wie die Datenbank (Vorlage: Probe des Pruefers). Die Doppel-Thema-Abfrage wird wie
+    in Postgres ausgewertet (lower(btrim(thema)) = lower(%s)); die Anlege-Anweisung mit Buchung ist atomar: wirft die
+    Buchung, entsteht kein Entwurf; war der Auftrag nicht mehr offen, auch nicht."""
+
+    def __init__(self, offene, buchung_wirft=False):
+        self.offene = offene
+        self.drafts = []
+        self.erledigt = []
+        self.buchung_wirft = buchung_wirft
+        self.vor_dem_anlegen = None
+        self.aufrufe = []
+
+    def _offen(self, aid):
+        return not any(e[0] == aid for e in self.erledigt)
+
+    def _entwurf(self, did, kanal, betreff, thema):
+        self.drafts.append({"id": did, "channel": kanal, "subject": betreff, "thema": thema, "status": "pending"})
+        return [{"id": did, "status": "pending"}]
+
+    def __call__(self, sql, params=()):
+        self.aufrufe.append((sql, params))
+        if "versandauftraege_offen" in sql:
+            return [a for a in self.offene if self._offen(a["id"])][: params[0]]
+        if "with buchung" in sql:
+            aid, did, did2, lead, kanal, betreff, text, media, thema = params
+            assert did == did2
+            if self.buchung_wirft:
+                raise psycopg.OperationalError("weg")
+            if not self._offen(aid):
+                return []
+            self.erledigt.append((aid, "angenommen", did, ""))
+            return self._entwurf(did, kanal, betreff, thema)
+        if "versandauftrag_erledigen" in sql:
+            if not self._offen(params[0]):
+                return [{"ok": False}]
+            self.erledigt.append(params)
+            return [{"ok": True}]
+        if "from kanal_status" in sql:
+            return [{"kanal": "bluesky", "verbunden": True, "geprueft_am": None, "letzter_fehler": None}]
+        if "from medien_meta" in sql:
+            return []
+        if "from drafts where channel = %s" in sql:
+            kanal, thema = params
+            treffer = [d for d in self.drafts if d["channel"] == kanal and d["status"] != "rejected"
+                       and (d["thema"] or "").strip().lower() == thema.lower()]
+            if self.vor_dem_anlegen:
+                schritt, self.vor_dem_anlegen = self.vor_dem_anlegen, None
+                schritt()
+            return [{"status": d["status"], "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}
+                    for d in treffer[:1]]
+        if "from drafts where channel = 'linkedin'" in sql:
+            (betreff,) = params
+            return [{"status": d["status"], "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}
+                    for d in self.drafts if d["channel"] == "linkedin" and d["status"] != "rejected"
+                    and d["subject"].lower() == betreff.lower()][:1]
+        if "from leads where id" in sql:
+            return [{"id": SAMMEL}]
+        if "insert into drafts" in sql:
+            lead, kanal, betreff, text, media, thema = params
+            return self._entwurf(f"d{len(self.drafts) + 1}", kanal, betreff, thema)
+        return []
 
 
 # --- Schalter ----------------------------------------------------------------
@@ -94,7 +165,7 @@ def test_ohne_an_fasst_der_takt_nichts_an(monkeypatch, wert):
     else:
         monkeypatch.setenv(ku.SCHALTER, wert)
     q = echte_db([auftrag()])
-    assert _takt(monkeypatch, q) == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
+    assert _takt(monkeypatch, q) == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0, "vergeben": 0}
     assert q.aufrufe == []
 
 
@@ -133,7 +204,7 @@ def test_auftraege_an_menschen_nimmt_der_takt_nie(monkeypatch, fremd):
     q = echte_db([auftrag(**fremd)])
 
     zaehler = _takt(monkeypatch, q)
-    assert zaehler == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
+    assert zaehler == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0, "vergeben": 0}
     assert _erledigt(q) == []                       # weder angenommen noch abgesagt
     assert [sql for sql, _ in q.aufrufe if "versandauftraege_offen" not in sql] == []
 
@@ -247,6 +318,73 @@ def test_nur_erzeugt(name, erwartet):
     assert medien.nur_erzeugt(name) is erwartet
 
 
+# --- Nie zwei Entwuerfe aus einem Auftrag (Behebungsrunde 3) ----------------------
+
+def _neustart(monkeypatch, db):
+    monkeypatch.setattr(ku, "_NICHT_NOCHMAL", set())        # neuer Prozess
+    return _takt(monkeypatch, db)
+
+
+@pytest.mark.parametrize("laenge", [50, 250])
+@pytest.mark.parametrize("kanal", ["bluesky_post", "linkedin_post"])
+def test_neustart_nach_gescheiterter_buchung_ergibt_genau_einen_entwurf(monkeypatch, laenge, kanal):
+    db = NachgebauteDB([auftrag(kanal=kanal, betreff="T" * laenge)], buchung_wirft=True)
+    zaehler = _neustart(monkeypatch, db)
+    assert zaehler["angelegt"] == 0 and db.drafts == [] and db.erledigt == []
+    db.buchung_wirft = False
+    assert _neustart(monkeypatch, db)["angelegt"] == 1
+    _neustart(monkeypatch, db)
+    assert len(db.drafts) == 1
+    assert db.erledigt == [(auftrag()["id"], "angenommen", db.drafts[0]["id"], "")]
+
+
+@pytest.mark.parametrize("laenge", [50, 250])
+def test_werkzeug_und_takt_verschraenkt_ergeben_genau_einen_entwurf(monkeypatch, laenge):
+    """Das Chat-Werkzeug laeuft zwischen Doppel-Pruefung und Anlegen des Takts."""
+    a = auftrag(betreff="T" * laenge)
+    db = NachgebauteDB([a])
+    monkeypatch.setattr(server, "_q", db)
+    werkzeug = []
+    db.vor_dem_anlegen = lambda: werkzeug.append(json.loads(server.versandauftrag_uebernehmen(a["id"])))
+    zaehler = ku.takt(db)
+    assert len(db.drafts) == 1
+    assert werkzeug[0]["status"] == "pending" and werkzeug[0]["auftrag_erledigt"] is True
+    assert zaehler["angelegt"] == 0 and zaehler["vergeben"] == 1
+    assert len(db.erledigt) == 1
+
+
+def test_takt_und_werkzeug_verschraenkt_werkzeug_sagt_nicht_mehr_offen(monkeypatch):
+    a = auftrag()
+    db = NachgebauteDB([a])
+    monkeypatch.setattr(server, "_q", db)
+    db.vor_dem_anlegen = lambda: ku.takt(db)
+    out = json.loads(server.versandauftrag_uebernehmen(a["id"]))
+    assert len(db.drafts) == 1 and "nicht mehr offen" in out["fehler"]
+
+
+@pytest.mark.parametrize("laenge", [50, 250])
+def test_doppel_thema_greift_auch_ueber_200_zeichen(monkeypatch, laenge):
+    """Gespeichert wird thema[:200]; verglichen wurde mit dem vollen Thema - ueber 200 Zeichen griff die Regel nie."""
+    db = NachgebauteDB([auftrag(1, betreff="T" * laenge), auftrag(2, betreff="T" * laenge)])
+    zaehler = _takt(monkeypatch, db)
+    assert zaehler["angelegt"] == 1 and zaehler["abgesagt"] == 1
+    assert len(db.drafts) == 1
+    assert "schon einen" in db.erledigt[1][3]
+
+
+def test_anlegen_und_buchen_ist_eine_anweisung(monkeypatch):
+    db = NachgebauteDB([auftrag()])
+    _takt(monkeypatch, db)
+    anlegen = [sql for sql, _ in db.aufrufe if "insert into drafts" in sql]
+    assert len(anlegen) == 1
+    sql = anlegen[0]
+    assert "with buchung as materialized" in sql and "marketing.versandauftrag_erledigen" in sql
+    assert sql.index("versandauftrag_erledigen") < sql.index("insert into drafts")
+    assert "where buchung.ok" in sql
+    # Keine zweite Buchung danach.
+    assert [s for s, _ in db.aufrufe if "versandauftrag_erledigen" in s] == [sql]
+
+
 # --- Ergebnis ist immer ein wartender Entwurf -----------------------------------
 
 def _nur_pending(q):
@@ -255,17 +393,20 @@ def _nur_pending(q):
         assert "approved" not in klein and "'sent'" not in klein, sql
         assert "update drafts" not in klein and "delete" not in klein, sql
         if "insert" in klein:
-            assert "insert into drafts" in klein and "status" not in klein.split("values")[0], sql
+            spalten = re.search(r"insert into drafts \(([^)]*)\)", klein)
+            assert spalten and "status" not in spalten.group(1), sql
 
 
 def test_beitragskanal_wird_entwurf_pending_und_auftrag_gebucht(monkeypatch):
     q = echte_db([auftrag(), auftrag(2, kanal="linkedin_post"), auftrag(3, kanal="devto_post")])
     zaehler = _takt(monkeypatch, q)
-    assert zaehler == {"angelegt": 3, "abgesagt": 0, "offen": 0, "fehler": 0}
+    assert zaehler == {"angelegt": 3, "abgesagt": 0, "offen": 0, "fehler": 0, "vergeben": 0}
     eingefuegt = [p for sql, p in q.aufrufe if "insert into drafts" in sql]
     assert len(eingefuegt) == 3
     assert [p[1] for p in _erledigt(q)] == ["angenommen"] * 3
-    assert all(p[2] == "d-neu" for p in _erledigt(q))
+    # Gebucht wird die Kennung, unter der der Entwurf in derselben Anweisung entsteht.
+    assert all(p[1] == p[2] for sql, p in q.aufrufe if "with buchung" in sql)
+    assert len({p[2] for p in _erledigt(q)}) == 3
     _nur_pending(q)
 
 
@@ -317,7 +458,7 @@ def test_absage_mit_grund_und_kein_neuer_versuch(monkeypatch, caplog, fall, erwa
     assert len(erledigt) == 1 and erledigt[0][0] == a["id"] and erledigt[0][1] == "abgelehnt"
     assert erwartet in erledigt[0][3]
     vorher = len(q.aufrufe)
-    assert _takt(monkeypatch, q) == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
+    assert _takt(monkeypatch, q) == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0, "vergeben": 0}
     assert all("versandauftraege_offen" in sql for sql, _ in q.aufrufe[vorher:])
     # Im Log kein Text, kein Thema, keine Datei.
     for geheim in (a["nachricht"], a["betreff"], "fehlt.png", "x" * 50):
@@ -363,6 +504,7 @@ def test_datenbankausfall_laesst_den_auftrag_offen_naechster_takt_versucht_neu(m
             raise psycopg.OperationalError("weg")
         return [{"kanal": "bluesky", "verbunden": True, "geprueft_am": None, "letzter_fehler": None}]
     q = verteiler([("versandauftraege_offen", [auftrag()]),
+                   ("with buchung", [{"id": "d-neu", "status": "pending"}]),
                    ("versandauftrag_erledigen", [{"ok": True}]),
                    ("from kanal_status", status),
                    ("from leads where id", [{"id": SAMMEL}]),
@@ -385,7 +527,7 @@ def test_ausnahme_wird_nicht_wiederholt_und_haelt_andere_nicht_auf(monkeypatch, 
     monkeypatch.setattr(server, "beitragsauftrag_uebernehmen", wirft)
     q = verteiler([("versandauftraege_offen", [auftrag(1), auftrag(2)])])
     caplog.set_level(logging.INFO, logger="auftrag-bote")
-    assert _takt(monkeypatch, q) == {"angelegt": 1, "abgesagt": 0, "offen": 0, "fehler": 1}
+    assert _takt(monkeypatch, q) == {"angelegt": 1, "abgesagt": 0, "offen": 0, "fehler": 1, "vergeben": 0}
     _takt(monkeypatch, q)
     assert rufe == [auftrag(1)["id"], auftrag(2)["id"]]
     assert "RuntimeError" in caplog.text and "Geheimer" not in caplog.text
