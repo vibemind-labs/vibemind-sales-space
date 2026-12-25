@@ -532,6 +532,26 @@ def pruefe_neuen_namen(name: str):
     return basis, None
 
 
+DATEI_VORSATZ = "datei-"
+
+
+def entfernen_nach_gescheiterter_herkunft(basis: str, ordner: str) -> None:
+    """Eine eben per `ablegen` angelegte Datei wieder entfernen (Herkunft nicht gebucht). Nur reine Namen; eine
+    schon fehlende Datei ist kein Fehler."""
+    if not _reiner_dateiname(basis or ""):
+        return
+    try:
+        os.unlink(os.path.join(ordner, basis))
+    except FileNotFoundError:
+        pass
+
+
+def reservierter_name(basis: str) -> bool:
+    """Vergibt das System diesen Namen selbst (verborgen, intern, erzeugtes Stueck)? Dann nie fuer eine Datei von
+    Menschen oder aus dem Chat."""
+    return verborgen(basis) or intern(basis) or erzeugtes_stueck(basis)
+
+
 def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
     """Neue Datei atomar in `ordner` ablegen -> endgueltiger Name.
 
@@ -545,12 +565,24 @@ def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
 
     Gemeinsam fuer den Selbst-Chat-Anhang aus dem Webhook (inbox.py) und
     das Agent-Werkzeug medien_aus_chat_uebernehmen — eine Regel, zwei Wege.
+
+    Nie ein reservierter Name (25.12.2026): ergaebe der Name oder sein
+    Zaehler-Suffix einen Namen, den das System vergibt (`reservierter_name`,
+    z. B. vid-0123abcd.mp4 -> vid-0123abcd-2.mp4 = Reel), bekommt der Stamm
+    den Vorsatz DATEI_VORSATZ - wie ui_editor.anhang_speichern. Sonst ginge
+    eine Datei aus dem Chat als erzeugtes Stueck durch (medien.nur_erzeugt).
     """
     stamm, endung = os.path.splitext(basis)
+    if reservierter_name(basis):
+        stamm = DATEI_VORSATZ + stamm
+        basis = f"{stamm}{endung}"
     ziel = os.path.join(ordner, basis)
     laufnummer = 2
     while os.path.exists(ziel):
         basis = f"{stamm}-{laufnummer}{endung}"
+        if reservierter_name(basis):
+            stamm = DATEI_VORSATZ + stamm
+            basis = f"{stamm}-{laufnummer}{endung}"
         ziel = os.path.join(ordner, basis)
         laufnummer += 1
     zwischen = ziel + ".teil"

@@ -3713,11 +3713,14 @@ def medien_aus_chat_uebernehmen(datei: str, name: str = "") -> str:
                                 f"({type(e).__name__})."})
     try:
         medien_meta_setzen(basis, herkunft="chat")
-    except psycopg.Error as e:
-        # Wie in inbox._anhang_sichern: die Datei liegt, nur die Herkunft
-        # fehlt — medien_liste zeigt sie trotzdem (Vorgabe "hochgeladen").
-        _LOG.warning("Herkunft fuer %s nicht gebucht (%s).", basis,
-                     type(e).__name__)
+    except Exception as e:  # noqa: BLE001 - fail-closed
+        # Wie in inbox._anhang_sichern (seit 25.12.2026): ohne gebuchte
+        # Herkunft bleibt keine Datei im Ordner der erzeugten Medien liegen.
+        medien.entfernen_nach_gescheiterter_herkunft(basis, medien.ERZEUGT_VERZEICHNIS)
+        _LOG.warning("Herkunft fuer %s nicht gebucht (%s), Datei wieder entfernt.",
+                     basis, type(e).__name__)
+        return _json({"fehler": "Die Datei aus dem Chat ließ sich nicht sicher übernehmen "
+                                "(Herkunft nicht gebucht) - bitte erneut versuchen."})
     _LOG.info("Datei aus dem Chat in die Medien uebernommen: %s (%d Bytes)",
               basis, len(inhalt))
     return _json({"medien_datei": basis, "bytes": len(inhalt)})

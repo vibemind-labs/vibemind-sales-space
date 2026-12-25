@@ -399,6 +399,83 @@ def test_nur_erzeugt(name, erwartet):
     assert medien.nur_erzeugt(name, "system") is erwartet
 
 
+# --- Namen erzeugter Stuecke nicht von aussen (Behebungsrunde 8) ------------------------
+
+@pytest.mark.parametrize("name", ["vid-0123abcd.mp4", "vid-0123abcd-herbst.mp4", "wb-0123abcd-video-f2.mp4",
+                                  "terminkarte-x.pdf", "gs-0123456789ab.jpg"])
+def test_ablegen_vergibt_nie_einen_reservierten_namen(name):
+    import medien
+    vergeben = [medien.ablegen(name, b"x", medien.ERZEUGT_VERZEICHNIS) for _ in range(3)]
+    assert len(set(vergeben)) == 3
+    for basis in vergeben:
+        assert not medien.reservierter_name(basis), basis
+        assert not medien.erzeugtes_stueck(basis) and not medien.nur_erzeugt(basis), basis
+        assert os.path.isfile(os.path.join(medien.ERZEUGT_VERZEICHNIS, basis))
+
+
+def test_ablegen_aendert_gewoehnliche_namen_nicht():
+    import medien
+    assert medien.ablegen("foto.png", b"x", medien.ERZEUGT_VERZEICHNIS) == "foto.png"
+    assert medien.ablegen("foto.png", b"x", medien.ERZEUGT_VERZEICHNIS) == "foto-2.png"
+
+
+def _chat_eingang(monkeypatch, name):
+    import medien
+    monkeypatch.setattr(medien, "aus_chat_eingang_lesen", lambda datei: (name, b"\x00\x00\x00\x18ftypmp42", None))
+
+
+def _herkunft_scheitert(monkeypatch):
+    def kaputt(*a, **kw):
+        raise psycopg.OperationalError("weg")
+    monkeypatch.setattr(server, "medien_meta_setzen", kaputt)
+
+
+def _erzeugt_leer():
+    import medien
+    return [n for n in os.listdir(medien.ERZEUGT_VERZEICHNIS) if not n.startswith(".")] == []
+
+
+@pytest.mark.parametrize("vorher", [False, True])
+def test_chat_uebernahme_ohne_herkunft_laesst_keine_datei_liegen(monkeypatch, vorher):
+    import medien
+    if vorher:                                         # Kollision: das Suffix ergaebe vid-0123abcd-2.mp4
+        _datei(medien.ERZEUGT_VERZEICHNIS, "vid-0123abcd.mp4")
+    davor = set(os.listdir(medien.ERZEUGT_VERZEICHNIS))
+    _chat_eingang(monkeypatch, "vid-0123abcd.mp4")
+    _herkunft_scheitert(monkeypatch)
+    out = json.loads(inspect.unwrap(server.medien_aus_chat_uebernehmen)("/chat-eingang/vid-0123abcd.mp4"))
+    assert "fehler" in out
+    assert set(os.listdir(medien.ERZEUGT_VERZEICHNIS)) == davor
+    assert not medien.nur_erzeugt("vid-0123abcd-2.mp4")
+
+
+def test_chat_uebernahme_mit_herkunft_bucht_chat(monkeypatch):
+    import medien
+    gebucht = []
+    _chat_eingang(monkeypatch, "vid-0123abcd.mp4")
+    monkeypatch.setattr(server, "medien_meta_setzen", lambda basis, **kw: gebucht.append((basis, kw)))
+    out = json.loads(inspect.unwrap(server.medien_aus_chat_uebernehmen)("/chat-eingang/vid-0123abcd.mp4"))
+    assert out["medien_datei"] == "vid-0123abcd.mp4" and gebucht == [("vid-0123abcd.mp4", {"herkunft": "chat"})]
+    assert not medien.nur_erzeugt(out["medien_datei"], "chat")
+
+
+@pytest.mark.parametrize("vorher", [False, True])
+def test_selbst_chat_anhang_ohne_herkunft_laesst_keine_datei_liegen(monkeypatch, vorher):
+    import inbox
+    import medien
+    monkeypatch.setattr(inbox, "ERZEUGT_VERZEICHNIS", medien.ERZEUGT_VERZEICHNIS)
+    if vorher:
+        _datei(medien.ERZEUGT_VERZEICHNIS, "vid-0123abcd.mp4")
+    davor = set(os.listdir(medien.ERZEUGT_VERZEICHNIS))
+    monkeypatch.setattr(inbox, "_anhang_bytes", lambda daten, mid: (
+        b"\x00\x00\x00\x18ftypmp42", {"filename": "vid-0123abcd.mp4", "mimetype": "video/mp4"}))
+    _herkunft_scheitert(monkeypatch)
+    basis, grund = inbox._anhang_sichern({"type": "video"}, "m-1")
+    assert basis is None and "Herkunft" in grund
+    assert set(os.listdir(medien.ERZEUGT_VERZEICHNIS)) == davor
+    assert not medien.nur_erzeugt("vid-0123abcd-2.mp4")
+
+
 # --- Nie zwei Entwuerfe aus einem Auftrag (Behebungsrunde 3) ----------------------
 
 def _neustart(monkeypatch, db):
