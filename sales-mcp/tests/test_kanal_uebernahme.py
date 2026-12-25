@@ -402,7 +402,10 @@ def test_nur_erzeugt(name, erwartet):
 # --- Namen erzeugter Stuecke nicht von aussen (Behebungsrunde 8) ------------------------
 
 @pytest.mark.parametrize("name", ["vid-0123abcd.mp4", "VID-0123ABCD.MP4", "Vid-0123abcd.mp4",
-                                  "ms-0123abcd-1.jpg"])
+                                  "ms-0123abcd-1.jpg",
+                                  # Runde 2/A: trifft ein Muster nur locker -> Vorsatz statt Ablehnung
+                                  "GS-0123456789AB.JPG", "MS-0123ABCD-1-12.JPG", "VID-0123ABCD-HERBST.JPG",
+                                  "VID-0123ABCD-HERBST.MP4", "VID-20251224-WA0001.mp4"])
 def test_ablegen_vergibt_nie_einen_reservierten_namen(name):
     """Auch nicht ueber das Zaehler-Suffix (ms-...-1 -> ms-...-1-10 waere ein Bildstueck) und in keiner
     Schreibweise (Behebungsrunde 9)."""
@@ -417,10 +420,8 @@ def test_ablegen_vergibt_nie_einen_reservierten_namen(name):
 
 @pytest.mark.parametrize("name", ["terminkarte-x.pdf", "TERMINKARTE-x.pdf", "muster-v-f1-r2.pdf",
                                   "gs-0123456789ab.jpg", "vid-0123abcd-herbst.mp4", "wb-0123abcd-video-f2.mp4",
-                                  "Wb-0123abcd-Video-F2.mp4",
-                                  # Behebungsrunde 10: jedes System-Muster auch in Grossbuchstaben
-                                  "GS-0123456789AB.JPG", "MS-0123ABCD-1-12.JPG", "VID-0123ABCD-HERBST.JPG",
-                                  "VID-0123ABCD-HERBST.MP4"])
+                                  "Wb-0123abcd-Video-F2.mp4", "ms-0123abcd-1-12.jpg", "vid-0123abcd-x.mp4",
+                                  "vid-0123abcd-herbst.jpg", "Angebot-AN-2026-0001.pdf"])
 def test_ablegen_waescht_keinen_geschuetzten_namen(name):
     """Kein Vorsatz fuer interne oder verborgene Namen - sonst fiele ihre Schutzpruefung weg (Behebungsrunde 9)."""
     import medien
@@ -488,15 +489,64 @@ def test_unlesbarer_menschen_ordner_fuehrt_zur_ablehnung(monkeypatch):
     assert not medien.nur_erzeugt(REEL)
 
 
-@pytest.mark.parametrize("name", ["GS-0123456789AB.JPG", "MS-0123ABCD-1-12.JPG", "VID-0123ABCD-HERBST.JPG",
-                                  "VID-0123ABCD-HERBST.MP4", "Gs-0123456789ab.jpg"])
-def test_chat_uebernahme_weist_system_muster_in_jeder_schreibweise_ab(monkeypatch, name):
+@pytest.mark.parametrize("name", ["gs-0123456789ab.jpg", "ms-0123abcd-1-12.jpg", "vid-0123abcd-herbst.jpg",
+                                  "vid-0123abcd-x.mp4"])
+def test_chat_uebernahme_weist_system_muster_in_genauer_schreibweise_ab(monkeypatch, name):
     import medien
     _chat_eingang(monkeypatch, name)
     monkeypatch.setattr(server, "medien_meta_setzen", lambda *a, **kw: None)
     out = json.loads(inspect.unwrap(server.medien_aus_chat_uebernehmen)("/chat-eingang/" + name))
     assert "reservierter Name" in out["fehler"]
     assert _erzeugt_leer()
+
+
+MESSENGER_VIDEO = "VID-20251224-WA0001.mp4"
+
+
+def test_messenger_video_ueber_das_werkzeug_bekommt_den_vorsatz(monkeypatch):
+    """Runde 2/A: der uebliche Name eines Messenger-Videos trifft das Reel-Muster nur ohne Gross/Klein. Er wird
+    angenommen und umbenannt, nicht abgelehnt."""
+    import medien
+    gebucht = []
+    _chat_eingang(monkeypatch, MESSENGER_VIDEO)
+    monkeypatch.setattr(server, "medien_meta_setzen", lambda basis, **kw: gebucht.append(basis))
+    out = json.loads(inspect.unwrap(server.medien_aus_chat_uebernehmen)("/chat-eingang/" + MESSENGER_VIDEO))
+    assert out["medien_datei"] == "datei-" + MESSENGER_VIDEO and gebucht == [out["medien_datei"]]
+    assert out["medien_datei"] in os.listdir(medien.ERZEUGT_VERZEICHNIS)
+    assert not medien.nur_erzeugt(out["medien_datei"]) and not medien.nur_erzeugt(out["medien_datei"], "chat")
+
+
+def test_messenger_video_im_selbst_chat_bekommt_den_vorsatz(monkeypatch):
+    import inbox
+    import medien
+    monkeypatch.setattr(inbox, "ERZEUGT_VERZEICHNIS", medien.ERZEUGT_VERZEICHNIS)
+    monkeypatch.setattr(inbox, "_anhang_bytes", lambda daten, mid: (
+        b"\x00\x00\x00\x18ftypmp42", {"filename": MESSENGER_VIDEO, "mimetype": "video/mp4"}))
+    monkeypatch.setattr(server, "medien_meta_setzen", lambda *a, **kw: None)
+    basis, grund = inbox._anhang_sichern({"type": "video"}, "m-1")
+    assert grund is None and basis == "datei-" + MESSENGER_VIDEO
+    assert not medien.nur_erzeugt(basis)
+
+
+_ALLE_MUSTER = ["ENTWURF_MUSTER", "MAILSTUECK_MUSTER", "REEL_MUSTER", "KI_REEL_MUSTER", "WERKBANK_MUSTER",
+                "WERKBANK_VIDEO_MUSTER", "WERKBANK_HF_MUSTER", "ANGEBOT_MUSTER", "INTERN_MUSTER",
+                "_WERKBANK_LOCKER", "_WERKBANK_HF_LOCKER", "_ENTWURF_LOCKER", "_MAILSTUECK_LOCKER", "_REEL_LOCKER",
+                "_REEL_MP4_LOCKER", "_WERKBANK_VIDEO_LOCKER"]
+
+
+@pytest.mark.parametrize("name", ["gs-0123456789ab.jpg", "ms-0123abcd-1-12.jpg", "vid-0123abcd-x.mp4",
+                                  "VID-20251224-WA0001.mp4", "ki-0123abcd-1-1.jpg", "wb-0123abcd-s01-f1.mp4",
+                                  "wb-0123abcd-video-f2.mp4", "wb-0123abcd-h01-f1.mp4", "Angebot-AN-2026-0001.pdf",
+                                  "terminkarte-x.pdf", "muster-v-f1-r2.pdf"])
+def test_vorsatz_trifft_kein_muster_genau_oder_locker(name):
+    """Alle Muster sind am Anfang verankert: datei-<name> trifft keines, auch nicht locker (Runde 2/A)."""
+    import medien
+    neu = medien.DATEI_VORSATZ + name
+    for muster in _ALLE_MUSTER:
+        rx = getattr(medien, muster)
+        assert not rx.match(neu) and not rx.fullmatch(neu), (muster, neu)
+        assert not re.compile(rx.pattern, rx.flags | re.IGNORECASE).match(neu), (muster, neu)
+    assert not medien.reservierter_name(neu)
 
 
 def test_ablegen_aendert_gewoehnliche_namen_nicht():

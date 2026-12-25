@@ -4523,7 +4523,9 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
   Damit das Muster nicht von außen entsteht: `medien.ablegen` (Selbst-Chat-Anhang, `medien_aus_chat_uebernehmen`)
   vergibt nie einen reservierten Namen, auch nicht über das Zähler-Suffix (`vid-0123abcd.mp4` → zweites Mal nicht
   `vid-0123abcd-2.mp4`, sondern `datei-vid-0123abcd-2.mp4`), in keiner Schreibweise. Interne und verborgene Namen
-  (Terminkarte, Musterblatt, Entwurfsbild, Reel …) aus dem Chat werden abgelehnt, nicht umbenannt. Scheitert das
+  (Terminkarte, Musterblatt, Entwurfsbild, Reel …) in genauer Schreibweise werden aus dem Chat abgelehnt, nicht
+  umbenannt. Trifft ein Name ein solches Muster nur in anderer Schreibweise, etwa das übliche Messenger-Video
+  `VID-20251224-WA0001.mp4`, wird er angenommen und als `datei-VID-20251224-WA0001.mp4` abgelegt. Scheitert das
   Buchen der Herkunft `chat`, wird die eben abgelegte Datei wieder entfernt und der Anhang gilt als nicht übernommen.
   Der Takt nimmt eine Datei nur in genau der Schreibweise, in der sie im Ordner steht; die Herkunft schlägt er ohne
   Rücksicht auf Groß/Klein nach.

@@ -577,26 +577,37 @@ def entfernen_nach_gescheiterter_herkunft(basis: str, ordner: str) -> None:
         pass
 
 
-# Nur zum ABWEISEN, ohne Ruecksicht auf Gross/Klein (Behebungsrunde 10). Zum Erkennen (Anzeige, Zuordnung) bleiben
-# die genauen Muster oben in Gebrauch. Werkbank, Higgsfield, Angebot und intern sind schon locker.
+# Ohne Ruecksicht auf Gross/Klein (Behebungsrunde 10, berichtigt in Runde 2/A). Sie lassen einen Namen NICHT
+# abweisen - darauf passen gewoehnliche Dateien wie das Messenger-Video VID-20251224-WA0001.mp4 (acht Ziffern sind
+# auch acht Hex-Zeichen) -, sondern nur umbenennen (DATEI_VORSATZ in `ablegen`). Zum Erkennen (Anzeige, Zuordnung)
+# bleiben die genauen Muster oben in Gebrauch. Werkbank, Higgsfield, Angebot und intern sind schon genau locker.
 _ENTWURF_LOCKER = re.compile(r"gs-[0-9a-f]{12}\.jpg", re.IGNORECASE | re.ASCII)
 _MAILSTUECK_LOCKER = re.compile(r"ms-[0-9a-f]{8}-[0-9]{1,6}-[0-9]{2,3}(?:-[0-9]{1,3})?\.jpg", re.IGNORECASE | re.ASCII)
 _REEL_LOCKER = re.compile(r"vid-[0-9a-f]{8}-[a-z0-9-]{1,40}\.(?:jpg|mp4)", re.IGNORECASE | re.ASCII)
 
 
 def geschuetzter_name(basis: str) -> bool:
-    """Ein Name, an dem eine Schutzpruefung haengt (verborgen: kein Medium, intern: nie an Kunden), in jeder
-    Schreibweise. Wer so eine Datei von Menschen oder aus dem Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die
+    """Ein Name, an dem eine Schutzpruefung haengt, in GENAUER Schreibweise (verborgen: kein Medium, intern: nie an
+    Kunden). Wer so eine Datei von Menschen oder aus dem Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die
     Pruefung aushebeln."""
     b = basis or ""
-    return (verborgen(b) or intern(b) or bool(_ENTWURF_LOCKER.fullmatch(b))
-            or bool(_MAILSTUECK_LOCKER.fullmatch(b)) or bool(_REEL_LOCKER.fullmatch(b)))
+    return verborgen(b) or intern(b)
+
+
+def nur_locker_reserviert(basis: str) -> bool:
+    """Trifft der Name ein System-Muster nur ohne Ruecksicht auf Gross/Klein, nicht genau? Dann wird er nicht
+    abgelehnt, sondern mit DATEI_VORSATZ abgelegt (alle Muster sind am Anfang verankert, der Vorsatz trifft keines)."""
+    b = basis or ""
+    if geschuetzter_name(b):
+        return False
+    return (bool(_ENTWURF_LOCKER.fullmatch(b)) or bool(_MAILSTUECK_LOCKER.fullmatch(b))
+            or bool(_REEL_LOCKER.fullmatch(b)) or erzeugtes_stueck_locker(b))
 
 
 def reservierter_name(basis: str) -> bool:
-    """Vergibt das System diesen Namen selbst (verborgen, intern, erzeugtes Stueck in jeder Schreibweise)? Dann nie
-    fuer eine Datei von Menschen oder aus dem Chat."""
-    return geschuetzter_name(basis) or erzeugtes_stueck_locker(basis)
+    """Vergibt das System diesen Namen selbst, in irgendeiner Schreibweise (verborgen, intern, Entwurfsbild,
+    Bildstueck, Reel, erzeugtes Stueck)? Dann nie unveraendert fuer eine Datei von Menschen oder aus dem Chat."""
+    return geschuetzter_name(basis) or nur_locker_reserviert(basis)
 
 
 class ReservierterName(ValueError):
@@ -618,16 +629,19 @@ def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
     das Agent-Werkzeug medien_aus_chat_uebernehmen — eine Regel, zwei Wege.
 
     Nie ein reservierter Name (25.12.2026):
-    * Ein geschuetzter Name (`geschuetzter_name`: verborgen oder intern)
-      wird nicht angenommen (ReservierterName) - die Aufrufer lehnen ihn
-      vorher ab; ein Vorsatz wuerde die Schutzpruefung wegwaschen
-      (Behebungsrunde 9).
-    * Ist der Name allein wegen `erzeugtes_stueck_locker` reserviert
-      (z. B. VID-0123ABCD-X.MP4), oder ergaebe erst das Zaehler-Suffix einen
-      reservierten Namen (vid-0123abcd.mp4 -> vid-0123abcd-2.mp4 = Reel),
-      bekommt der Stamm den Vorsatz DATEI_VORSATZ - wie
-      ui_editor.anhang_speichern. Sonst ginge eine Datei aus dem Chat als
-      erzeugtes Stueck durch (medien.nur_erzeugt).
+    * Ein geschuetzter Name in genauer Schreibweise (`geschuetzter_name`:
+      verborgen oder intern) wird nicht angenommen (ReservierterName) - die
+      Aufrufer lehnen ihn vorher ab; ein Vorsatz wuerde die Schutzpruefung
+      wegwaschen.
+    * Trifft der Name ein System-Muster nur in anderer Schreibweise
+      (`nur_locker_reserviert`, z. B. das Messenger-Video
+      VID-20251224-WA0001.mp4 oder VID-0123ABCD-X.MP4), oder ergaebe erst das
+      Zaehler-Suffix einen reservierten Namen (vid-0123abcd.mp4 ->
+      vid-0123abcd-2.mp4 = Reel), bekommt der Stamm den Vorsatz
+      DATEI_VORSATZ - wie ui_editor.anhang_speichern. Der neue Name trifft
+      kein Muster mehr (alle am Anfang verankert); so geht eine Datei aus dem
+      Chat weder als erzeugtes Stueck durch (medien.nur_erzeugt) noch
+      verschwindet sie als verborgene Datei.
     """
     if geschuetzter_name(basis):
         raise ReservierterName(basis)
