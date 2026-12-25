@@ -2,13 +2,16 @@
 Entwuerfen, die in /freigaben auf den Betreiber warten.
 
 Laeuft im Auftrag-Boten (auftrag_bote.durchgang, Takt 60 s), kein eigener Dienst. Schalter KANAL_UEBERNAHME:
-nur der Wert "an" schaltet ein, alles andere (auch fehlend) ist aus. Er wird je Takt einmal gelesen.
+nur der Wert "an" schaltet ein, alles andere (auch fehlend) ist aus. Er wird je Takt einmal gelesen. Ohne
+MARKETING_MANDANT arbeitet der Takt nicht (fail-closed).
 
 Was der Takt nimmt: Auftraege aus marketing.versandauftraege_offen (SECURITY-DEFINER-Funktion, dieselbe wie das
-Werkzeug versandauftraege_pruefen) mit einem Kanal aus lead_fluss.POST_KANAL und ohne Empfaenger (leer oder
-"eigenes-profil"). Alles andere - E-Mail, WhatsApp, Telegram an eine Person, LinkedIn-Nachricht, ein
-Beitragskanal mit Empfaenger, ein unbekannter Auftragskanal - bleibt liegen, fuer den Chat-Agenten und den
-Betreiber. Der Takt bucht daran nichts.
+Werkzeug versandauftraege_pruefen) mit einem Kanal aus lead_fluss.POST_KANAL, ohne Empfaenger (leer oder
+"eigenes-profil") und mit einer Quelle der eigenen Firma ("marketing-oberflaeche:<firma>:..." oder
+"verteiler:<firma>:...", <firma> genau MARKETING_MANDANT). Alles andere - E-Mail, WhatsApp, Telegram an eine
+Person, LinkedIn-Nachricht, ein Beitragskanal mit Empfaenger, ein unbekannter Auftragskanal, eine fremde Firma,
+eine andere oder leere Quelle - bleibt liegen, fuer den Chat-Agenten, den Betreiber oder den Takt des richtigen
+Ladens. Der Takt bucht daran nichts.
 
 Wie: ueber server.beitragsauftrag_uebernehmen, denselben Weg wie das Werkzeug versandauftrag_uebernehmen. Dort
 stehen alle Pruefungen (Sammelkontakt, Kanal bekannt und verbunden, Grenzen aus kanaele.py, Medienpruefung,
@@ -34,6 +37,10 @@ SCHALTER = "KANAL_UEBERNAHME"
 HOECHSTENS_JE_TAKT = 5
 LESEN_HOECHSTENS = 100          # wie server._auftrag_holen: fremde Auftraege sollen eigene Beitraege nicht verdecken
 EIGENES_PROFIL = ("", "eigenes-profil")
+# Die Firma eines Auftrags steht nur in `quelle` (marketing.versandauftraege hat keine Firmen-Spalte), in genau
+# diesen Formen: "marketing-oberflaeche:<firma>:<art>:<id>" (Teilen von Hand, Marketing api/teilen.py) und
+# "verteiler:<firma>:<art>:<kennung>" (Verteiler in Marketing).
+QUELLE_VORSAETZE = ("marketing-oberflaeche", "verteiler")
 _NICHT_NOCHMAL: set[str] = set()  # in diesem Prozess schon versucht (angelegt, abgesagt, Ausnahme)
 
 
@@ -41,23 +48,39 @@ def eingeschaltet() -> bool:
     return os.environ.get(SCHALTER, "").strip().lower() == "an"
 
 
-def eigener_beitrag(auftrag: dict) -> bool:
-    """Nur ein Beitrag aufs eigene Profil: bekannter Beitragskanal und kein Empfaenger."""
+def eigene_firma() -> str:
+    """MARKETING_MANDANT oder "": ohne ihn arbeitet der Takt nicht (wie der Bote bei Reels, _eigenes_reel)."""
+    return os.environ.get("MARKETING_MANDANT", "").strip()
+
+
+def firma_der_quelle(quelle) -> str | None:
+    """Die Firma aus einer der beiden Quellen-Formen, sonst None (jede andere, leere oder unvollstaendige Quelle)."""
+    teile = str(quelle or "").split(":", 3)
+    if len(teile) != 4 or teile[0] not in QUELLE_VORSAETZE or not all(teile[1:]):
+        return None
+    return teile[1]
+
+
+def eigener_beitrag(auftrag: dict, firma: str) -> bool:
+    """Nur ein Beitrag aufs eigene Profil der eigenen Firma: bekannter Beitragskanal, kein Empfaenger und eine
+    Quelle, deren Firma genau `firma` ist."""
     kanal = str(auftrag.get("kanal") or "").strip()
     empfaenger = str(auftrag.get("empfaenger") or "").strip().lower()
-    return kanal in lead_fluss.POST_KANAL and empfaenger in EIGENES_PROFIL
+    return (bool(firma) and kanal in lead_fluss.POST_KANAL and empfaenger in EIGENES_PROFIL
+            and firma_der_quelle(auftrag.get("quelle")) == firma)
 
 
 def takt(q) -> dict:
     """Ein Takt. -> Zaehler {angelegt, abgesagt, offen, fehler}."""
     zaehler = {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
-    if not eingeschaltet():
+    firma = eigene_firma()
+    if not eingeschaltet() or not firma:
         return zaehler
     for auftrag in lead_fluss.versandauftraege_offen(q, LESEN_HOECHSTENS):
         if sum(zaehler.values()) >= HOECHSTENS_JE_TAKT:
             break
         aid = str(auftrag.get("id") or "")
-        if not aid or aid in _NICHT_NOCHMAL or not eigener_beitrag(auftrag):
+        if not aid or aid in _NICHT_NOCHMAL or not eigener_beitrag(auftrag, firma):
             continue
         kanal = str(auftrag.get("kanal") or "").strip()
         _NICHT_NOCHMAL.add(aid)

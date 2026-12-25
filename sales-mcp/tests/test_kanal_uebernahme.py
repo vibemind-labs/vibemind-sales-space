@@ -30,6 +30,7 @@ import lead_fluss  # noqa: E402
 import server  # noqa: E402
 
 SAMMEL = "11111111-2222-3333-4444-555555555555"
+FIRMA = "testfirma"
 
 
 def verteiler(antworten):
@@ -48,7 +49,9 @@ def verteiler(antworten):
 def auftrag(nr=1, **felder):
     return {"id": f"0000000{nr}-aaaa-bbbb-cccc-000000000000", "kanal": "bluesky_post",
             "empfaenger": "", "betreff": f"Herbstthema {nr}", "nachricht": f"Geheimer Beitragstext {nr}",
-            "medien_datei": "", "kampagne": "Herbst", "quelle": "test", "seit": "2026-12-24", **felder}
+            "medien_datei": "", "kampagne": "Herbst",
+            "quelle": f"marketing-oberflaeche:{FIRMA}:reel:0000000{nr}-0000-0000-0000-000000000000",
+            "seit": "2026-12-24", **felder}
 
 
 def echte_db(offene, verbunden=("bluesky", "mastodon", "devto", "youtube"), erledigt=True):
@@ -68,6 +71,7 @@ def echte_db(offene, verbunden=("bluesky", "mastodon", "devto", "youtube"), erle
 @pytest.fixture(autouse=True)
 def umgebung(monkeypatch):
     monkeypatch.setenv(ku.SCHALTER, "an")
+    monkeypatch.setenv("MARKETING_MANDANT", FIRMA)
     monkeypatch.setattr(ku, "_NICHT_NOCHMAL", set())
     monkeypatch.setattr(server, "LINKEDIN_POST_LEAD_ID", SAMMEL)
 
@@ -134,10 +138,57 @@ def test_auftraege_an_menschen_nimmt_der_takt_nie(monkeypatch, fremd):
     assert [sql for sql, _ in q.aufrufe if "versandauftraege_offen" not in sql] == []
 
 
+# --- Nur Auftraege der eigenen Firma (Behebungsrunde 1) ---------------------------
+
+@pytest.mark.parametrize("quelle", [
+    "marketing-oberflaeche:fremdefirma:reel:00000000-0000-0000-0000-000000000001",
+    "verteiler:fremdefirma:folge:k-1",
+    f"marketing-oberflaeche:{FIRMA}2:reel:x",          # Vorsilbe allein reicht nicht
+    f"marketing-oberflaeche:{FIRMA}",                  # unvollstaendig
+    f"marketing-oberflaeche:{FIRMA}:reel:",
+    f"irgendwas:{FIRMA}:reel:x",
+    f"{FIRMA}:reel:x",
+    "broadcast_proposal:x",
+    "",
+    None,
+])
+def test_auftrag_fremder_firma_oder_ohne_firma_bleibt_offen(monkeypatch, quelle):
+    def nie(*a, **kw):
+        raise AssertionError("der Takt hat einen fremden Auftrag angefasst")
+    for name in ("kanal_post_entwurf", "post_entwurf_erstellen", "beitragsauftrag_uebernehmen"):
+        monkeypatch.setattr(server, name, nie)
+    q = echte_db([auftrag(quelle=quelle)])
+    assert sum(_takt(monkeypatch, q).values()) == 0      # auch kein Versuch, der an `nie` scheiterte
+    assert _erledigt(q) == []
+    assert all("insert" not in sql for sql, _ in q.aufrufe)
+
+
+@pytest.mark.parametrize("quelle", [
+    f"marketing-oberflaeche:{FIRMA}:reel:00000000-0000-0000-0000-000000000001",
+    f"verteiler:{FIRMA}:folge:kennung:mit:doppelpunkt",
+])
+def test_auftrag_der_eigenen_firma_wird_genommen(monkeypatch, quelle):
+    q = echte_db([auftrag(quelle=quelle)])
+    assert _takt(monkeypatch, q)["angelegt"] == 1
+
+
+@pytest.mark.parametrize("wert", [None, "", "   "])
+def test_ohne_marketing_mandant_tut_der_takt_nichts(monkeypatch, wert):
+    if wert is None:
+        monkeypatch.delenv("MARKETING_MANDANT")
+    else:
+        monkeypatch.setenv("MARKETING_MANDANT", wert)
+    q = echte_db([auftrag(quelle="marketing-oberflaeche::reel:x")])
+    assert _takt(monkeypatch, q)["angelegt"] == 0
+    assert q.aufrufe == []
+
+
 def test_eigener_beitrag_auch_mit_ausdruecklichem_eigenen_profil():
-    assert ku.eigener_beitrag(auftrag(empfaenger="eigenes-profil"))
-    assert ku.eigener_beitrag(auftrag(empfaenger="  "))
-    assert not ku.eigener_beitrag(auftrag(empfaenger="eigenes-profil-von-jemand"))
+    assert ku.eigener_beitrag(auftrag(empfaenger="eigenes-profil"), FIRMA)
+    assert ku.eigener_beitrag(auftrag(empfaenger="  "), FIRMA)
+    assert not ku.eigener_beitrag(auftrag(empfaenger="eigenes-profil-von-jemand"), FIRMA)
+    assert not ku.eigener_beitrag(auftrag(), "anderefirma")
+    assert not ku.eigener_beitrag(auftrag(), "")
 
 
 # --- Ergebnis ist immer ein wartender Entwurf -----------------------------------

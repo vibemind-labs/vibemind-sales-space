@@ -4505,9 +4505,12 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
 - **Schalter `KANAL_UEBERNAHME`** an `auftrag-bote`: nur `an` schaltet ein; leer, `aus` und jeder andere Wert ist
   aus. Vorgabe in `docker-compose.yml`: `aus`. Er wird je Takt gelesen, wirkt aber erst nach einem Neustart des
   Containers, weil Compose die Umgebung nur beim Start setzt.
-- **Was er nimmt:** nur Aufträge mit einem der Beitragskanäle oben und ohne Empfänger (leer oder `eigenes-profil`).
-  Aufträge an Menschen (E-Mail, WhatsApp, Telegram an eine Person, LinkedIn-Nachricht) oder ein Beitragskanal mit
-  Empfänger bleiben liegen. Sie gehen weiter über den Chat-Agenten und den Betreiber.
+- **Was er nimmt:** nur Aufträge mit einem der Beitragskanäle oben, ohne Empfänger (leer oder `eigenes-profil`) und
+  von der eigenen Firma. Die Firma steht nur in `quelle`: `marketing-oberflaeche:<firma>:<art>:<id>` (Teilen von
+  Hand) oder `verteiler:<firma>:<art>:<kennung>` (Verteiler), `<firma>` muss genau `MARKETING_MANDANT` sein. Ohne
+  `MARKETING_MANDANT` tut der Takt nichts. Aufträge an Menschen (E-Mail, WhatsApp, Telegram an eine Person,
+  LinkedIn-Nachricht), ein Beitragskanal mit Empfänger, eine fremde Firma oder eine andere bzw. leere `quelle`
+  bleiben liegen, ohne Vermerk. Sie gehen weiter über den Chat-Agenten und den Betreiber.
 - **Was entsteht:** ein Entwurf `pending` in `/freigaben`, über denselben Weg wie das Werkzeug
   (`server.beitragsauftrag_uebernehmen`) mit allen Prüfungen: Sammelkontakt `LINKEDIN_POST_LEAD_ID`, Kanal bekannt und
   verbunden, Grenzen des Kanals, Medienprüfung, Doppel-Thema. Freigeben und Senden bleiben beim Betreiber.
