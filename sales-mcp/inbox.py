@@ -1003,6 +1003,10 @@ def _anhang_sichern(daten: dict, message_id: str):
                  .hexdigest()[:12] + _ANHANG_ENDUNG[mimetype])
     else:
         return None, f"Dateityp {mimetype or 'unbekannt'} ist nicht erlaubt"
+    if server.medien.geschuetzter_name(basis):
+        # Wie medien_aus_chat_uebernehmen: eine Terminkarte, ein Musterblatt oder ein
+        # anderer Systemname kommt nicht aus dem Chat (25.12.2026).
+        return None, f"'{basis}' ist ein reservierter Name und wird nicht uebernommen"
     # Atomar, nie ueberschreiben, -2/-3 … — seit 14.10.2026 als gemeinsame
     # Regel in medien.ablegen (auch medien_aus_chat_uebernehmen nutzt sie).
     try:

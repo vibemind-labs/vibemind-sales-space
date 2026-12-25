@@ -4522,8 +4522,11 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
   Auftrags liegt nicht bei den erzeugten Medien …“ ohne Dateinamen. Das Chat-Werkzeug darf weiter beide Ordner.
   Damit das Muster nicht von außen entsteht: `medien.ablegen` (Selbst-Chat-Anhang, `medien_aus_chat_uebernehmen`)
   vergibt nie einen reservierten Namen, auch nicht über das Zähler-Suffix (`vid-0123abcd.mp4` → zweites Mal nicht
-  `vid-0123abcd-2.mp4`, sondern `datei-vid-0123abcd-2.mp4`). Scheitert das Buchen der Herkunft `chat`, wird die eben
-  abgelegte Datei wieder entfernt und der Anhang gilt als nicht übernommen.
+  `vid-0123abcd-2.mp4`, sondern `datei-vid-0123abcd-2.mp4`), in keiner Schreibweise. Interne und verborgene Namen
+  (Terminkarte, Musterblatt, Entwurfsbild, Reel …) aus dem Chat werden abgelehnt, nicht umbenannt. Scheitert das
+  Buchen der Herkunft `chat`, wird die eben abgelegte Datei wieder entfernt und der Anhang gilt als nicht übernommen.
+  Der Takt nimmt eine Datei nur in genau der Schreibweise, in der sie im Ordner steht; die Herkunft schlägt er ohne
+  Rücksicht auf Groß/Klein nach.
 - **Nie zwei Entwürfe aus einem Auftrag:** Anlegen des Entwurfs und Buchen des Auftrags (`angenommen`) sind eine
   einzige SQL-Anweisung (`server._beitrag_einfuegen`), für Takt und Chat-Werkzeug gleich. Erst wird der Auftrag aus
   `offen` gebucht, nur dann entsteht der Entwurf; scheitert etwas, ist beides zurückgerollt. Nimmt das Werkzeug

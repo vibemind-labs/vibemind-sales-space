@@ -191,8 +191,32 @@ def erzeugtes_stueck(name: str) -> bool:
     return (bool(REEL_MUSTER.fullmatch(basis)) and basis.endswith(".mp4")) or werkbank_video(basis)
 
 
+def erzeugtes_stueck_locker(name: str) -> bool:
+    """Wie `erzeugtes_stueck`, aber ohne Ruecksicht auf Gross/Klein (Behebungsrunde 9): auf einem Dateisystem ohne
+    diesen Unterschied (Windows-Bind-Mount) ist VID-0123ABCD-X.MP4 dieselbe Datei wie vid-0123abcd-x.mp4. Fuer das
+    RESERVIEREN (`reservierter_name`); fuer das Annehmen gilt das genaue `erzeugtes_stueck`."""
+    basis = name or ""
+    return bool(_REEL_MP4_LOCKER.fullmatch(basis) or _WERKBANK_VIDEO_LOCKER.fullmatch(basis))
+
+
 # Herkunft in medien_meta, die der Uebernahme-Takt annimmt (db/provision.sql: hochgeladen, chat, system).
 HERKUNFT_ERZEUGT = "system"
+
+
+def _steht_genau_in(ordner: str, name: str) -> bool:
+    """Steht genau dieser Name (gleiche Schreibweise) in der Verzeichnisliste?"""
+    try:
+        return name in os.listdir(ordner)
+    except OSError:
+        return False
+
+
+def _steht_in_irgendeiner_schreibweise(ordner: str, name: str) -> bool:
+    try:
+        gefaltet = name.casefold()
+        return any(n.casefold() == gefaltet for n in os.listdir(ordner))
+    except OSError:
+        return False
 
 
 def nur_erzeugt(name: str, herkunft: str | None = None) -> bool:
@@ -204,7 +228,10 @@ def nur_erzeugt(name: str, herkunft: str | None = None) -> bool:
     Herkunft (Erlaubnisliste, Behebungsrunde 6): der Ordner allein reicht nicht, aus dem Chat uebernommene Dateien
     liegen auch dort. `herkunft` ist die in medien_meta gebuchte (None = keine Zeile). Nur 'system' gilt; ohne Zeile
     nur ein Name nach `erzeugtes_stueck`. 'chat', 'hochgeladen' und alles andere: nein - auch bei passendem Namen.
-    Fail-closed, weil das Buchen der Herkunft scheitern kann, waehrend die Datei liegen bleibt (inbox.py)."""
+    Fail-closed, weil das Buchen der Herkunft scheitern kann, waehrend die Datei liegen bleibt (inbox.py).
+
+    Gross/Klein (Behebungsrunde 9): genau dieser Name muss in der Verzeichnisliste des erzeugt-Ordners stehen
+    (os.listdir, exakter Vergleich), und im Menschen-Ordner darf er in KEINER Schreibweise stehen."""
     roh = (name or "").strip()
     if not roh or not _reiner_dateiname(roh):
         return False
@@ -216,7 +243,9 @@ def nur_erzeugt(name: str, herkunft: str | None = None) -> bool:
     ordner = erzeugt_wurzel()
     kandidat = os.path.join(ordner, roh)
     try:
-        if os.path.lexists(os.path.join(wurzel(), roh)):
+        if os.path.lexists(os.path.join(wurzel(), roh)) or _steht_in_irgendeiner_schreibweise(wurzel(), roh):
+            return False
+        if not _steht_genau_in(ordner, roh):
             return False
         return os.path.realpath(kandidat).startswith(ordner + os.sep) and os.path.isfile(kandidat)
     except (OSError, ValueError):
@@ -381,6 +410,9 @@ def werkbank_video(basis: str) -> bool:
 
 
 _WERKBANK_LOCKER = re.compile(WERKBANK_MUSTER.pattern, re.IGNORECASE)
+# Fuer das Reservieren ohne Ruecksicht auf Gross/Klein (erzeugtes_stueck_locker, Behebungsrunde 9).
+_REEL_MP4_LOCKER = re.compile(r"vid-[0-9a-f]{8}-[a-z0-9-]{1,40}\.mp4", re.IGNORECASE | re.ASCII)
+_WERKBANK_VIDEO_LOCKER = re.compile(r"wb-[0-9a-f]{8}-video-f[0-9]{1,3}\.mp4", re.IGNORECASE | re.ASCII)
 
 # Higgsfield-Uebergaenge der Werkbank (24.11.2026; vibemind-os Migration 102): der Uebergang
 # wb-<Auftrag 8 hex>-h<Szene>-f<Versuch>.mp4 und die Standbilder der Szenen-Clips wb-...-s<Szene>-f<Variante>-a.jpg
@@ -546,10 +578,20 @@ def entfernen_nach_gescheiterter_herkunft(basis: str, ordner: str) -> None:
         pass
 
 
+def geschuetzter_name(basis: str) -> bool:
+    """Ein Name, an dem eine Schutzpruefung haengt (verborgen: kein Medium, intern: nie an Kunden). Wer so eine Datei
+    von Menschen oder aus dem Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die Pruefung aushebeln."""
+    return verborgen(basis) or intern(basis)
+
+
 def reservierter_name(basis: str) -> bool:
-    """Vergibt das System diesen Namen selbst (verborgen, intern, erzeugtes Stueck)? Dann nie fuer eine Datei von
-    Menschen oder aus dem Chat."""
-    return verborgen(basis) or intern(basis) or erzeugtes_stueck(basis)
+    """Vergibt das System diesen Namen selbst (verborgen, intern, erzeugtes Stueck in jeder Schreibweise)? Dann nie
+    fuer eine Datei von Menschen oder aus dem Chat."""
+    return geschuetzter_name(basis) or erzeugtes_stueck_locker(basis)
+
+
+class ReservierterName(ValueError):
+    """`ablegen` bekam einen geschuetzten Namen; der Aufrufer haette ihn vorher ablehnen muessen."""
 
 
 def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
@@ -566,12 +608,20 @@ def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
     Gemeinsam fuer den Selbst-Chat-Anhang aus dem Webhook (inbox.py) und
     das Agent-Werkzeug medien_aus_chat_uebernehmen — eine Regel, zwei Wege.
 
-    Nie ein reservierter Name (25.12.2026): ergaebe der Name oder sein
-    Zaehler-Suffix einen Namen, den das System vergibt (`reservierter_name`,
-    z. B. vid-0123abcd.mp4 -> vid-0123abcd-2.mp4 = Reel), bekommt der Stamm
-    den Vorsatz DATEI_VORSATZ - wie ui_editor.anhang_speichern. Sonst ginge
-    eine Datei aus dem Chat als erzeugtes Stueck durch (medien.nur_erzeugt).
+    Nie ein reservierter Name (25.12.2026):
+    * Ein geschuetzter Name (`geschuetzter_name`: verborgen oder intern)
+      wird nicht angenommen (ReservierterName) - die Aufrufer lehnen ihn
+      vorher ab; ein Vorsatz wuerde die Schutzpruefung wegwaschen
+      (Behebungsrunde 9).
+    * Ist der Name allein wegen `erzeugtes_stueck_locker` reserviert
+      (z. B. VID-0123ABCD-X.MP4), oder ergaebe erst das Zaehler-Suffix einen
+      reservierten Namen (vid-0123abcd.mp4 -> vid-0123abcd-2.mp4 = Reel),
+      bekommt der Stamm den Vorsatz DATEI_VORSATZ - wie
+      ui_editor.anhang_speichern. Sonst ginge eine Datei aus dem Chat als
+      erzeugtes Stueck durch (medien.nur_erzeugt).
     """
+    if geschuetzter_name(basis):
+        raise ReservierterName(basis)
     stamm, endung = os.path.splitext(basis)
     if reservierter_name(basis):
         stamm = DATEI_VORSATZ + stamm

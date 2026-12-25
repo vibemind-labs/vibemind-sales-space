@@ -250,8 +250,18 @@ def _takt_medien_erlaubt(datei: str) -> bool:
     namen = [t.strip() for t in (datei or "").split(",") if t.strip()]
     if not namen:
         return True
-    meta = medien_meta_lesen()
-    return all(medien.nur_erzeugt(n, (meta.get(n) or {}).get("herkunft")) for n in namen)
+    # Herkunft ohne Ruecksicht auf Gross/Klein (Behebungsrunde 9): auf einem Dateisystem ohne diesen Unterschied ist
+    # VID-...png dieselbe Datei wie vid-...png. 'system' nur, wenn ALLE Zeilen in jeder Schreibweise 'system' sagen.
+    herkuenfte: dict[str, set[str]] = {}
+    for dateiname, m in medien_meta_lesen().items():
+        herkuenfte.setdefault(dateiname.casefold(), set()).add(m["herkunft"])
+
+    def herkunft(n: str):
+        werte = herkuenfte.get(n.casefold())
+        if not werte:
+            return None
+        return medien.HERKUNFT_ERZEUGT if werte == {medien.HERKUNFT_ERZEUGT} else "gemischt"
+    return all(medien.nur_erzeugt(n, herkunft(n)) for n in namen)
 
 
 SAMMELKONTAKT_FEHLT = "Der Sammelkontakt für Beiträge fehlt in Sales – bitte im Chat prüfen."
@@ -3701,7 +3711,7 @@ def medien_aus_chat_uebernehmen(datei: str, name: str = "") -> str:
             f"'{basis}' hat eine andere Endung als die Datei aus dem Chat "
             f"('{endung_quelle or '(keine)'}') - bitte denselben Dateityp "
             f"behalten oder den Namen ohne Endung angeben.")})
-    if medien.intern(basis) or medien.verborgen(basis):
+    if medien.geschuetzter_name(basis):
         return _json({"fehler": (
             f"'{basis}' ist ein reservierter Name (Terminkarte, Musterblatt, "
             f"Entwurfsbild, Bildstueck einer Collage-Mail oder Reel) - bitte einen "

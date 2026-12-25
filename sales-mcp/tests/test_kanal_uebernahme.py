@@ -401,16 +401,73 @@ def test_nur_erzeugt(name, erwartet):
 
 # --- Namen erzeugter Stuecke nicht von aussen (Behebungsrunde 8) ------------------------
 
-@pytest.mark.parametrize("name", ["vid-0123abcd.mp4", "vid-0123abcd-herbst.mp4", "wb-0123abcd-video-f2.mp4",
-                                  "terminkarte-x.pdf", "gs-0123456789ab.jpg"])
+@pytest.mark.parametrize("name", ["vid-0123abcd.mp4", "VID-0123ABCD.MP4", "Vid-0123abcd.mp4",
+                                  "VID-0123ABCD-HERBST.MP4", "ms-0123abcd-1.jpg"])
 def test_ablegen_vergibt_nie_einen_reservierten_namen(name):
+    """Auch nicht ueber das Zaehler-Suffix (ms-...-1 -> ms-...-1-10 waere ein Bildstueck) und in keiner
+    Schreibweise (Behebungsrunde 9)."""
     import medien
-    vergeben = [medien.ablegen(name, b"x", medien.ERZEUGT_VERZEICHNIS) for _ in range(3)]
-    assert len(set(vergeben)) == 3
+    vergeben = [medien.ablegen(name, b"x", medien.ERZEUGT_VERZEICHNIS) for _ in range(11)]
+    assert len({v.casefold() for v in vergeben}) == 11
     for basis in vergeben:
         assert not medien.reservierter_name(basis), basis
-        assert not medien.erzeugtes_stueck(basis) and not medien.nur_erzeugt(basis), basis
-        assert os.path.isfile(os.path.join(medien.ERZEUGT_VERZEICHNIS, basis))
+        assert not medien.erzeugtes_stueck_locker(basis) and not medien.nur_erzeugt(basis), basis
+        assert basis in os.listdir(medien.ERZEUGT_VERZEICHNIS)
+
+
+@pytest.mark.parametrize("name", ["terminkarte-x.pdf", "TERMINKARTE-x.pdf", "muster-v-f1-r2.pdf",
+                                  "gs-0123456789ab.jpg", "vid-0123abcd-herbst.mp4", "wb-0123abcd-video-f2.mp4",
+                                  "Wb-0123abcd-Video-F2.mp4"])
+def test_ablegen_waescht_keinen_geschuetzten_namen(name):
+    """Kein Vorsatz fuer interne oder verborgene Namen - sonst fiele ihre Schutzpruefung weg (Behebungsrunde 9)."""
+    import medien
+    assert medien.geschuetzter_name(name)
+    with pytest.raises(medien.ReservierterName):
+        medien.ablegen(name, b"x", medien.ERZEUGT_VERZEICHNIS)
+    assert _erzeugt_leer()
+
+
+@pytest.mark.parametrize("name", ["terminkarte-x.pdf", "muster-v-f1-r2.pdf"])
+def test_selbst_chat_anhang_mit_internem_namen_wird_abgelehnt(monkeypatch, name):
+    import inbox
+    import medien
+    monkeypatch.setattr(inbox, "ERZEUGT_VERZEICHNIS", medien.ERZEUGT_VERZEICHNIS)
+    monkeypatch.setattr(inbox, "_anhang_bytes", lambda daten, mid: (
+        b"%PDF-1.4 x", {"filename": name, "mimetype": "application/pdf"}))
+    monkeypatch.setattr(server, "medien_meta_setzen", lambda *a, **kw: None)
+    basis, grund = inbox._anhang_sichern({"type": "document"}, "m-1")
+    assert basis is None and "reserviert" in grund
+    assert _erzeugt_leer()
+
+
+@pytest.mark.parametrize("name", ["VID-0123ABCD-HERBST.MP4", "Vid-0123abcd-herbst.mp4", "wb-0123abcd-VIDEO-f2.mp4"])
+def test_takt_nimmt_andere_schreibweise_nicht_als_erzeugt(monkeypatch, name):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, name)
+    assert not medien.nur_erzeugt(name)
+    q = echte_db([auftrag(kanal="linkedin_post", medien_datei=name)])
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    assert _erledigt(q)[0][3] == server.NUR_ERZEUGTE_MEDIEN
+
+
+def test_nur_erzeugt_verlangt_genau_den_namen_der_verzeichnisliste(monkeypatch):
+    """Auf einem Dateisystem ohne Gross/Klein findet isfile auch BILD.PNG; angenommen wird nur der Name, der genau so
+    im Ordner steht - und die Herkunft wird in jeder Schreibweise nachgeschlagen."""
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, "bild.png")
+    assert medien.nur_erzeugt("bild.png", "system")
+    assert not medien.nur_erzeugt("BILD.PNG", "system")
+    meta = [{"dateiname": "bild.png", "bot_darf_senden": True, "herkunft": "system"},
+            {"dateiname": "Bild.png", "bot_darf_senden": True, "herkunft": "chat"}]
+    q = echte_db([auftrag(medien_datei="bild.png")], meta=meta)
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+
+
+def test_menschen_ordner_in_anderer_schreibweise_schlaegt_den_takt(monkeypatch):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, REEL)
+    _datei(medien.MEDIA_VERZEICHNIS, REEL.upper())
+    assert not medien.nur_erzeugt(REEL)
 
 
 def test_ablegen_aendert_gewoehnliche_namen_nicht():
