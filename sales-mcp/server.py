@@ -244,6 +244,7 @@ def _mit_buchung(auftrag_id: str):
         _BUCHUNG.reset(marke)
 
 
+SAMMELKONTAKT_FEHLT = "Der Sammelkontakt für Beiträge fehlt in Sales – bitte im Chat prüfen."
 AUFTRAG_NICHT_MEHR_OFFEN = ("Der Versandauftrag ist nicht mehr offen – er wurde schon übernommen, es entsteht kein "
                             "zweiter Entwurf.")
 _BEITRAG_EINFUEGEN = (
@@ -10876,7 +10877,13 @@ def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
     if out.get("vergeben"):
         return {"vergeben": True, "grund": AUFTRAG_NICHT_MEHR_OFFEN}
     if "fehler" in out:
-        return _auftrag_absage_buchen(auftrag_id, out["fehler"])
+        grund = out["fehler"]
+        # Der Grund geht an Marketing: im Takt ohne Kennung und Umgebungsnamen des Sammelkontakts (Behebungsrunde 5).
+        # Das Werkzeug nennt beides weiter, dort liest es der Betreiber im Chat.
+        if vom_takt and ("Sammelkontakt" in grund or "LINKEDIN_POST_LEAD_ID" in grund
+                         or (LINKEDIN_POST_LEAD_ID and LINKEDIN_POST_LEAD_ID in grund)):
+            grund = SAMMELKONTAKT_FEHLT
+        return _auftrag_absage_buchen(auftrag_id, grund)
     return {"draft_id": out["draft_id"], "status": out["status"],
             "kanal": kanal, "auftrag_erledigt": True,
             "hinweis": "Nicht veroeffentlicht — wartet auf deine Freigabe."}

@@ -488,6 +488,38 @@ def test_takt_ruft_die_werkzeuge_ungeschuetzt_das_werkzeug_bleibt_geschuetzt(mon
     assert db.drafts == [] and out["grund"] == server.DB_FEHLER         # Werkzeug: wie bisher
 
 
+# --- Gruende an Marketing ohne Kennung des Sammelkontakts (Behebungsrunde 5) ---------
+
+class OhneSammel(NachgebauteDB):
+    """Der Sammelkontakt ist gesetzt, fehlt aber in der Datenbank."""
+
+    def __call__(self, sql, params=()):
+        if "from leads where id" in sql:
+            return []
+        return super().__call__(sql, params)
+
+
+@pytest.mark.parametrize("fall", ["fehlt_in_db", "nicht_gesetzt"])
+@pytest.mark.parametrize("kanal", ["bluesky_post", "linkedin_post"])
+def test_absage_wegen_sammelkontakt_nennt_seine_kennung_nicht(monkeypatch, fall, kanal):
+    if fall == "nicht_gesetzt":
+        monkeypatch.setattr(server, "LINKEDIN_POST_LEAD_ID", "")
+        db = NachgebauteDB([auftrag(kanal=kanal)])
+    else:
+        db = OhneSammel([auftrag(kanal=kanal)])
+    assert _takt(monkeypatch, db)["abgesagt"] == 1
+    grund = db.erledigt[0][3]
+    assert grund == server.SAMMELKONTAKT_FEHLT
+    assert SAMMEL not in grund and "LINKEDIN_POST_LEAD_ID" not in grund
+
+
+def test_werkzeug_nennt_den_sammelkontakt_weiter(monkeypatch):
+    db = OhneSammel([auftrag()])
+    monkeypatch.setattr(server, "_q", db)
+    json.loads(server.versandauftrag_uebernehmen(auftrag()["id"]))
+    assert SAMMEL in db.erledigt[0][3]
+
+
 # --- Ergebnis ist immer ein wartender Entwurf -----------------------------------
 
 def _nur_pending(q):
@@ -579,7 +611,7 @@ def test_ohne_sammelkontakt_wird_abgesagt(monkeypatch):
     monkeypatch.setattr(server, "LINKEDIN_POST_LEAD_ID", "")
     q = echte_db([auftrag()])
     assert _takt(monkeypatch, q)["abgesagt"] == 1
-    assert "LINKEDIN_POST_LEAD_ID" in _erledigt(q)[0][3]
+    assert _erledigt(q)[0][3] == server.SAMMELKONTAKT_FEHLT          # neutral (Behebungsrunde 5)
 
 
 def test_doppel_thema_wird_abgesagt(monkeypatch):
