@@ -108,7 +108,7 @@ def test_filter_nimmt_nur_die_eigene_firma_genau(kontakt):
     assert not gesehen & fremd
 
 
-@pytest.mark.parametrize("firma", ["%", "_", "firma-%", "firma_a", "FIRMA-A", "firma-a2", ""])
+@pytest.mark.parametrize("firma", ["%", "_", "firma-%", "firma_a", "FIRMA-A", "firma-a_", "firma-", ""])
 def test_filter_wertet_die_firma_nie_als_muster(kontakt, firma):
     anlegen(quelle=f"verteiler:{FIRMA}:art:1")
     anlegen(quelle=f"verteiler:{FIRMA}2:art:1")
