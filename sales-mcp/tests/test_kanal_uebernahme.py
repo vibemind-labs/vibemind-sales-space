@@ -57,8 +57,9 @@ def auftrag(nr=1, **felder):
             "seit": "2026-12-24", **felder}
 
 
-def echte_db(offene, verbunden=("bluesky", "mastodon", "devto", "youtube"), erledigt=True):
-    """Antworten fuer den echten Weg durch kanal_post_entwurf/post_entwurf_erstellen."""
+def echte_db(offene, verbunden=("bluesky", "mastodon", "devto", "youtube"), erledigt=True, meta=()):
+    """Antworten fuer den echten Weg durch kanal_post_entwurf/post_entwurf_erstellen. `meta`: Zeilen von
+    medien_meta (dateiname, bot_darf_senden, herkunft)."""
     status = [{"kanal": k, "verbunden": True, "geprueft_am": None, "letzter_fehler": None} for k in verbunden]
     return verteiler([
         ("versandauftraege_offen", offene),
@@ -66,7 +67,7 @@ def echte_db(offene, verbunden=("bluesky", "mastodon", "devto", "youtube"), erle
         ("with buchung", [{"id": "d-neu", "status": "pending"}] if erledigt else []),
         ("versandauftrag_erledigen", [{"ok": erledigt}]),
         ("from kanal_status", status),
-        ("from medien_meta", []),
+        ("from medien_meta", list(meta)),
         ("from drafts", []),                      # kein Doppel-Thema
         ("from leads where id", [{"id": SAMMEL}]),
         ("insert into drafts", [{"id": "d-neu", "status": "pending"}]),
@@ -279,13 +280,83 @@ def _datei(ordner, name, inhalt=b"\x89PNG\r\n\x1a\n" + b"0" * 64):
         f.write(inhalt)
 
 
+def _system(*namen):
+    return [{"dateiname": n, "bot_darf_senden": True, "herkunft": "system"} for n in namen]
+
+
 def test_erzeugte_datei_wird_angehaengt(monkeypatch):
     import medien
     _datei(medien.ERZEUGT_VERZEICHNIS, "bild-erzeugt.png")
-    q = echte_db([auftrag(medien_datei="bild-erzeugt.png")])
+    q = echte_db([auftrag(medien_datei="bild-erzeugt.png")], meta=_system("bild-erzeugt.png"))
     assert _takt(monkeypatch, q)["angelegt"] == 1
     eingefuegt = [p for sql, p in q.aufrufe if "insert into drafts" in sql]
     assert any("bild-erzeugt.png" in [str(x) for x in p] for p in eingefuegt)
+
+
+# --- Herkunft statt nur Ordner (Behebungsrunde 6) -------------------------------------
+
+REEL = "vid-0123abcd-herbst.mp4"
+WERKBANK = "wb-0123abcd-video-f2.mp4"
+
+
+@pytest.mark.parametrize("herkunft", ["chat", "hochgeladen"])
+@pytest.mark.parametrize("name", ["bild-erzeugt.png", REEL])
+def test_gebuchte_herkunft_chat_oder_hochgeladen_wird_abgesagt(monkeypatch, herkunft, name):
+    """Aus dem Chat uebernommene Dateien liegen AUCH im Ordner der erzeugten Medien (inbox._anhang_sichern,
+    medien_aus_chat_uebernehmen). Die gebuchte Herkunft entscheidet vor dem Namen."""
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, name)
+    meta = [{"dateiname": name, "bot_darf_senden": True, "herkunft": herkunft}]
+    q = echte_db([auftrag(kanal="linkedin_post", medien_datei=name)], meta=meta)
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    assert _erledigt(q)[0][3] == server.NUR_ERZEUGTE_MEDIEN
+    assert all("insert into drafts" not in sql for sql, _ in q.aufrufe)
+
+
+def test_ohne_gebuchte_herkunft_und_ohne_muster_wird_abgesagt(monkeypatch):
+    """Fail-closed: das Buchen der Herkunft kann scheitern, waehrend die Datei liegen bleibt (inbox.py)."""
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, "chat-0123456789ab.png")
+    q = echte_db([auftrag(medien_datei="chat-0123456789ab.png")])
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    assert _erledigt(q)[0][3] == server.NUR_ERZEUGTE_MEDIEN
+
+
+@pytest.mark.parametrize("name", [REEL, WERKBANK])
+def test_bekanntes_muster_ohne_gebuchte_herkunft_wird_angehaengt(monkeypatch, name):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, name, b"\x00\x00\x00\x18ftypmp42" + b"0" * 64)
+    q = echte_db([auftrag(kanal="linkedin_post", medien_datei=name)])
+    zaehler = _takt(monkeypatch, q)
+    assert zaehler["angelegt"] == 1, _erledigt(q)
+
+
+@pytest.mark.parametrize("name, herkunft, erwartet", [
+    ("bild-erzeugt.png", "system", True),
+    ("bild-erzeugt.png", None, False),                 # unbekannte Herkunft, kein Muster
+    ("bild-erzeugt.png", "chat", False),
+    ("bild-erzeugt.png", "hochgeladen", False),
+    ("bild-erzeugt.png", "irgendwas", False),
+    (REEL, None, True), (WERKBANK, None, True),
+    (REEL, "chat", False), (WERKBANK, "hochgeladen", False),
+    ("vid-0123abcd-herbst.jpg", None, False),         # Vorschaubild, kein Anhang
+    ("wb-0123abcd-s01-f1.mp4", None, False),          # Clip, kein fertiges Video
+    ("VID-0123ABCD-HERBST.MP4", None, False),         # nicht reserviert (Hochladen erlaubt den Namen)
+    ("ki-0123abcd-1-1.jpg", None, False),             # nicht reserviert, s. Bericht
+    ("nl-0123abcd-herbst.jpg", None, False),          # Bild-Arbeiter Marketing: Sales kennt das Muster nicht
+])
+def test_nur_erzeugt_mit_herkunft(name, herkunft, erwartet):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, name)
+    assert medien.nur_erzeugt(name, herkunft) is erwartet
+
+
+def test_erlaubte_muster_sind_reservierte_namen():
+    """Ein Name nach Muster darf nur gelten, wenn ihn niemand hochladen oder aus dem Chat uebernehmen kann."""
+    import medien
+    for name in (REEL, WERKBANK):
+        assert medien.erzeugtes_stueck(name)
+        assert medien.pruefe_neuen_namen(name)[0] is None
 
 
 @pytest.mark.parametrize("lage", ["mensch", "beide", "liste"])
@@ -297,7 +368,7 @@ def test_datei_aus_dem_menschen_ordner_wird_abgesagt_ohne_namen(monkeypatch, lag
         _datei(medien.ERZEUGT_VERZEICHNIS, "privat-foto.png")    # gleicher Name: der Mensch gewinnt (medien.pfad)
     _datei(medien.ERZEUGT_VERZEICHNIS, "bild-erzeugt.png")
     datei = "bild-erzeugt.png, privat-foto.png" if lage == "liste" else "privat-foto.png"
-    q = echte_db([auftrag(medien_datei=datei)])
+    q = echte_db([auftrag(medien_datei=datei)], meta=_system("bild-erzeugt.png", "privat-foto.png"))
     assert _takt(monkeypatch, q)["abgesagt"] == 1
     grund = _erledigt(q)[0][3]
     assert grund == server.NUR_ERZEUGTE_MEDIEN
@@ -325,7 +396,7 @@ def test_nur_erzeugt(name, erwartet):
     _datei(medien.ERZEUGT_VERZEICHNIS, "bild-erzeugt.png")
     _datei(medien.MEDIA_VERZEICHNIS, "privat-foto.png")
     _datei(medien.ERZEUGT_VERZEICHNIS, "privat-foto.png")
-    assert medien.nur_erzeugt(name) is erwartet
+    assert medien.nur_erzeugt(name, "system") is erwartet
 
 
 # --- Nie zwei Entwuerfe aus einem Auftrag (Behebungsrunde 3) ----------------------

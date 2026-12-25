@@ -181,12 +181,37 @@ def pfad(basis: str) -> str:
     return os.path.join(wurzel(), basis)
 
 
-def nur_erzeugt(name: str) -> bool:
-    """Liegt `name` NUR im Ordner der erzeugten Medien (Uebernahme-Takt, 25.12.2026)? Ein reiner Dateiname, die
-    Datei im erzeugt-Ordner (ohne Symlink nach draussen) und keine gleichnamige im Menschen-Ordner - die gewaenne
-    bei `pfad` und ginge statt der erzeugten hinaus."""
+def erzeugtes_stueck(name: str) -> bool:
+    """Traegt `name` die Form eines vom System erzeugten Stuecks, das als Beitrag hinausgehen darf: Reel-MP4
+    (REEL_MUSTER) oder fertiges Werkbank-Video (WERKBANK_VIDEO_MUSTER)? Genau (fullmatch, Gross/Klein genau).
+    Nur Namen, die `verborgen` reserviert: Hochladen und die Uebernahme aus dem Chat lehnen sie ab, ein solcher Name
+    kann also nicht von einem Menschen stammen. Bewusst NICHT dabei: ki-*.jpg (nicht reserviert) und das
+    Reel-Vorschaubild (nie ein Anhang)."""
+    basis = name or ""
+    return (bool(REEL_MUSTER.fullmatch(basis)) and basis.endswith(".mp4")) or werkbank_video(basis)
+
+
+# Herkunft in medien_meta, die der Uebernahme-Takt annimmt (db/provision.sql: hochgeladen, chat, system).
+HERKUNFT_ERZEUGT = "system"
+
+
+def nur_erzeugt(name: str, herkunft: str | None = None) -> bool:
+    """Darf der Uebernahme-Takt (25.12.2026) `name` ohne Chat anhaengen?
+
+    Ordner: ein reiner Dateiname, die Datei im erzeugt-Ordner (ohne Symlink nach draussen) und keine gleichnamige im
+    Menschen-Ordner - die gewaenne bei `pfad` und ginge statt der erzeugten hinaus.
+
+    Herkunft (Erlaubnisliste, Behebungsrunde 6): der Ordner allein reicht nicht, aus dem Chat uebernommene Dateien
+    liegen auch dort. `herkunft` ist die in medien_meta gebuchte (None = keine Zeile). Nur 'system' gilt; ohne Zeile
+    nur ein Name nach `erzeugtes_stueck`. 'chat', 'hochgeladen' und alles andere: nein - auch bei passendem Namen.
+    Fail-closed, weil das Buchen der Herkunft scheitern kann, waehrend die Datei liegen bleibt (inbox.py)."""
     roh = (name or "").strip()
     if not roh or not _reiner_dateiname(roh):
+        return False
+    if herkunft is None:
+        if not erzeugtes_stueck(roh):
+            return False
+    elif herkunft != HERKUNFT_ERZEUGT:
         return False
     ordner = erzeugt_wurzel()
     kandidat = os.path.join(ordner, roh)

@@ -4515,8 +4515,11 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
   (`server.beitragsauftrag_uebernehmen`) mit allen Prüfungen: Sammelkontakt `LINKEDIN_POST_LEAD_ID`, Kanal bekannt und
   verbunden, Grenzen des Kanals, Medienprüfung, Doppel-Thema. Freigeben und Senden bleiben beim Betreiber.
 - **Medien:** der Takt hängt nur Dateien aus dem Ordner der erzeugten Medien an (`media-erzeugt`), nie eine aus dem
-  Ordner der Menschen (`media`), auch nicht bei gleichem Namen. Sonst Absage „Die Datei des Auftrags liegt nicht bei
-  den erzeugten Medien …“ ohne Dateinamen. Das Chat-Werkzeug darf weiter beide Ordner.
+  Ordner der Menschen (`media`), auch nicht bei gleichem Namen. Der Ordner allein reicht nicht, denn aus dem Chat
+  übernommene Dateien liegen auch dort. Darum zählt die gebuchte Herkunft (`medien_meta.herkunft`): `system` ja,
+  `chat` und `hochgeladen` nein. Ohne Zeile nur ein reservierter Name eines erzeugten Stücks: Reel-MP4
+  (`vid-<8 hex>-<slug>.mp4`) oder fertiges Werkbank-Video (`wb-<8 hex>-video-f<n>.mp4`). Sonst Absage „Die Datei des
+  Auftrags liegt nicht bei den erzeugten Medien …“ ohne Dateinamen. Das Chat-Werkzeug darf weiter beide Ordner.
 - **Nie zwei Entwürfe aus einem Auftrag:** Anlegen des Entwurfs und Buchen des Auftrags (`angenommen`) sind eine
   einzige SQL-Anweisung (`server._beitrag_einfuegen`), für Takt und Chat-Werkzeug gleich. Erst wird der Auftrag aus
   `offen` gebucht, nur dann entsteht der Entwurf; scheitert etwas, ist beides zurückgerollt. Nimmt das Werkzeug

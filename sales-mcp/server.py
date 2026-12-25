@@ -244,6 +244,16 @@ def _mit_buchung(auftrag_id: str):
         _BUCHUNG.reset(marke)
 
 
+def _takt_medien_erlaubt(datei: str) -> bool:
+    """Alle Dateien einer kommagetrennten Liste nach medien.nur_erzeugt, mit der gebuchten Herkunft aus
+    medien_meta (eine Abfrage). Leere Liste: ja. Eine Datenbank-Ausnahme geht an den Aufrufer."""
+    namen = [t.strip() for t in (datei or "").split(",") if t.strip()]
+    if not namen:
+        return True
+    meta = medien_meta_lesen()
+    return all(medien.nur_erzeugt(n, (meta.get(n) or {}).get("herkunft")) for n in namen)
+
+
 SAMMELKONTAKT_FEHLT = "Der Sammelkontakt für Beiträge fehlt in Sales – bitte im Chat prüfen."
 AUFTRAG_NICHT_MEHR_OFFEN = ("Der Versandauftrag ist nicht mehr offen – er wurde schon übernommen, es entsteht kein "
                             "zweiter Entwurf.")
@@ -10860,7 +10870,7 @@ def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
     betreff = auftrag.get("betreff") or ""
     datei = auftrag.get("medien_datei") or ""
     ziel = lead_fluss.POST_KANAL[kanal]
-    if vom_takt and not all(medien.nur_erzeugt(n) for n in [t.strip() for t in datei.split(",") if t.strip()]):
+    if vom_takt and not _takt_medien_erlaubt(datei):
         return _auftrag_absage_buchen(auftrag_id, NUR_ERZEUGTE_MEDIEN)
     # Anlegen und Buchen in einer Anweisung (_beitrag_einfuegen): nie zwei Entwuerfe aus einem Auftrag, auch nicht,
     # wenn Werkzeug und Takt gleichzeitig denselben Auftrag nehmen.
