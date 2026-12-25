@@ -1,0 +1,316 @@
+"""Uebernahme-Takt (25.12.2026): offene Marketing-Auftraege fuer Beitragskanaele
+werden ohne Chat-Agent zu wartenden Entwuerfen.
+
+Ohne Datenbank: `q` ist ein Verteiler nach SQL-Teilstrings (wie
+test_versandauftrag.py). Wo es um die Schutzkanten geht, laufen die ECHTEN
+Werkzeuge kanal_post_entwurf und post_entwurf_erstellen gegen diesen
+Verteiler: so ist bewiesen, welches SQL der Takt ueberhaupt absetzen kann.
+
+Was hier festgehalten ist:
+  * aus, solange KANAL_UEBERNAHME nicht genau "an" ist;
+  * nur Beitraege aufs eigene Profil - nie ein Auftrag an einen Menschen;
+  * es entsteht nur ein Entwurf 'pending', nichts wird freigegeben, gesendet
+    oder an einem bestehenden Entwurf geaendert;
+  * Absagen stehen am Auftrag, kein neuer Versuch je Minute;
+  * hoechstens 5 Auftraege je Takt;
+  * im Log weder Text noch Empfaenger noch Datei.
+"""
+import inspect
+import json
+import logging
+import os
+
+import pytest
+
+os.environ["SALES_DB_SCHEMA"] = "sales_test"
+os.environ.setdefault("SALES_DB_URL", "postgresql://x:y@127.0.0.1:1/x")
+
+import kanal_uebernahme as ku  # noqa: E402
+import lead_fluss  # noqa: E402
+import server  # noqa: E402
+
+SAMMEL = "11111111-2222-3333-4444-555555555555"
+
+
+def verteiler(antworten):
+    aufrufe = []
+
+    def q(sql, params=()):
+        aufrufe.append((sql, params))
+        for teil, wert in antworten:
+            if teil in sql:
+                return wert() if callable(wert) else wert
+        return []
+    q.aufrufe = aufrufe
+    return q
+
+
+def auftrag(nr=1, **felder):
+    return {"id": f"0000000{nr}-aaaa-bbbb-cccc-000000000000", "kanal": "bluesky_post",
+            "empfaenger": "", "betreff": f"Herbstthema {nr}", "nachricht": f"Geheimer Beitragstext {nr}",
+            "medien_datei": "", "kampagne": "Herbst", "quelle": "test", "seit": "2026-12-24", **felder}
+
+
+def echte_db(offene, verbunden=("bluesky", "mastodon", "devto", "youtube"), erledigt=True):
+    """Antworten fuer den echten Weg durch kanal_post_entwurf/post_entwurf_erstellen."""
+    status = [{"kanal": k, "verbunden": True, "geprueft_am": None, "letzter_fehler": None} for k in verbunden]
+    return verteiler([
+        ("versandauftraege_offen", offene),
+        ("versandauftrag_erledigen", [{"ok": erledigt}]),
+        ("from kanal_status", status),
+        ("from medien_meta", []),
+        ("from drafts", []),                      # kein Doppel-Thema
+        ("from leads where id", [{"id": SAMMEL}]),
+        ("insert into drafts", [{"id": "d-neu", "status": "pending"}]),
+    ])
+
+
+@pytest.fixture(autouse=True)
+def umgebung(monkeypatch):
+    monkeypatch.setenv(ku.SCHALTER, "an")
+    monkeypatch.setattr(ku, "_NICHT_NOCHMAL", set())
+    monkeypatch.setattr(server, "LINKEDIN_POST_LEAD_ID", SAMMEL)
+
+
+def _takt(monkeypatch, q):
+    monkeypatch.setattr(server, "_q", q)
+    return ku.takt(q)
+
+
+def _erledigt(q):
+    return [p for sql, p in q.aufrufe if "versandauftrag_erledigen" in sql]
+
+
+# --- Schalter ----------------------------------------------------------------
+
+@pytest.mark.parametrize("wert", [None, "", "aus", "ja", "true", "1", "an-ab"])
+def test_ohne_an_fasst_der_takt_nichts_an(monkeypatch, wert):
+    if wert is None:
+        monkeypatch.delenv(ku.SCHALTER)
+    else:
+        monkeypatch.setenv(ku.SCHALTER, wert)
+    q = echte_db([auftrag()])
+    assert _takt(monkeypatch, q) == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
+    assert q.aufrufe == []
+
+
+def test_an_wird_je_takt_neu_gelesen(monkeypatch):
+    q = echte_db([auftrag()])
+    monkeypatch.setenv(ku.SCHALTER, " AN ")
+    assert _takt(monkeypatch, q)["angelegt"] == 1
+    monkeypatch.setenv(ku.SCHALTER, "aus")
+    vorher = len(q.aufrufe)
+    _takt(monkeypatch, q)
+    assert len(q.aufrufe) == vorher
+
+
+# --- Nur Beitraege aufs eigene Profil ------------------------------------------
+
+@pytest.mark.parametrize("fremd", [
+    {"kanal": "email", "empfaenger": "jemand@beispiel.test"},
+    {"kanal": "whatsapp", "empfaenger": "+49 000 0000000"},
+    {"kanal": "telegram", "empfaenger": "1234567"},
+    {"kanal": "linkedin", "empfaenger": "jemand@beispiel.test"},
+    {"kanal": "linkedin", "empfaenger": ""},
+    {"kanal": "email", "empfaenger": ""},
+    # Ein Beitragskanal mit Empfaenger ist kein Beitrag aufs eigene Profil.
+    {"kanal": "bluesky_post", "empfaenger": "jemand@beispiel.test"},
+    {"kanal": "linkedin_post", "empfaenger": "+49 000 0000000"},
+    # Unbekannter Auftragskanal: bleibt beim Chat und beim Menschen.
+    {"kanal": "tiktok_post", "empfaenger": ""},
+])
+def test_auftraege_an_menschen_nimmt_der_takt_nie(monkeypatch, fremd):
+    def nie(*a, **kw):
+        raise AssertionError("der Takt hat einen fremden Auftrag angefasst")
+    for name in ("entwurf_erstellen", "kanal_post_entwurf", "post_entwurf_erstellen",
+                 "beitragsauftrag_uebernehmen"):
+        monkeypatch.setattr(server, name, nie)
+    monkeypatch.setattr(lead_fluss, "empfaenger_leads", nie)
+    q = echte_db([auftrag(**fremd)])
+
+    zaehler = _takt(monkeypatch, q)
+    assert zaehler == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
+    assert _erledigt(q) == []                       # weder angenommen noch abgesagt
+    assert [sql for sql, _ in q.aufrufe if "versandauftraege_offen" not in sql] == []
+
+
+def test_eigener_beitrag_auch_mit_ausdruecklichem_eigenen_profil():
+    assert ku.eigener_beitrag(auftrag(empfaenger="eigenes-profil"))
+    assert ku.eigener_beitrag(auftrag(empfaenger="  "))
+    assert not ku.eigener_beitrag(auftrag(empfaenger="eigenes-profil-von-jemand"))
+
+
+# --- Ergebnis ist immer ein wartender Entwurf -----------------------------------
+
+def _nur_pending(q):
+    for sql, _ in q.aufrufe:
+        klein = sql.lower()
+        assert "approved" not in klein and "'sent'" not in klein, sql
+        assert "update drafts" not in klein and "delete" not in klein, sql
+        if "insert" in klein:
+            assert "insert into drafts" in klein and "status" not in klein.split("values")[0], sql
+
+
+def test_beitragskanal_wird_entwurf_pending_und_auftrag_gebucht(monkeypatch):
+    q = echte_db([auftrag(), auftrag(2, kanal="linkedin_post"), auftrag(3, kanal="devto_post")])
+    zaehler = _takt(monkeypatch, q)
+    assert zaehler == {"angelegt": 3, "abgesagt": 0, "offen": 0, "fehler": 0}
+    eingefuegt = [p for sql, p in q.aufrufe if "insert into drafts" in sql]
+    assert len(eingefuegt) == 3
+    assert [p[1] for p in _erledigt(q)] == ["angenommen"] * 3
+    assert all(p[2] == "d-neu" for p in _erledigt(q))
+    _nur_pending(q)
+
+
+def test_kein_weg_des_takts_schreibt_approved(monkeypatch):
+    """Alle Ausgaenge (angelegt, jede Absage, DB-Ausfall, Ausnahme) laufen hier
+    durch; keiner setzt einen Status oder fasst einen bestehenden Entwurf an."""
+    offene = [auftrag(1),
+              auftrag(2, kanal="mastodon_post", nachricht="x" * 501),     # Grenze
+              auftrag(3, kanal="discord_post"),                           # nicht verbunden
+              auftrag(4, medien_datei="fehlt.png"),                       # Datei fehlt
+              auftrag(5, kanal="linkedin_post", betreff="")]              # kein Thema
+    q = echte_db(offene)
+    zaehler = _takt(monkeypatch, q)
+    assert zaehler["angelegt"] == 1 and zaehler["abgesagt"] == 4
+    _nur_pending(q)
+    quelle = inspect.getsource(ku).lower()
+    for verboten in ("approved", "update drafts", "'sent'", "trotzdem=true", "_freigeben", "dispatch",
+                     "senden("):
+        assert verboten not in quelle, verboten
+
+
+def test_takt_kommt_an_freigabe_und_versand_nicht_heran(monkeypatch):
+    """Selbst wenn die Werkzeuge zum Freigeben und Senden da sind: der Takt ruft sie nie."""
+    def nie(*a, **kw):
+        raise AssertionError("Freigabe oder Versand aus dem Takt")
+    for name in ("entwurf_freigeben", "entwurf_erneut_freigeben", "entwurf_bearbeiten",
+                 "entwurf_verwerfen", "entwurf_manuell_gesendet"):
+        if hasattr(server, name):
+            monkeypatch.setattr(server, name, nie)
+    q = echte_db([auftrag(1), auftrag(2, kanal="linkedin_post"), auftrag(3, kanal="youtube_post",
+                                                                         medien_datei="fehlt.mp4")])
+    assert _takt(monkeypatch, q)["angelegt"] == 2
+    _nur_pending(q)
+
+
+# --- Absagen stehen am Auftrag, kein neuer Versuch -------------------------------
+
+@pytest.mark.parametrize("fall, erwartet", [
+    ({"kanal": "mastodon_post", "nachricht": "x" * 501}, "höchstens 500"),
+    ({"kanal": "discord_post"}, "nicht verbunden"),
+    ({"medien_datei": "fehlt.png"}, "fehlt.png"),
+])
+def test_absage_mit_grund_und_kein_neuer_versuch(monkeypatch, caplog, fall, erwartet):
+    a = auftrag(**fall)
+    q = echte_db([a], erledigt=False)               # auch wenn das Buchen scheitert
+    caplog.set_level(logging.INFO, logger="auftrag-bote")
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    erledigt = _erledigt(q)
+    assert len(erledigt) == 1 and erledigt[0][0] == a["id"] and erledigt[0][1] == "abgelehnt"
+    assert erwartet in erledigt[0][3]
+    vorher = len(q.aufrufe)
+    assert _takt(monkeypatch, q) == {"angelegt": 0, "abgesagt": 0, "offen": 0, "fehler": 0}
+    assert all("versandauftraege_offen" in sql for sql, _ in q.aufrufe[vorher:])
+    # Im Log kein Text, kein Thema, keine Datei.
+    for geheim in (a["nachricht"], a["betreff"], "fehlt.png", "x" * 50):
+        assert geheim not in caplog.text
+
+
+def test_unbekanntes_ziel_wird_abgesagt(monkeypatch):
+    monkeypatch.setitem(lead_fluss.POST_KANAL, "tiktok_post", "tiktok")
+    q = echte_db([auftrag(kanal="tiktok_post")])
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    assert "Unbekannter Beitragskanal" in _erledigt(q)[0][3]
+
+
+def test_ohne_sammelkontakt_wird_abgesagt(monkeypatch):
+    monkeypatch.setattr(server, "LINKEDIN_POST_LEAD_ID", "")
+    q = echte_db([auftrag()])
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    assert "LINKEDIN_POST_LEAD_ID" in _erledigt(q)[0][3]
+
+
+def test_doppel_thema_wird_abgesagt(monkeypatch):
+    from datetime import datetime, timezone
+    q = echte_db([auftrag()])
+    q_alt = q
+
+    def q_doppelt(sql, params=()):
+        if "from drafts" in sql:
+            q_alt.aufrufe.append((sql, params))
+            return [{"status": "pending", "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}]
+        return q_alt(sql, params)
+    q_doppelt.aufrufe = q.aufrufe
+    assert _takt(monkeypatch, q_doppelt)["abgesagt"] == 1
+    assert "schon einen" in _erledigt(q)[0][3]
+    assert all("insert into drafts" not in sql for sql, _ in q.aufrufe)
+
+
+def test_datenbankausfall_laesst_den_auftrag_offen_naechster_takt_versucht_neu(monkeypatch):
+    import psycopg
+    ausfall = {"an": True}
+
+    def status():
+        if ausfall["an"]:
+            raise psycopg.OperationalError("weg")
+        return [{"kanal": "bluesky", "verbunden": True, "geprueft_am": None, "letzter_fehler": None}]
+    q = verteiler([("versandauftraege_offen", [auftrag()]),
+                   ("versandauftrag_erledigen", [{"ok": True}]),
+                   ("from kanal_status", status),
+                   ("from leads where id", [{"id": SAMMEL}]),
+                   ("insert into drafts", [{"id": "d-neu", "status": "pending"}])])
+    assert _takt(monkeypatch, q)["offen"] == 1
+    assert _erledigt(q) == []
+    ausfall["an"] = False
+    assert _takt(monkeypatch, q)["angelegt"] == 1
+    assert _erledigt(q)[0][1] == "angenommen"
+
+
+def test_ausnahme_wird_nicht_wiederholt_und_haelt_andere_nicht_auf(monkeypatch, caplog):
+    rufe = []
+
+    def wirft(a, **kw):
+        rufe.append(a["id"])
+        if a["id"] == auftrag(1)["id"]:
+            raise RuntimeError("Geheimer Beitragstext 1")
+        return {"draft_id": "d-2", "status": "pending", "kanal": a["kanal"], "auftrag_erledigt": True}
+    monkeypatch.setattr(server, "beitragsauftrag_uebernehmen", wirft)
+    q = verteiler([("versandauftraege_offen", [auftrag(1), auftrag(2)])])
+    caplog.set_level(logging.INFO, logger="auftrag-bote")
+    assert _takt(monkeypatch, q) == {"angelegt": 1, "abgesagt": 0, "offen": 0, "fehler": 1}
+    _takt(monkeypatch, q)
+    assert rufe == [auftrag(1)["id"], auftrag(2)["id"]]
+    assert "RuntimeError" in caplog.text and "Geheimer" not in caplog.text
+
+
+# --- Hoechstens 5 je Takt --------------------------------------------------------
+
+def test_hoechstens_fuenf_je_takt_der_rest_im_naechsten(monkeypatch):
+    assert ku.HOECHSTENS_JE_TAKT == 5
+    offene = [auftrag(i) for i in range(1, 9)]
+    q = echte_db(offene)
+    assert _takt(monkeypatch, q)["angelegt"] == 5
+    assert [p[0] for p in _erledigt(q)] == [a["id"] for a in offene[:5]]
+    assert _takt(monkeypatch, q)["angelegt"] == 3
+    assert [p[0] for p in _erledigt(q)] == [a["id"] for a in offene]
+
+
+def test_fremde_auftraege_zaehlen_nicht_zur_grenze(monkeypatch):
+    offene = [auftrag(i, kanal="email", empfaenger="jemand@beispiel.test") for i in range(1, 8)]
+    offene.append(auftrag(9))
+    q = echte_db(offene)
+    assert _takt(monkeypatch, q)["angelegt"] == 1
+    lesen = [p for sql, p in q.aufrufe if "versandauftraege_offen" in sql]
+    assert lesen == [(ku.LESEN_HOECHSTENS,)]
+
+
+def test_log_nennt_nur_kennung_und_kanal(monkeypatch, caplog):
+    a = auftrag(medien_datei="", betreff="Thema fuer niemanden")
+    q = echte_db([a])
+    caplog.set_level(logging.INFO, logger="auftrag-bote")
+    _takt(monkeypatch, q)
+    assert a["id"][:8] in caplog.text and "bluesky_post" in caplog.text
+    for geheim in (a["nachricht"], a["betreff"], a["id"]):
+        assert geheim not in caplog.text
+    json.dumps(caplog.text)                          # nur Text, nichts Unlesbares
