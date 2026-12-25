@@ -10778,7 +10778,12 @@ def _auftrag_absagen(auftrag_id: str, grund: str) -> str:
     return _json(antwort)
 
 
-def beitragsauftrag_uebernehmen(auftrag: dict, db_fehler_offen_lassen: bool = False) -> dict:
+# Uebernahme-Takt: haengt nur erzeugte Medien an, nie eine Datei aus dem Ordner der Menschen (Grund ohne Dateinamen).
+NUR_ERZEUGTE_MEDIEN = ("Die Datei des Auftrags liegt nicht bei den erzeugten Medien – ohne Chat werden nur "
+                       "erzeugte Medien angehängt.")
+
+
+def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
     """Einen offenen Auftrag fuer einen Beitragskanal (lead_fluss.POST_KANAL)
     in einen Entwurf aufs eigene Profil verwandeln. Kein Werkzeug: das
     Werkzeug versandauftrag_uebernehmen und der Uebernahme-Takt des
@@ -10793,15 +10798,20 @@ def beitragsauftrag_uebernehmen(auftrag: dict, db_fehler_offen_lassen: bool = Fa
     nicht ein zweites Mal genommen wird.
 
     -> {"draft_id", "status", "kanal", "auftrag_erledigt", "hinweis"} oder
-    {"abgelehnt": True, "grund", "auftrag_erledigt"}. Mit
-    db_fehler_offen_lassen (nur der Takt) bleibt der Auftrag bei einem
-    Datenbankausfall ungebucht offen: {"offen": True, "grund": "Datenbank"}."""
+    {"abgelehnt": True, "grund", "auftrag_erledigt"}.
+
+    `vom_takt` (nur der Uebernahme-Takt): Medien nur aus dem Ordner der
+    erzeugten Medien (medien.nur_erzeugt), sonst Absage NUR_ERZEUGTE_MEDIEN;
+    bei einem Datenbankausfall bleibt der Auftrag ungebucht offen:
+    {"offen": True, "grund": "Datenbank"}."""
     auftrag_id = str(auftrag.get("id") or "")
     kanal = (auftrag.get("kanal") or "").strip()
     text = auftrag.get("nachricht") or ""
     betreff = auftrag.get("betreff") or ""
     datei = auftrag.get("medien_datei") or ""
     ziel = lead_fluss.POST_KANAL[kanal]
+    if vom_takt and not all(medien.nur_erzeugt(n) for n in [t.strip() for t in datei.split(",") if t.strip()]):
+        return _auftrag_absage_buchen(auftrag_id, NUR_ERZEUGTE_MEDIEN)
     if ziel == "linkedin":
         out = json.loads(post_entwurf_erstellen(betreff, text, medien_datei=datei))
     else:
@@ -10812,7 +10822,7 @@ def beitragsauftrag_uebernehmen(auftrag: dict, db_fehler_offen_lassen: bool = Fa
             titel=betreff if info is not None and info.titel_pflicht else "",
             medien_dateien=datei))
     if "fehler" in out:
-        if db_fehler_offen_lassen and out["fehler"] == DB_FEHLER:
+        if vom_takt and out["fehler"] == DB_FEHLER:
             return {"offen": True, "grund": "Datenbank"}
         return _auftrag_absage_buchen(auftrag_id, out["fehler"])
     ok = lead_fluss.versandauftrag_erledigen(

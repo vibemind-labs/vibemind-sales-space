@@ -191,6 +191,62 @@ def test_eigener_beitrag_auch_mit_ausdruecklichem_eigenen_profil():
     assert not ku.eigener_beitrag(auftrag(), "")
 
 
+# --- Nur erzeugte Medien (Behebungsrunde 2) -----------------------------------------
+
+def _datei(ordner, name, inhalt=b"\x89PNG\r\n\x1a\n" + b"0" * 64):
+    with open(os.path.join(ordner, name), "wb") as f:
+        f.write(inhalt)
+
+
+def test_erzeugte_datei_wird_angehaengt(monkeypatch):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, "bild-erzeugt.png")
+    q = echte_db([auftrag(medien_datei="bild-erzeugt.png")])
+    assert _takt(monkeypatch, q)["angelegt"] == 1
+    eingefuegt = [p for sql, p in q.aufrufe if "insert into drafts" in sql]
+    assert any("bild-erzeugt.png" in [str(x) for x in p] for p in eingefuegt)
+
+
+@pytest.mark.parametrize("lage", ["mensch", "beide", "liste"])
+def test_datei_aus_dem_menschen_ordner_wird_abgesagt_ohne_namen(monkeypatch, lage):
+    import medien
+    if lage in ("mensch", "beide", "liste"):
+        _datei(medien.MEDIA_VERZEICHNIS, "privat-foto.png")
+    if lage == "beide":
+        _datei(medien.ERZEUGT_VERZEICHNIS, "privat-foto.png")    # gleicher Name: der Mensch gewinnt (medien.pfad)
+    _datei(medien.ERZEUGT_VERZEICHNIS, "bild-erzeugt.png")
+    datei = "bild-erzeugt.png, privat-foto.png" if lage == "liste" else "privat-foto.png"
+    q = echte_db([auftrag(medien_datei=datei)])
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    grund = _erledigt(q)[0][3]
+    assert grund == server.NUR_ERZEUGTE_MEDIEN
+    assert "privat-foto" not in grund and os.sep not in grund and "/" not in grund
+    assert all("insert into drafts" not in sql for sql, _ in q.aufrufe)
+
+
+def test_chat_werkzeug_haengt_menschen_medien_weiter_an(monkeypatch):
+    """Nur der Takt ist auf erzeugte Medien beschraenkt; das Werkzeug bleibt, wie es ist."""
+    import medien
+    _datei(medien.MEDIA_VERZEICHNIS, "privat-foto.png")
+    a = auftrag(medien_datei="privat-foto.png")
+    q = echte_db([a])
+    monkeypatch.setattr(server, "_q", q)
+    out = json.loads(server.versandauftrag_uebernehmen(a["id"]))
+    assert out["status"] == "pending"
+
+
+@pytest.mark.parametrize("name, erwartet", [
+    ("bild-erzeugt.png", True), ("fehlt.png", False), ("privat-foto.png", False),
+    ("../bild-erzeugt.png", False), ("", False), (".versteckt.png", False),
+])
+def test_nur_erzeugt(name, erwartet):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, "bild-erzeugt.png")
+    _datei(medien.MEDIA_VERZEICHNIS, "privat-foto.png")
+    _datei(medien.ERZEUGT_VERZEICHNIS, "privat-foto.png")
+    assert medien.nur_erzeugt(name) is erwartet
+
+
 # --- Ergebnis ist immer ein wartender Entwurf -----------------------------------
 
 def _nur_pending(q):
@@ -250,7 +306,7 @@ def test_takt_kommt_an_freigabe_und_versand_nicht_heran(monkeypatch):
 @pytest.mark.parametrize("fall, erwartet", [
     ({"kanal": "mastodon_post", "nachricht": "x" * 501}, "höchstens 500"),
     ({"kanal": "discord_post"}, "nicht verbunden"),
-    ({"medien_datei": "fehlt.png"}, "fehlt.png"),
+    ({"medien_datei": "fehlt.png"}, "erzeugten Medien"),        # Grund ohne Dateinamen (Behebungsrunde 2)
 ])
 def test_absage_mit_grund_und_kein_neuer_versuch(monkeypatch, caplog, fall, erwartet):
     a = auftrag(**fall)

@@ -4514,6 +4514,9 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
 - **Was entsteht:** ein Entwurf `pending` in `/freigaben`, über denselben Weg wie das Werkzeug
   (`server.beitragsauftrag_uebernehmen`) mit allen Prüfungen: Sammelkontakt `LINKEDIN_POST_LEAD_ID`, Kanal bekannt und
   verbunden, Grenzen des Kanals, Medienprüfung, Doppel-Thema. Freigeben und Senden bleiben beim Betreiber.
+- **Medien:** der Takt hängt nur Dateien aus dem Ordner der erzeugten Medien an (`media-erzeugt`), nie eine aus dem
+  Ordner der Menschen (`media`), auch nicht bei gleichem Namen. Sonst Absage „Die Datei des Auftrags liegt nicht bei
+  den erzeugten Medien …“ ohne Dateinamen. Das Chat-Werkzeug darf weiter beide Ordner.
 - **Absage:** Fällt ein Auftrag durch, steht der Grund am Auftrag (`abgelehnt`), wie bei einer Absage durch das
   Werkzeug. Er wird nicht erneut versucht. Nur wenn die Datenbank beim Anlegen nicht erreichbar war, bleibt der
   Auftrag offen und der nächste Takt versucht ihn neu.

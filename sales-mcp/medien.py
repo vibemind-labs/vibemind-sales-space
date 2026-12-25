@@ -181,6 +181,23 @@ def pfad(basis: str) -> str:
     return os.path.join(wurzel(), basis)
 
 
+def nur_erzeugt(name: str) -> bool:
+    """Liegt `name` NUR im Ordner der erzeugten Medien (Uebernahme-Takt, 25.12.2026)? Ein reiner Dateiname, die
+    Datei im erzeugt-Ordner (ohne Symlink nach draussen) und keine gleichnamige im Menschen-Ordner - die gewaenne
+    bei `pfad` und ginge statt der erzeugten hinaus."""
+    roh = (name or "").strip()
+    if not roh or not _reiner_dateiname(roh):
+        return False
+    ordner = erzeugt_wurzel()
+    kandidat = os.path.join(ordner, roh)
+    try:
+        if os.path.lexists(os.path.join(wurzel(), roh)):
+            return False
+        return os.path.realpath(kandidat).startswith(ordner + os.sep) and os.path.isfile(kandidat)
+    except (OSError, ValueError):
+        return False
+
+
 def endpunkt_und_typ(basis: str):
     """(OpenWA-Endpunkt, MIME-Typ) zur Endung. Nur fuer gepruefte Namen."""
     return ERLAUBT[os.path.splitext(basis)[1].lower()]

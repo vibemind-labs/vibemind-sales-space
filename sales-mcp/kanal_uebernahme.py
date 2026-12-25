@@ -85,7 +85,7 @@ def takt(q) -> dict:
         kanal = str(auftrag.get("kanal") or "").strip()
         _NICHT_NOCHMAL.add(aid)
         try:
-            out = server.beitragsauftrag_uebernehmen(auftrag, db_fehler_offen_lassen=True)
+            out = server.beitragsauftrag_uebernehmen(auftrag, vom_takt=True)
         except Exception as e:  # noqa: BLE001 - nur der Typ ins Log, nie der Text
             zaehler["fehler"] += 1
             LOG.error("Versandauftrag %s auf %s: %s", aid[:8], kanal, type(e).__name__)

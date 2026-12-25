@@ -491,7 +491,7 @@ def test_beitragsauftrag_laesst_ihn_bei_db_ausfall_auf_wunsch_offen(monkeypatch)
     q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
     monkeypatch.setattr(server, "_q", q)
 
-    out = server.beitragsauftrag_uebernehmen(auftrag, db_fehler_offen_lassen=True)
+    out = server.beitragsauftrag_uebernehmen(auftrag, vom_takt=True)
     assert out == {"offen": True, "grund": "Datenbank"}
     assert all("versandauftrag_erledigen" not in sql for sql, _ in q.aufrufe)
 
