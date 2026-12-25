@@ -10845,7 +10845,8 @@ def _auftrag_absagen(auftrag_id: str, grund: str) -> str:
     return _json(antwort)
 
 
-# Uebernahme-Takt: haengt nur erzeugte Medien an, nie eine Datei aus dem Ordner der Menschen (Grund ohne Dateinamen).
+# Uebernahme-Takt: haengt nur erzeugte Medien an, nie eine Datei aus dem Ordner der Menschen. Einen Auftrag mit
+# anderer Datei laesst er offen (Grund ohne Dateinamen, wird nicht gebucht).
 NUR_ERZEUGTE_MEDIEN = ("Die Datei des Auftrags liegt nicht bei den erzeugten Medien – ohne Chat werden nur "
                        "erzeugte Medien angehängt.")
 
@@ -10868,11 +10869,13 @@ def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
     -> {"draft_id", "status", "kanal", "auftrag_erledigt", "hinweis"},
     {"abgelehnt": True, "grund", "auftrag_erledigt"} oder
     {"vergeben": True, "grund"} (der Auftrag war nicht mehr offen, kein
-    Entwurf).
+    Entwurf) oder, nur im Takt, {"uebersprungen": True, "grund"}.
 
     `vom_takt` (nur der Uebernahme-Takt): Medien nur aus dem Ordner der
-    erzeugten Medien (medien.nur_erzeugt), sonst Absage NUR_ERZEUGTE_MEDIEN.
-    Die Werkzeuge laufen dann OHNE _gesichert: jede Datenbank-Ausnahme kommt
+    erzeugten Medien (medien.nur_erzeugt). Sonst fasst der Takt den Auftrag
+    nicht an: keine Buchung, kein Entwurf, er bleibt offen fuer das
+    Chat-Werkzeug (Runde 2/B) - die Pruefung liest nur und laeuft vor jeder
+    Buchung. Die Werkzeuge laufen dann OHNE _gesichert: jede Datenbank-Ausnahme kommt
     als Ausnahme beim Takt an, der nach Fehlerklasse entscheidet (offen
     lassen oder einmal absagen) - nie wird ein Ausfall zum Absage-Text."""
     zum_linkedin = inspect.unwrap(post_entwurf_erstellen) if vom_takt else post_entwurf_erstellen
@@ -10884,7 +10887,7 @@ def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
     datei = auftrag.get("medien_datei") or ""
     ziel = lead_fluss.POST_KANAL[kanal]
     if vom_takt and not _takt_medien_erlaubt(datei):
-        return _auftrag_absage_buchen(auftrag_id, NUR_ERZEUGTE_MEDIEN)
+        return {"uebersprungen": True, "grund": NUR_ERZEUGTE_MEDIEN}
     # Anlegen und Buchen in einer Anweisung (_beitrag_einfuegen): nie zwei Entwuerfe aus einem Auftrag, auch nicht,
     # wenn Werkzeug und Takt gleichzeitig denselben Auftrag nehmen.
     with _mit_buchung(auftrag_id):

@@ -87,6 +87,13 @@ def _takt(monkeypatch, q):
     return ku.takt(q)
 
 
+def _bleibt_offen(q, zaehler):
+    """Runde 2/B: der Takt fasst den Auftrag nicht an - nichts gezaehlt, nichts gebucht, kein Entwurf."""
+    assert sum(zaehler.values()) == 0, zaehler
+    assert _erledigt(q) == []
+    assert all("insert into drafts" not in sql and "with buchung" not in sql for sql, _ in q.aufrufe)
+
+
 def _erledigt(q):
     """Buchungen als (auftrag, status, draft_id, grund) - auch die Buchung in der Anlege-Anweisung."""
     return [(p[0], "angenommen", p[1], "") if "with buchung" in sql else p
@@ -301,25 +308,22 @@ WERKBANK = "wb-0123abcd-video-f2.mp4"
 
 @pytest.mark.parametrize("herkunft", ["chat", "hochgeladen"])
 @pytest.mark.parametrize("name", ["bild-erzeugt.png", REEL])
-def test_gebuchte_herkunft_chat_oder_hochgeladen_wird_abgesagt(monkeypatch, herkunft, name):
+def test_gebuchte_herkunft_chat_oder_hochgeladen_bleibt_offen(monkeypatch, herkunft, name):
     """Aus dem Chat uebernommene Dateien liegen AUCH im Ordner der erzeugten Medien (inbox._anhang_sichern,
     medien_aus_chat_uebernehmen). Die gebuchte Herkunft entscheidet vor dem Namen."""
     import medien
     _datei(medien.ERZEUGT_VERZEICHNIS, name)
     meta = [{"dateiname": name, "bot_darf_senden": True, "herkunft": herkunft}]
     q = echte_db([auftrag(kanal="linkedin_post", medien_datei=name)], meta=meta)
-    assert _takt(monkeypatch, q)["abgesagt"] == 1
-    assert _erledigt(q)[0][3] == server.NUR_ERZEUGTE_MEDIEN
-    assert all("insert into drafts" not in sql for sql, _ in q.aufrufe)
+    _bleibt_offen(q, _takt(monkeypatch, q))
 
 
-def test_ohne_gebuchte_herkunft_und_ohne_muster_wird_abgesagt(monkeypatch):
+def test_ohne_gebuchte_herkunft_und_ohne_muster_bleibt_offen(monkeypatch):
     """Fail-closed: das Buchen der Herkunft kann scheitern, waehrend die Datei liegen bleibt (inbox.py)."""
     import medien
     _datei(medien.ERZEUGT_VERZEICHNIS, "chat-0123456789ab.png")
     q = echte_db([auftrag(medien_datei="chat-0123456789ab.png")])
-    assert _takt(monkeypatch, q)["abgesagt"] == 1
-    assert _erledigt(q)[0][3] == server.NUR_ERZEUGTE_MEDIEN
+    _bleibt_offen(q, _takt(monkeypatch, q))
 
 
 @pytest.mark.parametrize("name", [REEL, WERKBANK])
@@ -360,7 +364,7 @@ def test_erlaubte_muster_sind_reservierte_namen():
 
 
 @pytest.mark.parametrize("lage", ["mensch", "beide", "liste"])
-def test_datei_aus_dem_menschen_ordner_wird_abgesagt_ohne_namen(monkeypatch, lage):
+def test_datei_aus_dem_menschen_ordner_bleibt_offen_grund_ohne_namen(monkeypatch, lage):
     import medien
     if lage in ("mensch", "beide", "liste"):
         _datei(medien.MEDIA_VERZEICHNIS, "privat-foto.png")
@@ -369,11 +373,54 @@ def test_datei_aus_dem_menschen_ordner_wird_abgesagt_ohne_namen(monkeypatch, lag
     _datei(medien.ERZEUGT_VERZEICHNIS, "bild-erzeugt.png")
     datei = "bild-erzeugt.png, privat-foto.png" if lage == "liste" else "privat-foto.png"
     q = echte_db([auftrag(medien_datei=datei)], meta=_system("bild-erzeugt.png", "privat-foto.png"))
-    assert _takt(monkeypatch, q)["abgesagt"] == 1
-    grund = _erledigt(q)[0][3]
-    assert grund == server.NUR_ERZEUGTE_MEDIEN
+    _bleibt_offen(q, _takt(monkeypatch, q))
+    grund = server.NUR_ERZEUGTE_MEDIEN
     assert "privat-foto" not in grund and os.sep not in grund and "/" not in grund
-    assert all("insert into drafts" not in sql for sql, _ in q.aufrufe)
+
+
+@pytest.mark.parametrize("lage", ["mensch", "unbekanntes-muster"])
+def test_unpassende_datei_bleibt_offen_und_der_naechste_wird_genommen(monkeypatch, caplog, lage):
+    """Runde 2/B: kein Absagen mehr - der Auftrag bleibt offen fuer das Chat-Werkzeug, der naechste dahinter wird im
+    selben Takt genommen, der zweite Takt loggt den uebersprungenen nicht noch einmal."""
+    import medien
+    name = "privat-foto.png" if lage == "mensch" else "nl-0123abcd-herbst.jpg"
+    _datei(medien.MEDIA_VERZEICHNIS if lage == "mensch" else medien.ERZEUGT_VERZEICHNIS, name)
+    erster, zweiter = auftrag(1, medien_datei=name), auftrag(2)
+    q = echte_db([erster, zweiter])
+    caplog.set_level(logging.INFO, logger="auftrag-bote")
+    assert _takt(monkeypatch, q) == {"angelegt": 1, "abgesagt": 0, "offen": 0, "fehler": 0, "vergeben": 0}
+    buchungen = _erledigt(q)
+    assert [b[0] for b in buchungen] == [zweiter["id"]]           # am ersten nichts gebucht
+    assert all(erster["id"] not in [str(x) for x in p] for _, p in q.aufrufe)
+    uebersprungen = [r for r in caplog.records if "bleibt offen fuer den Chat" in r.getMessage()]
+    assert len(uebersprungen) == 1 and erster["id"][:8] in uebersprungen[0].getMessage()
+    assert name not in caplog.text and erster["nachricht"] not in caplog.text
+    caplog.clear()
+    vorher = len(q.aufrufe)
+    _takt(monkeypatch, q)
+    assert "bleibt offen fuer den Chat" not in caplog.text
+    assert all(erster["id"] not in [str(x) for x in p] for _, p in q.aufrufe[vorher:])
+
+
+def test_uebersprungene_zaehlen_nicht_gegen_die_grenze(monkeypatch):
+    import medien
+    _datei(medien.MEDIA_VERZEICHNIS, "privat-foto.png")
+    offene = ([auftrag(nr, medien_datei="privat-foto.png") for nr in range(1, 8)]
+              + [auftrag(nr) for nr in range(8, 15)])
+    q = echte_db(offene)
+    assert _takt(monkeypatch, q)["angelegt"] == ku.HOECHSTENS_JE_TAKT
+    assert len(_erledigt(q)) == ku.HOECHSTENS_JE_TAKT
+    assert {b[0] for b in _erledigt(q)} <= {a["id"] for a in offene[7:]}
+
+
+def test_medienpruefung_laeuft_vor_jeder_buchung_und_schreibt_nichts(monkeypatch):
+    import medien
+    _datei(medien.MEDIA_VERZEICHNIS, "privat-foto.png")
+    q = echte_db([])
+    monkeypatch.setattr(server, "_q", q)
+    out = server.beitragsauftrag_uebernehmen(auftrag(medien_datei="privat-foto.png"), vom_takt=True)
+    assert out == {"uebersprungen": True, "grund": server.NUR_ERZEUGTE_MEDIEN}
+    assert all(sql.lstrip().lower().startswith("select") for sql, _ in q.aufrufe), q.aufrufe
 
 
 def test_chat_werkzeug_haengt_menschen_medien_weiter_an(monkeypatch):
@@ -450,8 +497,7 @@ def test_takt_nimmt_andere_schreibweise_nicht_als_erzeugt(monkeypatch, name):
     _datei(medien.ERZEUGT_VERZEICHNIS, name)
     assert not medien.nur_erzeugt(name)
     q = echte_db([auftrag(kanal="linkedin_post", medien_datei=name)])
-    assert _takt(monkeypatch, q)["abgesagt"] == 1
-    assert _erledigt(q)[0][3] == server.NUR_ERZEUGTE_MEDIEN
+    _bleibt_offen(q, _takt(monkeypatch, q))
 
 
 def test_nur_erzeugt_verlangt_genau_den_namen_der_verzeichnisliste(monkeypatch):
@@ -464,7 +510,7 @@ def test_nur_erzeugt_verlangt_genau_den_namen_der_verzeichnisliste(monkeypatch):
     meta = [{"dateiname": "bild.png", "bot_darf_senden": True, "herkunft": "system"},
             {"dateiname": "Bild.png", "bot_darf_senden": True, "herkunft": "chat"}]
     q = echte_db([auftrag(medien_datei="bild.png")], meta=meta)
-    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    _bleibt_offen(q, _takt(monkeypatch, q))
 
 
 def test_menschen_ordner_in_anderer_schreibweise_schlaegt_den_takt(monkeypatch):
@@ -835,11 +881,11 @@ def test_kein_weg_des_takts_schreibt_approved(monkeypatch):
     offene = [auftrag(1),
               auftrag(2, kanal="mastodon_post", nachricht="x" * 501),     # Grenze
               auftrag(3, kanal="discord_post"),                           # nicht verbunden
-              auftrag(4, medien_datei="fehlt.png"),                       # Datei fehlt
+              auftrag(4, medien_datei="fehlt.png"),                       # Datei fehlt: bleibt offen
               auftrag(5, kanal="linkedin_post", betreff="")]              # kein Thema
     q = echte_db(offene)
     zaehler = _takt(monkeypatch, q)
-    assert zaehler["angelegt"] == 1 and zaehler["abgesagt"] == 4
+    assert zaehler["angelegt"] == 1 and zaehler["abgesagt"] == 3
     _nur_pending(q)
     quelle = inspect.getsource(ku).lower()
     for verboten in ("approved", "update drafts", "'sent'", "trotzdem=true", "_freigeben", "dispatch",
@@ -866,7 +912,6 @@ def test_takt_kommt_an_freigabe_und_versand_nicht_heran(monkeypatch):
 @pytest.mark.parametrize("fall, erwartet", [
     ({"kanal": "mastodon_post", "nachricht": "x" * 501}, "höchstens 500"),
     ({"kanal": "discord_post"}, "nicht verbunden"),
-    ({"medien_datei": "fehlt.png"}, "erzeugten Medien"),        # Grund ohne Dateinamen (Behebungsrunde 2)
 ])
 def test_absage_mit_grund_und_kein_neuer_versuch(monkeypatch, caplog, fall, erwartet):
     a = auftrag(**fall)

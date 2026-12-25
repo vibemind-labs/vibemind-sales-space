@@ -4518,8 +4518,11 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
   Ordner der Menschen (`media`), auch nicht bei gleichem Namen. Der Ordner allein reicht nicht, denn aus dem Chat
   übernommene Dateien liegen auch dort. Darum zählt die gebuchte Herkunft (`medien_meta.herkunft`): `system` ja,
   `chat` und `hochgeladen` nein. Ohne Zeile nur ein reservierter Name eines erzeugten Stücks: Reel-MP4
-  (`vid-<8 hex>-<slug>.mp4`) oder fertiges Werkbank-Video (`wb-<8 hex>-video-f<n>.mp4`). Sonst Absage „Die Datei des
-  Auftrags liegt nicht bei den erzeugten Medien …“ ohne Dateinamen. Das Chat-Werkzeug darf weiter beide Ordner.
+  (`vid-<8 hex>-<slug>.mp4`) oder fertiges Werkbank-Video (`wb-<8 hex>-video-f<n>.mp4`). Sonst fasst der Takt den
+  Auftrag nicht an: keine Buchung, kein Entwurf, er bleibt `offen` für das Chat-Werkzeug, wie ein Auftrag einer
+  fremden Firma. Die Prüfung liest nur und läuft vor jeder Buchung. Ein solcher Auftrag zählt nicht gegen die Grenze
+  von 5, der Takt nimmt den nächsten dahinter, und er steht einmal je Prozess im Log (Nummer und Kanal, keine
+  Datei). Das Chat-Werkzeug darf weiter beide Ordner.
   Damit das Muster nicht von außen entsteht: `medien.ablegen` (Selbst-Chat-Anhang, `medien_aus_chat_uebernehmen`)
   vergibt nie einen reservierten Namen, auch nicht über das Zähler-Suffix (`vid-0123abcd.mp4` → zweites Mal nicht
   `vid-0123abcd-2.mp4`, sondern `datei-vid-0123abcd-2.mp4`), in keiner Schreibweise. Interne und verborgene Namen
@@ -4533,8 +4536,9 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
   einzige SQL-Anweisung (`server._beitrag_einfuegen`), für Takt und Chat-Werkzeug gleich. Erst wird der Auftrag aus
   `offen` gebucht, nur dann entsteht der Entwurf; scheitert etwas, ist beides zurückgerollt. Nimmt das Werkzeug
   denselben Auftrag zeitgleich, entsteht beim zweiten kein Entwurf („nicht mehr offen“).
-- **Absage:** Fällt ein Auftrag durch, steht der Grund am Auftrag (`abgelehnt`), wie bei einer Absage durch das
-  Werkzeug. Er wird nicht erneut versucht. Ist die Datenbank weg (`OperationalError`, `InterfaceError`), bleibt der
+- **Absage:** Fällt ein Auftrag durch (Grenze, Kanal nicht verbunden, Sammelkontakt, Doppel-Thema …), steht der Grund
+  am Auftrag (`abgelehnt`), wie bei einer Absage durch das Werkzeug. Er wird nicht erneut versucht. Eine Datei, die
+  der Takt nicht anhängen darf, ist keine Absage: der Auftrag bleibt offen (siehe Medien). Ist die Datenbank weg (`OperationalError`, `InterfaceError`), bleibt der
   Auftrag offen, der Takt endet, der nächste versucht ihn neu. Jede andere Ausnahme sagt den Auftrag einmal ab, der
   Grund nennt nur den Typ („Interner Fehler bei der Übernahme ohne Chat (KeyError) …“), dann geht es mit dem nächsten
   weiter.

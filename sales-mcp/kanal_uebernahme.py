@@ -22,6 +22,10 @@ Kein neuer Versuch je Minute: eine Absage steht am Auftrag, er ist danach nicht 
 der Prozess jeden versuchten Auftrag (falls die Buchung scheitert). Ausnahme: ein Datenbankausfall beim Anlegen
 laesst den Auftrag ungebucht offen, der naechste Takt versucht ihn neu.
 
+Haengt am Auftrag eine Datei, die nicht von den erzeugten Medien stammt (medien.nur_erzeugt), fasst der Takt ihn
+nicht an: keine Buchung, kein Entwurf, er bleibt offen fuer das Chat-Werkzeug - wie ein Auftrag einer fremden
+Firma. Er zaehlt nicht gegen die Grenze und steht einmal je Prozess im Log.
+
 Hoechstens HOECHSTENS_JE_TAKT Auftraege je Takt, der Rest wartet auf den naechsten. Im Log nur die ersten acht
 Zeichen der Auftragsnummer und der Auftragskanal - nie Text, Thema, Empfaenger oder Datei.
 """
@@ -43,7 +47,7 @@ EIGENES_PROFIL = ("", "eigenes-profil")
 # diesen Formen: "marketing-oberflaeche:<firma>:<art>:<id>" (Teilen von Hand, Marketing api/teilen.py) und
 # "verteiler:<firma>:<art>:<kennung>" (Verteiler in Marketing).
 QUELLE_VORSAETZE = ("marketing-oberflaeche", "verteiler")
-_NICHT_NOCHMAL: set[str] = set()  # in diesem Prozess schon versucht (angelegt, abgesagt, Ausnahme)
+_NICHT_NOCHMAL: set[str] = set()  # in diesem Prozess schon versucht (angelegt, abgesagt, Ausnahme, uebersprungen)
 
 
 VERBINDUNGSFEHLER = (psycopg.OperationalError, psycopg.InterfaceError)
@@ -130,6 +134,12 @@ def takt(q) -> dict:
         elif out.get("vergeben"):
             zaehler["vergeben"] += 1
             LOG.info("Versandauftrag %s auf %s: schon anderweitig uebernommen", aid[:8], kanal)
+            continue
+        elif out.get("uebersprungen"):
+            # Datei nicht von den erzeugten Medien: nichts gebucht, der Auftrag bleibt offen fuer das Chat-Werkzeug.
+            # Zaehlt nicht gegen die Grenze; er bleibt in _NICHT_NOCHMAL, also einmal je Prozess im Log.
+            LOG.info("Versandauftrag %s auf %s: Datei nicht von den erzeugten Medien, bleibt offen fuer den Chat",
+                     aid[:8], kanal)
             continue
         if not out.get("auftrag_erledigt"):
             LOG.warning("Versandauftrag %s: Buchung am Auftrag nicht bestaetigt, kein neuer Versuch", aid[:8])
