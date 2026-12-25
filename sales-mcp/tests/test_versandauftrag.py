@@ -438,6 +438,67 @@ def test_linkedin_post_bleibt_beim_alten_weg(monkeypatch):
     assert gerufen == ["Warum bAV"]
 
 
+# --- Gemeinsame Uebernahme fuer Werkzeug und Uebernahme-Takt (25.12.2026) ---
+
+def test_beitragsauftrag_uebernehmen_ist_eine_schlichte_funktion(monkeypatch):
+    """Werkzeug und Uebernahme-Takt rufen dieselbe Funktion: sie nimmt den
+    schon gelesenen Auftrag, liest die offene Liste nicht neu und ist kein
+    Werkzeug des Agenten."""
+    gesehen = _kanal_post_faelschen(monkeypatch)
+    auftrag = {**AUFTRAG, "kanal": "mastodon_post", "empfaenger": "",
+               "betreff": "Herbst", "nachricht": "Hallo"}
+    q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    out = server.beitragsauftrag_uebernehmen(auftrag)
+    assert gesehen == [("mastodon", "Herbst", "Hallo", "", "")]
+    assert out["draft_id"] == "d-k" and out["status"] == "pending"
+    assert out["kanal"] == "mastodon_post" and out["auftrag_erledigt"] is True
+    assert all("versandauftraege_offen" not in sql for sql, _ in q.aufrufe)
+    assert "beitragsauftrag_uebernehmen" not in {w.__name__ for w in server.WERKZEUGE}
+
+
+def test_beitragsauftrag_absage_meldet_ob_sie_gebucht_ist(monkeypatch):
+    grund = "Kanal Discord ist noch nicht verbunden – es entsteht kein Entwurf."
+    _kanal_post_faelschen(monkeypatch, {"fehler": grund})
+    auftrag = {**AUFTRAG, "kanal": "discord_post", "empfaenger": ""}
+    q = verteiler([("versandauftrag_erledigen", [{"ok": False}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    out = server.beitragsauftrag_uebernehmen(auftrag)
+    assert out == {"abgelehnt": True, "grund": grund, "auftrag_erledigt": False}
+
+
+def test_beitragsauftrag_ohne_registry_eintrag_wird_abgesagt_statt_zu_werfen(monkeypatch):
+    """Ein Auftragskanal, dessen Ziel die Kanal-Registry nicht kennt, ging
+    bisher mit KeyError unter. Jetzt sagt kanal_post_entwurf selbst ab."""
+    monkeypatch.setitem(lead_fluss.POST_KANAL, "tiktok_post", "tiktok")
+    q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    out = server.beitragsauftrag_uebernehmen({**AUFTRAG, "kanal": "tiktok_post", "empfaenger": ""})
+    assert out["abgelehnt"] is True
+    assert "Unbekannter Beitragskanal" in out["grund"]
+    erledigt = [p for sql, p in q.aufrufe if "versandauftrag_erledigen" in sql][0]
+    assert erledigt[1] == "abgelehnt"
+
+
+def test_beitragsauftrag_laesst_ihn_bei_db_ausfall_auf_wunsch_offen(monkeypatch):
+    """Nur fuer den Takt: ein Datenbankausfall ist kein Grund, den Auftrag fuer
+    immer abzusagen. Das Werkzeug bleibt beim alten Verhalten."""
+    _kanal_post_faelschen(monkeypatch, {"fehler": server.DB_FEHLER})
+    auftrag = {**AUFTRAG, "kanal": "bluesky_post", "empfaenger": ""}
+    q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    out = server.beitragsauftrag_uebernehmen(auftrag, db_fehler_offen_lassen=True)
+    assert out == {"offen": True, "grund": "Datenbank"}
+    assert all("versandauftrag_erledigen" not in sql for sql, _ in q.aufrufe)
+
+    out = server.beitragsauftrag_uebernehmen(auftrag)
+    assert out["abgelehnt"] is True and out["grund"] == server.DB_FEHLER
+
+
 def test_ablehnen_braucht_einen_grund(monkeypatch):
     q = verteiler([])
     monkeypatch.setattr(server, "_q", q)

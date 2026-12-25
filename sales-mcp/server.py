@@ -10764,11 +10764,62 @@ def _auftrag_holen(auftrag_id: str):
     return None
 
 
+def _auftrag_absage_buchen(auftrag_id: str, grund: str) -> dict:
+    """Absage buchen; auftrag_erledigt sagt, ob die Datenbank sie annahm."""
+    ok = lead_fluss.versandauftrag_erledigen(_q, auftrag_id, "abgelehnt", "", grund)
+    return {"abgelehnt": True, "grund": grund, "auftrag_erledigt": ok}
+
+
 def _auftrag_absagen(auftrag_id: str, grund: str) -> str:
     """Absage buchen und denselben Grund zurueckgeben — damit der Agent im
     Chat liest, was Marketing an der Auftragszeile liest."""
-    lead_fluss.versandauftrag_erledigen(_q, auftrag_id, "abgelehnt", "", grund)
-    return _json({"abgelehnt": True, "grund": grund})
+    antwort = _auftrag_absage_buchen(auftrag_id, grund)
+    antwort.pop("auftrag_erledigt")
+    return _json(antwort)
+
+
+def beitragsauftrag_uebernehmen(auftrag: dict, db_fehler_offen_lassen: bool = False) -> dict:
+    """Einen offenen Auftrag fuer einen Beitragskanal (lead_fluss.POST_KANAL)
+    in einen Entwurf aufs eigene Profil verwandeln. Kein Werkzeug: das
+    Werkzeug versandauftrag_uebernehmen und der Uebernahme-Takt des
+    Auftrag-Boten (kanal_uebernahme.py) rufen beide hierher, damit es nur
+    EINEN Weg mit allen Pruefungen gibt. Die Pruefungen selbst stehen in
+    post_entwurf_erstellen und kanal_post_entwurf (Sammelkontakt, Kanal
+    bekannt und verbunden, Grenzen aus kanaele.py, Medienpruefung,
+    Doppel-Thema; nie mit trotzdem=True).
+
+    Es wird NICHTS versendet: der Entwurf entsteht 'pending'. Erfolg und
+    Absage werden am Auftrag gebucht (versandauftrag_erledigen), damit er
+    nicht ein zweites Mal genommen wird.
+
+    -> {"draft_id", "status", "kanal", "auftrag_erledigt", "hinweis"} oder
+    {"abgelehnt": True, "grund", "auftrag_erledigt"}. Mit
+    db_fehler_offen_lassen (nur der Takt) bleibt der Auftrag bei einem
+    Datenbankausfall ungebucht offen: {"offen": True, "grund": "Datenbank"}."""
+    auftrag_id = str(auftrag.get("id") or "")
+    kanal = (auftrag.get("kanal") or "").strip()
+    text = auftrag.get("nachricht") or ""
+    betreff = auftrag.get("betreff") or ""
+    datei = auftrag.get("medien_datei") or ""
+    ziel = lead_fluss.POST_KANAL[kanal]
+    if ziel == "linkedin":
+        out = json.loads(post_entwurf_erstellen(betreff, text, medien_datei=datei))
+    else:
+        # Kennt die Registry das Ziel nicht, sagt kanal_post_entwurf selbst ab.
+        info = kanaele.KANAELE.get(ziel)
+        out = json.loads(kanal_post_entwurf(
+            ziel, betreff, text,
+            titel=betreff if info is not None and info.titel_pflicht else "",
+            medien_dateien=datei))
+    if "fehler" in out:
+        if db_fehler_offen_lassen and out["fehler"] == DB_FEHLER:
+            return {"offen": True, "grund": "Datenbank"}
+        return _auftrag_absage_buchen(auftrag_id, out["fehler"])
+    ok = lead_fluss.versandauftrag_erledigen(
+        _q, auftrag_id, "angenommen", str(out["draft_id"]), "")
+    return {"draft_id": out["draft_id"], "status": out["status"],
+            "kanal": kanal, "auftrag_erledigt": ok,
+            "hinweis": "Nicht veroeffentlicht — wartet auf deine Freigabe."}
 
 
 @_gesichert
@@ -10818,21 +10869,10 @@ def versandauftrag_uebernehmen(auftrag_id: str) -> str:
     datei = auftrag.get("medien_datei") or ""
 
     if kanal in lead_fluss.POST_KANAL:
-        ziel = lead_fluss.POST_KANAL[kanal]
-        if ziel == "linkedin":
-            out = json.loads(post_entwurf_erstellen(betreff, text, medien_datei=datei))
-        else:
-            out = json.loads(kanal_post_entwurf(
-                ziel, betreff, text,
-                titel=betreff if kanaele.KANAELE[ziel].titel_pflicht else "",
-                medien_dateien=datei))
-        if "fehler" in out:
-            return _auftrag_absagen(auftrag_id, out["fehler"])
-        ok = lead_fluss.versandauftrag_erledigen(
-            _q, auftrag_id, "angenommen", str(out["draft_id"]), "")
-        return _json({"draft_id": out["draft_id"], "status": out["status"],
-                      "kanal": kanal, "auftrag_erledigt": ok,
-                      "hinweis": "Nicht veroeffentlicht — wartet auf deine Freigabe."})
+        out = beitragsauftrag_uebernehmen(auftrag)
+        if out.get("abgelehnt"):
+            out.pop("auftrag_erledigt", None)       # Antwort des Werkzeugs wie bisher
+        return _json(out)
 
     treffer = lead_fluss.empfaenger_leads(
         _q, auftrag.get("empfaenger") or "", kanal=kanal,
