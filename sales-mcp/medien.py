@@ -183,12 +183,14 @@ def pfad(basis: str) -> str:
 
 def erzeugtes_stueck(name: str) -> bool:
     """Traegt `name` die Form eines vom System erzeugten Stuecks, das als Beitrag hinausgehen darf: Reel-MP4
-    (REEL_MUSTER) oder fertiges Werkbank-Video (WERKBANK_VIDEO_MUSTER)? Genau (fullmatch, Gross/Klein genau).
-    Nur Namen, die `verborgen` reserviert: Hochladen und die Uebernahme aus dem Chat lehnen sie ab, ein solcher Name
-    kann also nicht von einem Menschen stammen. Bewusst NICHT dabei: ki-*.jpg (nicht reserviert) und das
-    Reel-Vorschaubild (nie ein Anhang)."""
+    (REEL_MUSTER), fertiges Werkbank-Video (WERKBANK_VIDEO_MUSTER) oder Bild eines Bildbeitrags aus Marketing
+    (MARKETING_BILD_MUSTER)? Genau (fullmatch, Gross/Klein genau). Nur reservierte Namen: Hochladen und die
+    Uebernahme aus dem Chat lehnen sie ab (pruefe_neuen_namen, geschuetzter_name), ein solcher Name kann also nicht
+    von einem Menschen stammen. Bewusst NICHT dabei: ki-*.jpg (nicht reserviert) und das Reel-Vorschaubild (nie ein
+    Anhang)."""
     basis = name or ""
-    return (bool(REEL_MUSTER.fullmatch(basis)) and basis.endswith(".mp4")) or werkbank_video(basis)
+    return ((bool(REEL_MUSTER.fullmatch(basis)) and basis.endswith(".mp4")) or werkbank_video(basis)
+            or marketing_bild(basis))
 
 
 def erzeugtes_stueck_locker(name: str) -> bool:
@@ -196,7 +198,8 @@ def erzeugtes_stueck_locker(name: str) -> bool:
     diesen Unterschied (Windows-Bind-Mount) ist VID-0123ABCD-X.MP4 dieselbe Datei wie vid-0123abcd-x.mp4. Fuer das
     RESERVIEREN (`reservierter_name`); fuer das Annehmen gilt das genaue `erzeugtes_stueck`."""
     basis = name or ""
-    return bool(_REEL_MP4_LOCKER.fullmatch(basis) or _WERKBANK_VIDEO_LOCKER.fullmatch(basis))
+    return bool(_REEL_MP4_LOCKER.fullmatch(basis) or _WERKBANK_VIDEO_LOCKER.fullmatch(basis)
+                or _MARKETING_BILD_LOCKER.fullmatch(basis))
 
 
 # Herkunft in medien_meta, die der Uebernahme-Takt annimmt (db/provision.sql: hochgeladen, chat, system).
@@ -426,6 +429,21 @@ def werkbank_hf_datei(basis: str) -> bool:
     return bool(WERKBANK_HF_MUSTER.match(basis or ""))
 
 
+# Bilder aus Marketing (25.12.2026): der Bild-Arbeiter legt das Bild eines Bildbeitrags in den Erzeugt-Ordner, als
+# nl-<Bildauftrag 8 hex>-bild.jpg oder freigestellt nl-<Bildauftrag 8 hex>-bild-frei.png (Marketing api/bilder.py
+# arbeiter_bild: f"nl-{a[:8]}-{platz}.jpg" bzw. "-frei.png", a = str(uuid.UUID(...)) also Kleinbuchstaben; der
+# Bildbeitrag hat den Platz "bild", kanaele.bildbeitrag_dokument). NUR diese Form gilt als erzeugtes Stueck fuer den
+# Uebernahme-Takt; andere Bildplaetze (Newsletter: nl-...-kopf.jpg) bleiben gewoehnliche Medien. Anders als die
+# Reels NICHT verborgen: die Bilder stehen weiter in /medien und im Picker. Reserviert ist der Name trotzdem
+# (pruefe_neuen_namen, geschuetzter_name, anhang_name), damit keine Datei von Menschen oder aus dem Chat so heisst.
+MARKETING_BILD_MUSTER = re.compile(r"nl-[0-9a-f]{8}-bild(?:\.jpg|-frei\.png)", re.ASCII)   # nur mit fullmatch
+_MARKETING_BILD_LOCKER = re.compile(MARKETING_BILD_MUSTER.pattern, re.IGNORECASE | re.ASCII)
+
+
+def marketing_bild(basis: str) -> bool:
+    return bool(MARKETING_BILD_MUSTER.fullmatch(basis or ""))
+
+
 def werkbankname_verdaechtig(name: str) -> bool:
     """Sieht der Name nach einer Werkbank-Datei aus, auch nach dem, was `pruefe` abstreift oder faltet
     (Leerraum, Gross-/Kleinschreibung) und nach weiterem Prozent-Entschluesseln? Fuer die alte Medienroute:
@@ -555,11 +573,13 @@ def pruefe_neuen_namen(name: str):
         return None, (
             f"Endung '{endung or '(keine)'}' ist nicht zugelassen. Erlaubt: "
             f"{', '.join(sorted(ERLAUBT))}.")
-    if verborgen(basis):
+    if verborgen(basis) or marketing_bild(basis):
         # Sonst laege eine hochgeladene Datei unsichtbar unter einem Namen, den
-        # Marketing fuer Entwurfsbilder/Bildstuecke der Mail vergibt.
+        # Marketing fuer Entwurfsbilder/Bildstuecke der Mail vergibt - oder sie
+        # versperrte dem Uebernahme-Takt ein Bild aus Marketing (nur_erzeugt).
         return None, (f"'{basis}' ist ein reservierter Name (Entwurfsbild, Bildstück "
-                      f"einer Collage-Mail, Reel oder Angebots-PDF) - bitte einen anderen Namen wählen.")
+                      f"einer Collage-Mail, Reel, Bild aus Marketing oder Angebots-PDF) - bitte einen anderen "
+                      f"Namen wählen.")
     return basis, None
 
 
@@ -588,10 +608,10 @@ _REEL_LOCKER = re.compile(r"vid-[0-9a-f]{8}-[a-z0-9-]{1,40}\.(?:jpg|mp4)", re.IG
 
 def geschuetzter_name(basis: str) -> bool:
     """Ein Name, an dem eine Schutzpruefung haengt, in GENAUER Schreibweise (verborgen: kein Medium, intern: nie an
-    Kunden). Wer so eine Datei von Menschen oder aus dem Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die
-    Pruefung aushebeln."""
+    Kunden, marketing_bild: der Uebernahme-Takt haengt es ohne Chat an). Wer so eine Datei von Menschen oder aus dem
+    Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die Pruefung aushebeln."""
     b = basis or ""
-    return verborgen(b) or intern(b)
+    return verborgen(b) or intern(b) or marketing_bild(b)
 
 
 def nur_locker_reserviert(basis: str) -> bool:
@@ -809,8 +829,8 @@ def anhang_name(roh: str):
     stamm = stamm[:_ANHANG_STAMM_MAX].rstrip("._-")
     if not stamm:
         stamm = "anhang"
-    if intern(stamm + endung) or verborgen(stamm + endung):
-        stamm = "anhang-" + stamm      # sonst waere die Datei in der Liste unsichtbar
+    if intern(stamm + endung) or verborgen(stamm + endung) or marketing_bild(stamm + endung):
+        stamm = "anhang-" + stamm      # sonst waere die Datei in der Liste unsichtbar bzw. der Name reserviert
     return stamm, endung
 
 

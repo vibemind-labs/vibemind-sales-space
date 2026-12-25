@@ -577,13 +577,14 @@ def test_messenger_video_im_selbst_chat_bekommt_den_vorsatz(monkeypatch):
 _ALLE_MUSTER = ["ENTWURF_MUSTER", "MAILSTUECK_MUSTER", "REEL_MUSTER", "KI_REEL_MUSTER", "WERKBANK_MUSTER",
                 "WERKBANK_VIDEO_MUSTER", "WERKBANK_HF_MUSTER", "ANGEBOT_MUSTER", "INTERN_MUSTER",
                 "_WERKBANK_LOCKER", "_WERKBANK_HF_LOCKER", "_ENTWURF_LOCKER", "_MAILSTUECK_LOCKER", "_REEL_LOCKER",
-                "_REEL_MP4_LOCKER", "_WERKBANK_VIDEO_LOCKER"]
+                "_REEL_MP4_LOCKER", "_WERKBANK_VIDEO_LOCKER", "MARKETING_BILD_MUSTER", "_MARKETING_BILD_LOCKER"]
 
 
 @pytest.mark.parametrize("name", ["gs-0123456789ab.jpg", "ms-0123abcd-1-12.jpg", "vid-0123abcd-x.mp4",
                                   "VID-20251224-WA0001.mp4", "ki-0123abcd-1-1.jpg", "wb-0123abcd-s01-f1.mp4",
                                   "wb-0123abcd-video-f2.mp4", "wb-0123abcd-h01-f1.mp4", "Angebot-AN-2026-0001.pdf",
-                                  "terminkarte-x.pdf", "muster-v-f1-r2.pdf"])
+                                  "terminkarte-x.pdf", "muster-v-f1-r2.pdf", "nl-0123abcd-bild.jpg",
+                                  "nl-0123abcd-bild-frei.png", "NL-0123ABCD-BILD.JPG"])
 def test_vorsatz_trifft_kein_muster_genau_oder_locker(name):
     """Alle Muster sind am Anfang verankert: datei-<name> trifft keines, auch nicht locker (Runde 2/A)."""
     import medien
@@ -1098,3 +1099,105 @@ def test_log_nennt_nur_kennung_und_kanal(monkeypatch, caplog):
     for geheim in (a["nachricht"], a["betreff"], a["id"]):
         assert geheim not in caplog.text
     json.dumps(caplog.text)                          # nur Text, nichts Unlesbares
+
+
+# --- Bilder aus Marketing (25.12.2026): nl-<Auftrag 8 hex>-bild.jpg und nl-<Auftrag 8 hex>-bild-frei.png -----------
+# Form wie der Bild-Arbeiter in Marketing (api/bilder.py arbeiter_bild: f"nl-{a[:8]}-{platz}.jpg" bzw.
+# f"nl-{a[:8]}-{platz}-frei.png", a = str(uuid.UUID(...)), also Kleinbuchstaben; der Bildbeitrag hat den Platz "bild").
+
+NL_JPG = "nl-0123abcd-bild.jpg"
+NL_PNG = "nl-0123abcd-bild-frei.png"
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+
+
+@pytest.mark.parametrize("name, erwartet", [
+    (NL_JPG, True), (NL_PNG, True), ("nl-9f8e7d6c-bild.jpg", True),
+    ("nl-0123abcd-bild.png", False),           # PNG nur freigestellt
+    ("nl-0123abcd-bild-frei.jpg", False),
+    ("nl-0123abcd-kopf.jpg", False),           # anderer Bildplatz (Newsletter), nicht der Bildbeitrag
+    ("nl-0123abcd-bild-2.jpg", False),
+    ("nl-0123ABCD-bild.jpg", False), ("NL-0123abcd-bild.jpg", False), ("nl-0123abcd-BILD.jpg", False),
+    ("nl-0123abcd-bild.JPG", False), ("nl-0123abcd-bild-FREI.png", False),
+    ("nl-0123abc-bild.jpg", False), ("nl-0123abcde-bild.jpg", False), ("nl-0123abcg-bild.jpg", False),
+    ("nl-0123abcd-bild.jpg\n", False), ("x-nl-0123abcd-bild.jpg", False), ("nl-0123abcd-bild.jpg.png", False),
+    # Gegenbeispiele: gewoehnliche Namen von Menschen-Dateien
+    ("nl-sommerfest-bild.jpg", False), ("newsletter-bild-frei.png", False),
+])
+def test_marketing_bild_muster_ist_genau(name, erwartet):
+    import medien
+    assert medien.marketing_bild(name) is erwartet
+    assert medien.erzeugtes_stueck(name) is erwartet
+
+
+@pytest.mark.parametrize("name", [NL_JPG, NL_PNG])
+def test_marketing_bild_ohne_herkunftszeile_ist_erzeugt(name):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, name)
+    assert medien.nur_erzeugt(name)
+    assert medien.nur_erzeugt(name, "system")
+    for herkunft in ("chat", "hochgeladen"):
+        assert not medien.nur_erzeugt(name, herkunft)
+
+
+@pytest.mark.parametrize("name, inhalt", [(NL_JPG, JPEG), (NL_PNG, PNG)])
+def test_takt_macht_aus_marketing_bild_einen_wartenden_entwurf(monkeypatch, name, inhalt):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, name, inhalt)
+    q = echte_db([auftrag(kanal="bluesky_post", medien_datei=name)])
+    assert _takt(monkeypatch, q) == {"angelegt": 1, "abgesagt": 0, "offen": 0, "fehler": 0, "vergeben": 0}
+    (eingefuegt,) = [p for sql, p in q.aufrufe if "insert into drafts" in sql]
+    assert name in [str(x) for x in eingefuegt]
+    assert _erledigt(q)[0][1] == "angenommen"
+    _nur_pending(q)
+
+
+def test_marketing_bild_mit_herkunft_chat_bleibt_offen(monkeypatch):
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, NL_JPG, JPEG)
+    meta = [{"dateiname": NL_JPG, "bot_darf_senden": True, "herkunft": "chat"}]
+    q = echte_db([auftrag(kanal="bluesky_post", medien_datei=NL_JPG)], meta=meta)
+    _bleibt_offen(q, _takt(monkeypatch, q))
+
+
+def test_grenze_des_kanals_gilt_auch_fuer_marketing_bilder(monkeypatch):
+    """Bluesky nimmt Bilder bis 1 MB (kanaele.py); das freigestellte PNG aus Marketing darf bis 4 MB gross sein."""
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, NL_PNG, PNG + b"0" * 1_000_000)
+    q = echte_db([auftrag(kanal="bluesky_post", medien_datei=NL_PNG)])
+    assert _takt(monkeypatch, q)["abgesagt"] == 1
+    assert "höchstens" in _erledigt(q)[0][3]
+    assert all("insert into drafts" not in sql for sql, _ in q.aufrufe)
+
+
+@pytest.mark.parametrize("name", [NL_JPG, NL_PNG])
+def test_marketing_bild_name_ist_reserviert(monkeypatch, name):
+    """Genau: aus Chat und Hochladen abgelehnt, ablegen nimmt ihn nicht an."""
+    import inbox
+    import medien
+    assert medien.geschuetzter_name(name) and medien.reservierter_name(name)
+    assert medien.pruefe_neuen_namen(name)[0] is None
+    with pytest.raises(medien.ReservierterName):
+        medien.ablegen(name, b"x", medien.ERZEUGT_VERZEICHNIS)
+    stamm, endung = medien.anhang_name(name)
+    assert stamm + endung != name and not medien.reservierter_name(stamm + endung)
+    _chat_eingang(monkeypatch, name)
+    monkeypatch.setattr(server, "medien_meta_setzen", lambda *a, **kw: None)
+    out = json.loads(inspect.unwrap(server.medien_aus_chat_uebernehmen)("/chat-eingang/" + name))
+    assert "reservierter Name" in out["fehler"]
+    monkeypatch.setattr(inbox, "ERZEUGT_VERZEICHNIS", medien.ERZEUGT_VERZEICHNIS)
+    monkeypatch.setattr(inbox, "_anhang_bytes", lambda daten, mid: (
+        JPEG if name.endswith(".jpg") else PNG, {"filename": name, "mimetype": "image/jpeg"}))
+    basis, grund = inbox._anhang_sichern({"type": "image"}, "m-1")
+    assert basis is None and "reserviert" in grund
+    assert _erzeugt_leer()
+
+
+@pytest.mark.parametrize("name", ["NL-0123ABCD-BILD.JPG", "Nl-0123abcd-Bild-Frei.png", "nl-0123ABCD-bild.jpg"])
+def test_marketing_bild_in_anderer_schreibweise_bekommt_den_vorsatz(name):
+    import medien
+    assert not medien.geschuetzter_name(name) and medien.reservierter_name(name)
+    vergeben = [medien.ablegen(name, b"x", medien.ERZEUGT_VERZEICHNIS) for _ in range(3)]
+    assert vergeben[0] == medien.DATEI_VORSATZ + name
+    for basis in vergeben:
+        assert not medien.reservierter_name(basis) and not medien.nur_erzeugt(basis), basis

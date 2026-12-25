@@ -4518,7 +4518,13 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
   Ordner der Menschen (`media`), auch nicht bei gleichem Namen. Der Ordner allein reicht nicht, denn aus dem Chat
   übernommene Dateien liegen auch dort. Darum zählt die gebuchte Herkunft (`medien_meta.herkunft`): `system` ja,
   `chat` und `hochgeladen` nein. Ohne Zeile nur ein reservierter Name eines erzeugten Stücks: Reel-MP4
-  (`vid-<8 hex>-<slug>.mp4`) oder fertiges Werkbank-Video (`wb-<8 hex>-video-f<n>.mp4`). Sonst fasst der Takt den
+  (`vid-<8 hex>-<slug>.mp4`), fertiges Werkbank-Video (`wb-<8 hex>-video-f<n>.mp4`) oder das Bild eines
+  Bildbeitrags aus Marketing (`nl-<8 hex>-bild.jpg`, freigestellt `nl-<8 hex>-bild-frei.png`; Form wie der
+  Bild-Arbeiter in Marketing, nur Kleinbuchstaben, nur der Bildplatz `bild`). Andere Marketing-Bilder (etwa
+  `nl-<8 hex>-kopf.jpg` aus Newslettern) gelten nicht als erzeugt. Die Marketing-Bilder bleiben in `/medien` und im
+  Picker sichtbar; ihr genauer Name ist beim Hochladen und aus dem Chat gesperrt. Ob Bild und Größe zum Kanal passen
+  (Bluesky etwa höchstens 1 MB je Bild, das freigestellte PNG darf in Marketing bis 4 MB groß sein), prüft der
+  gewohnte Weg; passt es nicht, sagt der Takt ab. Sonst fasst der Takt den
   Auftrag nicht an: keine Buchung, kein Entwurf, er bleibt `offen` für das Chat-Werkzeug, wie ein Auftrag einer
   fremden Firma. Die Prüfung liest nur und läuft vor jeder Buchung. Ein solcher Auftrag zählt nicht gegen die Grenze
   von 5, der Takt nimmt den nächsten dahinter, und er steht einmal je Prozess im Log (Nummer und Kanal, keine
