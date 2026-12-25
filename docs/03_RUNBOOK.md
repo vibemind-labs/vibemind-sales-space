@@ -4495,6 +4495,41 @@ nach 90 Tagen entfernen will, tut das von Hand als `supabase_admin` (`sales_app`
 
 Gelöschte `bestaetigt`-Zeilen fehlen danach beim Hinweis „Dieses Konzept wurde schon einmal übergeben“.
 
+## Marketing-Beiträge ohne Chat: Übernahme-Takt (seit 25.12.2026)
+
+Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`marketing.versandauftraege`, Kanal
+`bluesky_post`, `mastodon_post`, `telegram_kanal_post`, `discord_post`, `devto_post`, `youtube_post`,
+`linkedin_post`). Bisher wurde daraus nur ein Entwurf, wenn der Chat-Agent `versandauftrag_uebernehmen` aufrief. Der
+Übernahme-Takt im `sales-auftrag-bote` (`sales-mcp/kanal_uebernahme.py`) erledigt das je Takt (60 s) selbst.
+
+- **Schalter `KANAL_UEBERNAHME`** an `auftrag-bote`: nur `an` schaltet ein; leer, `aus` und jeder andere Wert ist
+  aus. Vorgabe in `docker-compose.yml`: `aus`. Er wird je Takt gelesen, wirkt aber erst nach einem Neustart des
+  Containers, weil Compose die Umgebung nur beim Start setzt.
+- **Was er nimmt:** nur Aufträge mit einem der Beitragskanäle oben und ohne Empfänger (leer oder `eigenes-profil`).
+  Aufträge an Menschen (E-Mail, WhatsApp, Telegram an eine Person, LinkedIn-Nachricht) oder ein Beitragskanal mit
+  Empfänger bleiben liegen. Sie gehen weiter über den Chat-Agenten und den Betreiber.
+- **Was entsteht:** ein Entwurf `pending` in `/freigaben`, über denselben Weg wie das Werkzeug
+  (`server.beitragsauftrag_uebernehmen`) mit allen Prüfungen: Sammelkontakt `LINKEDIN_POST_LEAD_ID`, Kanal bekannt und
+  verbunden, Grenzen des Kanals, Medienprüfung, Doppel-Thema. Freigeben und Senden bleiben beim Betreiber.
+- **Absage:** Fällt ein Auftrag durch, steht der Grund am Auftrag (`abgelehnt`), wie bei einer Absage durch das
+  Werkzeug. Er wird nicht erneut versucht. Nur wenn die Datenbank beim Anlegen nicht erreichbar war, bleibt der
+  Auftrag offen und der nächste Takt versucht ihn neu.
+- **Höchstens 5 Aufträge je Takt**, der Rest kommt im nächsten.
+- **Log:** nur die ersten acht Zeichen der Auftragsnummer und der Auftragskanal, nie Text, Thema oder Datei:
+
+      docker logs --since 10m sales-auftrag-bote | grep Versandauftrag
+
+- **Rechte:** dieselben wie das Werkzeug. `sales_app` ruft `marketing.versandauftraege_offen` und
+  `marketing.versandauftrag_erledigen` (SECURITY DEFINER, `GRANT EXECUTE ... TO sales_app` in Marketing-Migration
+043). Gebucht wird nur ein Auftrag, der noch `offen` ist; ein zweites Buchen liefert false. Der Bote meldet sich mit
+  derselben `SALES_DB_URL` an wie `sales-mcp`. Einen neuen Grant braucht es nicht.
+- **Nur Schema `sales`:** der Bote läuft nur für `sales` und `sales_test` (Stufe A). Weitere Läden übernehmen weiter
+  über den Chat.
+
+**Einschalten:** in der `.env` des Ladens `KANAL_UEBERNAHME=an` setzen, dann
+`docker compose up -d --no-deps auftrag-bote`. **Ausschalten:** den Wert entfernen oder auf `aus` setzen, dann
+denselben Befehl. Schon angelegte Entwürfe bleiben in `/freigaben` und werden dort verworfen.
+
 ## Wartelisten-Abgleich: vibemind.space → Kontakte (seit 13.11.2026)
 
 Wer sich auf vibemind.space auf die Warteliste setzt, soll als Kontakt mit dem Kennzeichen „Waitinglist“ hier

@@ -284,6 +284,77 @@ def test_ausnahme_wird_nicht_wiederholt_und_haelt_andere_nicht_auf(monkeypatch, 
     assert "RuntimeError" in caplog.text and "Geheimer" not in caplog.text
 
 
+# --- Im Auftrag-Boten --------------------------------------------------------------
+
+class _LeeresBuch:
+    def __init__(self):
+        self.ablaufen_aufrufe = 0
+
+    def ablaufen(self, q):
+        self.ablaufen_aufrufe += 1
+        return 0
+
+    def eigene(self, q, laden, staende):
+        return []
+
+
+@pytest.fixture
+def bote(monkeypatch):
+    import auftrag_bote as ab
+    buch = _LeeresBuch()
+    herz = []
+    monkeypatch.setattr(ab, "auftrag_buch", buch)
+    monkeypatch.setattr(ab.video_uebergabe, "nachholen", lambda *a, **kw: [])
+    monkeypatch.setattr(ab.fe, "herzschlag_schreiben",
+                        lambda erfolg, fehler, jetzt, schluessel=None: herz.append((erfolg, fehler)))
+    return ab, buch, herz
+
+
+def test_der_auftrag_bote_ruft_den_takt_je_durchgang(monkeypatch, bote):
+    ab, buch, herz = bote
+    q = echte_db([auftrag()])
+    monkeypatch.setattr(server, "_q", q)
+    zaehler = ab.durchgang(q)
+    # Die Zaehler des Boten bleiben, wie sie sind (test_auftrag_bote vergleicht sie genau).
+    assert zaehler == {"abgelaufen": 0, "entwuerfe": 0, "abgeschlossen": 0, "erinnert": 0}
+    assert [p[1] for p in _erledigt(q)] == ["angenommen"]
+    assert herz == [(True, None)] and buch.ablaufen_aufrufe == 1
+
+
+def test_der_auftrag_bote_ohne_schalter_fragt_keine_auftraege(monkeypatch, bote):
+    ab, _buch, herz = bote
+    monkeypatch.delenv(ku.SCHALTER)
+    q = echte_db([auftrag()])
+    monkeypatch.setattr(server, "_q", q)
+    ab.durchgang(q)
+    assert all("versandauftraege_offen" not in sql for sql, _ in q.aufrufe)
+    assert herz == [(True, None)]
+
+
+def test_ein_kaputter_takt_haelt_den_boten_nicht_auf(monkeypatch, bote, caplog):
+    ab, buch, herz = bote
+
+    def kaputt(q):
+        raise RuntimeError("Geheimer Beitragstext")
+    monkeypatch.setattr(ab.kanal_uebernahme, "takt", kaputt)
+    caplog.set_level(logging.INFO, logger="auftrag-bote")
+    ab.durchgang(verteiler([]))
+    assert buch.ablaufen_aufrufe == 1
+    assert herz == [(False, "Uebernahme.RuntimeError")]
+    assert "Geheimer" not in caplog.text
+
+
+def test_compose_gibt_den_schalter_nur_dem_auftrag_boten_mit_vorgabe_aus():
+    import pathlib
+    import yaml
+    wurzel = pathlib.Path(__file__).resolve().parents[2]
+    dienste = yaml.safe_load((wurzel / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    mit = {name for name, d in dienste.items()
+           if any(str(e).startswith(ku.SCHALTER + "=") for e in (d.get("environment") or []))}
+    assert mit == {"auftrag-bote"}
+    assert f"{ku.SCHALTER}=${{{ku.SCHALTER}:-aus}}" in dienste["auftrag-bote"]["environment"]
+
+
 # --- Hoechstens 5 je Takt --------------------------------------------------------
 
 def test_hoechstens_fuenf_je_takt_der_rest_im_naechsten(monkeypatch):

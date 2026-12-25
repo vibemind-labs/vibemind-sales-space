@@ -157,7 +157,7 @@ Vorlagen: `.env.example`, `tailscale-admin.env.example`, `deploy/laeden/beispiel
 
 ## Verhältnis zu VibeMind Marketing
 
-sales-claw ist der einzige Versandweg für VibeMind Marketing (Betreiber-Entscheidung vom 2026-09-12). Marketing legt Aufträge in `marketing.versandauftraege` ab; sales-claw macht daraus je Auftrag höchstens einen Entwurf, der durch dieselben Freigabe-Schranken läuft wie jeder andere (`sales-mcp/lead_fluss.py`, die `versandauftraege`-Werkzeuge in `sales-mcp/server.py`).
+sales-claw ist der einzige Versandweg für VibeMind Marketing (Betreiber-Entscheidung vom 2026-09-12). Marketing legt Aufträge in `marketing.versandauftraege` ab; sales-claw macht daraus je Auftrag höchstens einen Entwurf, der durch dieselben Freigabe-Schranken läuft wie jeder andere (`sales-mcp/lead_fluss.py`, die `versandauftraege`-Werkzeuge in `sales-mcp/server.py`). Beiträge aufs eigene Profil (`<kanal>_post`) kann der Auftrag-Bote mit `KANAL_UEBERNAHME=an` je Takt selbst übernehmen, Aufträge an Menschen bleiben beim Chat-Agenten (`sales-mcp/kanal_uebernahme.py`, Runbook „Übernahme-Takt“).
 
 Die Marketing-Seiten der UI sprechen über `sales-mcp/marketing_pult.py` mit dem Marketing-Pult (`MARKETING_PULT_URL`, `MARKETING_PULT_KEY`). Auf der Zielmaschine aktualisiert `deploy/marketing-aktualisieren.sh` einen Sparse-Checkout des Marketing-Spaces, `deploy/systemd/marketing-api.service` betreibt ihn.
 

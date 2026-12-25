@@ -141,6 +141,16 @@ def _kein_echtes_auftragsbuch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _kein_echter_uebernahme_takt(monkeypatch):
+    """Uebernahme-Takt (25.12.2026): marketing.versandauftraege kennt kein sales_test. Stuende
+    KANAL_UEBERNAHME=an in der echten .env (Runbook: `--env-file .env`), buchte jeder Bote-Durchgang
+    der Suite ECHTE Marketing-Auftraege als angenommen oder abgesagt. Der Schalter ist deshalb im Test
+    aus; tests/test_kanal_uebernahme.py setzt ihn selbst. Wache: tests/test_testsperre.py."""
+    monkeypatch.delenv("KANAL_UEBERNAHME", raising=False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _keine_echte_anmeldung(monkeypatch):
     """Mit `--env-file .env` ist die echte UI_SESSION_SECRET gesetzt, und
     jede Seite im Test antwortete mit der Umleitung auf /login (gefunden

@@ -44,6 +44,14 @@ def test_suite_sieht_keine_echten_google_meet_zugangsdaten():
     assert _gesetzt(namen, konferenz.konfiguration()[1:]) == []
 
 
+def test_uebernahme_takt_ist_im_test_aus():
+    """marketing.versandauftraege kennt kein sales_test: mit dem Schalter aus der echten .env
+    buchte ein Bote-Durchgang echte Marketing-Auftraege. conftest nimmt ihn heraus."""
+    import kanal_uebernahme
+    assert "KANAL_UEBERNAHME" not in os.environ
+    assert kanal_uebernahme.eingeschaltet() is False
+
+
 def test_auftrag_bote_erreicht_im_test_kein_echtes_auftragsbuch():
     """Das Auftragsbuch kennt kein sales_test: ein Durchgang mit dem echten Pool
     schaltete echte Auftraege des Ladens `sales` weiter. conftest sperrt es."""
