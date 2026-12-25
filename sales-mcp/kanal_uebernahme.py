@@ -28,6 +28,8 @@ Zeichen der Auftragsnummer und der Auftragskanal - nie Text, Thema, Empfaenger o
 import logging
 import os
 
+import psycopg
+
 import lead_fluss
 import server
 
@@ -42,6 +44,23 @@ EIGENES_PROFIL = ("", "eigenes-profil")
 # "verteiler:<firma>:<art>:<kennung>" (Verteiler in Marketing).
 QUELLE_VORSAETZE = ("marketing-oberflaeche", "verteiler")
 _NICHT_NOCHMAL: set[str] = set()  # in diesem Prozess schon versucht (angelegt, abgesagt, Ausnahme)
+
+
+VERBINDUNGSFEHLER = (psycopg.OperationalError, psycopg.InterfaceError)
+AUSNAHME_GRUND = "Interner Fehler bei der Übernahme ohne Chat ({typ}) – bitte im Chat prüfen."
+
+
+def _ausnahme_absagen(q, aid: str, e: Exception) -> bool:
+    """Eine andere Ausnahme: den Auftrag einmal absagen, Grund nur mit dem Typnamen. -> False, wenn dabei die
+    Datenbank wegbrach (dann Schluss fuer diesen Takt)."""
+    try:
+        lead_fluss.versandauftrag_erledigen(q, aid, "abgelehnt", "", AUSNAHME_GRUND.format(typ=type(e).__name__))
+    except VERBINDUNGSFEHLER as weg:
+        LOG.warning("Versandauftrag %s: Absage nicht gebucht (%s)", aid[:8], type(weg).__name__)
+        return False
+    except Exception as anders:  # noqa: BLE001
+        LOG.error("Versandauftrag %s: Absage nicht gebucht (%s)", aid[:8], type(anders).__name__)
+    return True
 
 
 def eingeschaltet() -> bool:
@@ -77,19 +96,30 @@ def takt(q) -> dict:
     firma = eigene_firma()
     if not eingeschaltet() or not firma:
         return zaehler
-    for auftrag in lead_fluss.versandauftraege_offen(q, LESEN_HOECHSTENS):
+    for auftrag in lead_fluss.beitragsauftraege_offen(q, firma, LESEN_HOECHSTENS):
         if sum(zaehler.values()) >= HOECHSTENS_JE_TAKT:
             break
         aid = str(auftrag.get("id") or "")
+        # Zweite Pruefung in Python, falls die SQL-Seite einmal weiter wird als gedacht.
         if not aid or aid in _NICHT_NOCHMAL or not eigener_beitrag(auftrag, firma):
             continue
         kanal = str(auftrag.get("kanal") or "").strip()
         _NICHT_NOCHMAL.add(aid)
         try:
             out = server.beitragsauftrag_uebernehmen(auftrag, vom_takt=True)
-        except Exception as e:  # noqa: BLE001 - nur der Typ ins Log, nie der Text
+        except VERBINDUNGSFEHLER as e:
+            # Datenbank weg: der Auftrag bleibt offen (in der Anlege-Anweisung ist nichts gebucht), Schluss fuer
+            # diesen Takt; der naechste versucht ihn neu.
+            zaehler["offen"] += 1
+            _NICHT_NOCHMAL.discard(aid)
+            LOG.warning("Versandauftrag %s auf %s: Datenbank nicht erreichbar (%s), bleibt offen", aid[:8], kanal,
+                        type(e).__name__)
+            break
+        except Exception as e:  # noqa: BLE001 - nur der Typ ins Log und in den Grund, nie der Text
             zaehler["fehler"] += 1
             LOG.error("Versandauftrag %s auf %s: %s", aid[:8], kanal, type(e).__name__)
+            if not _ausnahme_absagen(q, aid, e):
+                break
             continue
         if out.get("draft_id"):
             zaehler["angelegt"] += 1
@@ -100,11 +130,6 @@ def takt(q) -> dict:
         elif out.get("vergeben"):
             zaehler["vergeben"] += 1
             LOG.info("Versandauftrag %s auf %s: schon anderweitig uebernommen", aid[:8], kanal)
-            continue
-        else:
-            zaehler["offen"] += 1
-            _NICHT_NOCHMAL.discard(aid)              # Datenbankausfall: naechster Takt versucht neu
-            LOG.warning("Versandauftrag %s auf %s: Datenbank nicht erreichbar, bleibt offen", aid[:8], kanal)
             continue
         if not out.get("auftrag_erledigt"):
             LOG.warning("Versandauftrag %s: Buchung am Auftrag nicht bestaetigt, kein neuer Versuch", aid[:8])

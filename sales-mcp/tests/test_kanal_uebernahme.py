@@ -115,7 +115,17 @@ class NachgebauteDB:
     def __call__(self, sql, params=()):
         self.aufrufe.append((sql, params))
         if "versandauftraege_offen" in sql:
-            return [a for a in self.offene if self._offen(a["id"])][: params[0]]
+            # Wie Postgres: die Marketing-Funktion kappt INNEN (aelteste zuerst, hoechstens 100), der Filter des Takts
+            # (lead_fluss.beitragsauftraege_offen) wirkt erst danach.
+            zeilen = [a for a in self.offene if self._offen(a["id"])][: min(params[0], 100)]
+            if "split_part" in sql:
+                _limit, kanaele, firma = params
+                zeilen = [a for a in zeilen if a["kanal"] in kanaele
+                          and (a["empfaenger"] or "").strip().lower() in ("", "eigenes-profil")
+                          and (a.get("quelle") or "").split(":")[0] in ("marketing-oberflaeche", "verteiler")
+                          and ((a.get("quelle") or "").split(":") + ["", "", "", ""])[1] == firma
+                          and all(((a.get("quelle") or "").split(":") + ["", "", "", ""])[2:4])]
+            return zeilen
         if "with buchung" in sql:
             aid, did, did2, lead, kanal, betreff, text, media, thema = params
             assert did == did2
@@ -385,6 +395,99 @@ def test_anlegen_und_buchen_ist_eine_anweisung(monkeypatch):
     assert [s for s, _ in db.aufrufe if "versandauftrag_erledigen" in s] == [sql]
 
 
+# --- Vorfilter in SQL und Fehlerklassen (Behebungsrunde 4) --------------------------
+
+def test_offene_auftraege_werden_schon_in_sql_gefiltert(monkeypatch):
+    db = NachgebauteDB([auftrag()])
+    _takt(monkeypatch, db)
+    sql, params = db.aufrufe[0]
+    assert "from marketing.versandauftraege_offen(%s)" in sql
+    assert "kanal = any(%s)" in sql and "lower(btrim(coalesce(empfaenger, ''))) in ('', 'eigenes-profil')" in sql
+    assert "split_part(quelle, ':', 1) in ('marketing-oberflaeche', 'verteiler')" in sql
+    assert "split_part(quelle, ':', 2) = %s" in sql
+    assert params == (ku.LESEN_HOECHSTENS, sorted(lead_fluss.POST_KANAL), FIRMA)
+    # Texte fremder Auftraege erreichen den Takt nicht mehr.
+    assert "from marketing.versandauftraege " not in sql
+
+
+def test_fremde_und_menschen_davor_verdecken_den_beitrag_nicht(monkeypatch):
+    offene = [auftrag(i, kanal="email", empfaenger="x@beispiel.test") for i in range(50)]
+    offene += [auftrag(100 + i, quelle="verteiler:fremdefirma:bild:k") for i in range(49)]
+    offene.append(auftrag(999))
+    db = NachgebauteDB(offene)
+    assert _takt(monkeypatch, db)["angelegt"] == 1
+    assert [e[0] for e in db.erledigt] == [auftrag(999)["id"]]
+
+
+def test_grenze_der_marketing_funktion_bleibt(monkeypatch):
+    """Bekannte Grenze, kein Ziel: marketing.versandauftraege_offen kappt innen bei 100 (Migration 043). Liegen 100
+    aeltere offene Auftraege anderer davor, sieht der Takt den Beitrag nicht. Abhilfe braucht eine Marketing-Funktion
+    mit Filter (Bericht, Behebungsrunde 4)."""
+    offene = [auftrag(i, kanal="email", empfaenger="x@beispiel.test") for i in range(100)]
+    offene.append(auftrag(999))
+    db = NachgebauteDB(offene)
+    assert _takt(monkeypatch, db)["angelegt"] == 0
+
+
+@pytest.mark.parametrize("fehler", [psycopg.OperationalError("weg"), psycopg.InterfaceError("zu")])
+def test_verbindungsfehler_laesst_offen_und_beendet_den_takt(monkeypatch, fehler):
+    db = NachgebauteDB([auftrag(1), auftrag(2)])
+    rufe = []
+    echt = server.beitragsauftrag_uebernehmen
+
+    def wirft(a, **kw):
+        rufe.append(a["id"])
+        raise fehler
+    monkeypatch.setattr(server, "beitragsauftrag_uebernehmen", wirft)
+    zaehler = _takt(monkeypatch, db)
+    assert zaehler["offen"] == 1 and rufe == [auftrag(1)["id"]]      # Auftrag 2 nicht mehr versucht
+    assert db.erledigt == []
+    monkeypatch.setattr(server, "beitragsauftrag_uebernehmen", echt)
+    assert _takt(monkeypatch, db)["angelegt"] == 2                   # naechster Takt (gleicher Prozess) versucht neu
+
+
+def test_verbindungsfehler_beim_anlegen_wird_nicht_als_absage_gebucht(monkeypatch):
+    """Die Werkzeuge werden ungeschuetzt gerufen: ein Ausfall kommt als Ausnahme an, nicht als Absage-Text."""
+    db = NachgebauteDB([auftrag(1), auftrag(2)], buchung_wirft=True)
+    zaehler = _takt(monkeypatch, db)
+    assert zaehler["offen"] == 1 and zaehler["abgesagt"] == 0
+    assert db.erledigt == [] and db.drafts == []
+    assert sum("with buchung" in sql for sql, _ in db.aufrufe) == 1    # nach dem Ausfall Schluss
+    db.buchung_wirft = False
+    assert _takt(monkeypatch, db)["angelegt"] == 2
+
+
+def test_andere_ausnahme_wird_einmal_mit_typname_abgesagt_und_es_geht_weiter(monkeypatch, caplog):
+    db = NachgebauteDB([auftrag(1), auftrag(2)])
+    echt = server.beitragsauftrag_uebernehmen
+
+    def wirft_einmal(a, **kw):
+        if a["id"] == auftrag(1)["id"]:
+            raise KeyError("Geheimer Beitragstext 1")
+        return echt(a, **kw)
+    monkeypatch.setattr(server, "beitragsauftrag_uebernehmen", wirft_einmal)
+    caplog.set_level(logging.INFO, logger="auftrag-bote")
+    zaehler = _takt(monkeypatch, db)
+    assert zaehler["fehler"] == 1 and zaehler["angelegt"] == 1
+    absage = [e for e in db.erledigt if e[0] == auftrag(1)["id"]]
+    assert len(absage) == 1 and absage[0][1] == "abgelehnt"
+    assert "KeyError" in absage[0][3] and "Geheim" not in absage[0][3]
+    assert "Geheim" not in caplog.text
+    _takt(monkeypatch, db)
+    assert len([e for e in db.erledigt if e[0] == auftrag(1)["id"]]) == 1
+
+
+def test_takt_ruft_die_werkzeuge_ungeschuetzt_das_werkzeug_bleibt_geschuetzt(monkeypatch):
+    """Im Takt kommt jede Datenbank-Ausnahme als Ausnahme an (Fehlerklassen); das Chat-Werkzeug antwortet wie immer
+    mit der Meldung von _gesichert."""
+    db = NachgebauteDB([auftrag()], buchung_wirft=True)
+    monkeypatch.setattr(server, "_q", db)
+    with pytest.raises(psycopg.OperationalError):
+        server.beitragsauftrag_uebernehmen(auftrag(), vom_takt=True)
+    out = json.loads(server.versandauftrag_uebernehmen(auftrag()["id"]))
+    assert db.drafts == [] and out["grund"] == server.DB_FEHLER         # Werkzeug: wie bisher
+
+
 # --- Ergebnis ist immer ein wartender Entwurf -----------------------------------
 
 def _nur_pending(q):
@@ -622,7 +725,7 @@ def test_fremde_auftraege_zaehlen_nicht_zur_grenze(monkeypatch):
     q = echte_db(offene)
     assert _takt(monkeypatch, q)["angelegt"] == 1
     lesen = [p for sql, p in q.aufrufe if "versandauftraege_offen" in sql]
-    assert lesen == [(ku.LESEN_HOECHSTENS,)]
+    assert lesen == [(ku.LESEN_HOECHSTENS, sorted(lead_fluss.POST_KANAL), FIRMA)]
 
 
 def test_log_nennt_nur_kennung_und_kanal(monkeypatch, caplog):

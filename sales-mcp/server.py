@@ -21,6 +21,7 @@ angeschrieben" ist eine Rechtsfrage (UWG), keine Stilfrage.
 """
 import contextlib
 import contextvars
+import inspect
 import functools
 import logging
 import json
@@ -10846,9 +10847,12 @@ def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
     Entwurf).
 
     `vom_takt` (nur der Uebernahme-Takt): Medien nur aus dem Ordner der
-    erzeugten Medien (medien.nur_erzeugt), sonst Absage NUR_ERZEUGTE_MEDIEN;
-    bei einem Datenbankausfall bleibt der Auftrag ungebucht offen:
-    {"offen": True, "grund": "Datenbank"}."""
+    erzeugten Medien (medien.nur_erzeugt), sonst Absage NUR_ERZEUGTE_MEDIEN.
+    Die Werkzeuge laufen dann OHNE _gesichert: jede Datenbank-Ausnahme kommt
+    als Ausnahme beim Takt an, der nach Fehlerklasse entscheidet (offen
+    lassen oder einmal absagen) - nie wird ein Ausfall zum Absage-Text."""
+    zum_linkedin = inspect.unwrap(post_entwurf_erstellen) if vom_takt else post_entwurf_erstellen
+    zum_kanal = inspect.unwrap(kanal_post_entwurf) if vom_takt else kanal_post_entwurf
     auftrag_id = str(auftrag.get("id") or "")
     kanal = (auftrag.get("kanal") or "").strip()
     text = auftrag.get("nachricht") or ""
@@ -10861,19 +10865,17 @@ def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
     # wenn Werkzeug und Takt gleichzeitig denselben Auftrag nehmen.
     with _mit_buchung(auftrag_id):
         if ziel == "linkedin":
-            out = json.loads(post_entwurf_erstellen(betreff, text, medien_datei=datei))
+            out = json.loads(zum_linkedin(betreff, text, medien_datei=datei))
         else:
             # Kennt die Registry das Ziel nicht, sagt kanal_post_entwurf selbst ab.
             info = kanaele.KANAELE.get(ziel)
-            out = json.loads(kanal_post_entwurf(
+            out = json.loads(zum_kanal(
                 ziel, betreff, text,
                 titel=betreff if info is not None and info.titel_pflicht else "",
                 medien_dateien=datei))
     if out.get("vergeben"):
         return {"vergeben": True, "grund": AUFTRAG_NICHT_MEHR_OFFEN}
     if "fehler" in out:
-        if vom_takt and out["fehler"] == DB_FEHLER:
-            return {"offen": True, "grund": "Datenbank"}
         return _auftrag_absage_buchen(auftrag_id, out["fehler"])
     return {"draft_id": out["draft_id"], "status": out["status"],
             "kanal": kanal, "auftrag_erledigt": True,

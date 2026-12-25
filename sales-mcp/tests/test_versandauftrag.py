@@ -21,6 +21,8 @@ os.environ["SALES_DB_SCHEMA"] = "sales_test"
 os.environ.setdefault("SALES_DB_URL", "postgresql://x:y@127.0.0.1:1/x")
 
 import lead_fluss  # noqa: E402
+import psycopg  # noqa: E402
+import pytest  # noqa: E402
 import server  # noqa: E402
 
 
@@ -501,16 +503,19 @@ def test_beitragsauftrag_ohne_registry_eintrag_wird_abgesagt_statt_zu_werfen(mon
     assert erledigt[1] == "abgelehnt"
 
 
-def test_beitragsauftrag_laesst_ihn_bei_db_ausfall_auf_wunsch_offen(monkeypatch):
+def test_beitragsauftrag_reicht_db_ausfall_im_takt_als_ausnahme_weiter(monkeypatch):
     """Nur fuer den Takt: ein Datenbankausfall ist kein Grund, den Auftrag fuer
-    immer abzusagen. Das Werkzeug bleibt beim alten Verhalten."""
-    _kanal_post_faelschen(monkeypatch, {"fehler": server.DB_FEHLER})
+    immer abzusagen - er kommt als Ausnahme an, der Takt laesst offen
+    (Behebungsrunde 4). Das Werkzeug bleibt beim alten Verhalten."""
+    def wirft(*a, **kw):
+        raise psycopg.OperationalError("weg")
+    monkeypatch.setattr(server, "kanal_post_entwurf", server._gesichert(wirft))
     auftrag = {**AUFTRAG, "kanal": "bluesky_post", "empfaenger": ""}
     q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
     monkeypatch.setattr(server, "_q", q)
 
-    out = server.beitragsauftrag_uebernehmen(auftrag, vom_takt=True)
-    assert out == {"offen": True, "grund": "Datenbank"}
+    with pytest.raises(psycopg.OperationalError):
+        server.beitragsauftrag_uebernehmen(auftrag, vom_takt=True)
     assert all("versandauftrag_erledigen" not in sql for sql, _ in q.aufrufe)
 
     out = server.beitragsauftrag_uebernehmen(auftrag)

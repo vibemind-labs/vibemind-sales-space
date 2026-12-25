@@ -4522,9 +4522,16 @@ Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`market
   `offen` gebucht, nur dann entsteht der Entwurf; scheitert etwas, ist beides zurückgerollt. Nimmt das Werkzeug
   denselben Auftrag zeitgleich, entsteht beim zweiten kein Entwurf („nicht mehr offen“).
 - **Absage:** Fällt ein Auftrag durch, steht der Grund am Auftrag (`abgelehnt`), wie bei einer Absage durch das
-  Werkzeug. Er wird nicht erneut versucht. Nur wenn die Datenbank beim Anlegen nicht erreichbar war, bleibt der
-  Auftrag offen und der nächste Takt versucht ihn neu.
-- **Höchstens 5 Aufträge je Takt**, der Rest kommt im nächsten.
+  Werkzeug. Er wird nicht erneut versucht. Ist die Datenbank weg (`OperationalError`, `InterfaceError`), bleibt der
+  Auftrag offen, der Takt endet, der nächste versucht ihn neu. Jede andere Ausnahme sagt den Auftrag einmal ab, der
+  Grund nennt nur den Typ („Interner Fehler bei der Übernahme ohne Chat (KeyError) …“), dann geht es mit dem nächsten
+  weiter.
+- **Höchstens 5 Aufträge je Takt**, der Rest kommt im nächsten. Gelesen wird schon in SQL gefiltert
+  (`lead_fluss.beitragsauftraege_offen`: Beitragskanal, ohne Empfänger, eigene Firma in `quelle`). **Grenze:**
+  `marketing.versandauftraege_offen` kappt innen bei den 100 ältesten offenen Aufträgen, der Filter wirkt danach.
+  Liegen 100 ältere offene Aufträge anderer davor (etwa liegen gebliebene E-Mails), sieht der Takt die eigenen
+  Beiträge erst, wenn jene erledigt sind. Ganz beheben ließe sich das nur mit einer Marketing-Funktion, die selbst
+  filtert.
 - **Log:** nur die ersten acht Zeichen der Auftragsnummer und der Auftragskanal, nie Text, Thema oder Datei:
 
       docker logs --since 10m sales-auftrag-bote | grep Versandauftrag
