@@ -212,11 +212,10 @@ def _steht_genau_in(ordner: str, name: str) -> bool:
 
 
 def _steht_in_irgendeiner_schreibweise(ordner: str, name: str) -> bool:
-    try:
-        gefaltet = name.casefold()
-        return any(n.casefold() == gefaltet for n in os.listdir(ordner))
-    except OSError:
-        return False
+    """Steht der Name in irgendeiner Schreibweise im Ordner? Ein OSError (Ordner unlesbar) geht an den Aufrufer:
+    hier hiesse False „steht nicht dort“ und waere fail-open (Behebungsrunde 10); nur_erzeugt lehnt dann ab."""
+    gefaltet = name.casefold()
+    return any(n.casefold() == gefaltet for n in os.listdir(ordner))
 
 
 def nur_erzeugt(name: str, herkunft: str | None = None) -> bool:
@@ -578,10 +577,20 @@ def entfernen_nach_gescheiterter_herkunft(basis: str, ordner: str) -> None:
         pass
 
 
+# Nur zum ABWEISEN, ohne Ruecksicht auf Gross/Klein (Behebungsrunde 10). Zum Erkennen (Anzeige, Zuordnung) bleiben
+# die genauen Muster oben in Gebrauch. Werkbank, Higgsfield, Angebot und intern sind schon locker.
+_ENTWURF_LOCKER = re.compile(r"gs-[0-9a-f]{12}\.jpg", re.IGNORECASE | re.ASCII)
+_MAILSTUECK_LOCKER = re.compile(r"ms-[0-9a-f]{8}-[0-9]{1,6}-[0-9]{2,3}(?:-[0-9]{1,3})?\.jpg", re.IGNORECASE | re.ASCII)
+_REEL_LOCKER = re.compile(r"vid-[0-9a-f]{8}-[a-z0-9-]{1,40}\.(?:jpg|mp4)", re.IGNORECASE | re.ASCII)
+
+
 def geschuetzter_name(basis: str) -> bool:
-    """Ein Name, an dem eine Schutzpruefung haengt (verborgen: kein Medium, intern: nie an Kunden). Wer so eine Datei
-    von Menschen oder aus dem Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die Pruefung aushebeln."""
-    return verborgen(basis) or intern(basis)
+    """Ein Name, an dem eine Schutzpruefung haengt (verborgen: kein Medium, intern: nie an Kunden), in jeder
+    Schreibweise. Wer so eine Datei von Menschen oder aus dem Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die
+    Pruefung aushebeln."""
+    b = basis or ""
+    return (verborgen(b) or intern(b) or bool(_ENTWURF_LOCKER.fullmatch(b))
+            or bool(_MAILSTUECK_LOCKER.fullmatch(b)) or bool(_REEL_LOCKER.fullmatch(b)))
 
 
 def reservierter_name(basis: str) -> bool:

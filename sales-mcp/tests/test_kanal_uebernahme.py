@@ -402,7 +402,7 @@ def test_nur_erzeugt(name, erwartet):
 # --- Namen erzeugter Stuecke nicht von aussen (Behebungsrunde 8) ------------------------
 
 @pytest.mark.parametrize("name", ["vid-0123abcd.mp4", "VID-0123ABCD.MP4", "Vid-0123abcd.mp4",
-                                  "VID-0123ABCD-HERBST.MP4", "ms-0123abcd-1.jpg"])
+                                  "ms-0123abcd-1.jpg"])
 def test_ablegen_vergibt_nie_einen_reservierten_namen(name):
     """Auch nicht ueber das Zaehler-Suffix (ms-...-1 -> ms-...-1-10 waere ein Bildstueck) und in keiner
     Schreibweise (Behebungsrunde 9)."""
@@ -417,7 +417,10 @@ def test_ablegen_vergibt_nie_einen_reservierten_namen(name):
 
 @pytest.mark.parametrize("name", ["terminkarte-x.pdf", "TERMINKARTE-x.pdf", "muster-v-f1-r2.pdf",
                                   "gs-0123456789ab.jpg", "vid-0123abcd-herbst.mp4", "wb-0123abcd-video-f2.mp4",
-                                  "Wb-0123abcd-Video-F2.mp4"])
+                                  "Wb-0123abcd-Video-F2.mp4",
+                                  # Behebungsrunde 10: jedes System-Muster auch in Grossbuchstaben
+                                  "GS-0123456789AB.JPG", "MS-0123ABCD-1-12.JPG", "VID-0123ABCD-HERBST.JPG",
+                                  "VID-0123ABCD-HERBST.MP4"])
 def test_ablegen_waescht_keinen_geschuetzten_namen(name):
     """Kein Vorsatz fuer interne oder verborgene Namen - sonst fiele ihre Schutzpruefung weg (Behebungsrunde 9)."""
     import medien
@@ -468,6 +471,32 @@ def test_menschen_ordner_in_anderer_schreibweise_schlaegt_den_takt(monkeypatch):
     _datei(medien.ERZEUGT_VERZEICHNIS, REEL)
     _datei(medien.MEDIA_VERZEICHNIS, REEL.upper())
     assert not medien.nur_erzeugt(REEL)
+
+
+def test_unlesbarer_menschen_ordner_fuehrt_zur_ablehnung(monkeypatch):
+    """Fail-closed (Behebungsrunde 10): wirft os.listdir, gilt die Datei nicht als erzeugt."""
+    import medien
+    _datei(medien.ERZEUGT_VERZEICHNIS, REEL)
+    assert medien.nur_erzeugt(REEL)
+    echt = os.listdir
+
+    def wirft(ordner):
+        if os.path.normcase(os.path.abspath(ordner)) == os.path.normcase(os.path.abspath(medien.wurzel())):
+            raise PermissionError("unlesbar")
+        return echt(ordner)
+    monkeypatch.setattr(medien.os, "listdir", wirft)
+    assert not medien.nur_erzeugt(REEL)
+
+
+@pytest.mark.parametrize("name", ["GS-0123456789AB.JPG", "MS-0123ABCD-1-12.JPG", "VID-0123ABCD-HERBST.JPG",
+                                  "VID-0123ABCD-HERBST.MP4", "Gs-0123456789ab.jpg"])
+def test_chat_uebernahme_weist_system_muster_in_jeder_schreibweise_ab(monkeypatch, name):
+    import medien
+    _chat_eingang(monkeypatch, name)
+    monkeypatch.setattr(server, "medien_meta_setzen", lambda *a, **kw: None)
+    out = json.loads(inspect.unwrap(server.medien_aus_chat_uebernehmen)("/chat-eingang/" + name))
+    assert "reservierter Name" in out["fehler"]
+    assert _erzeugt_leer()
 
 
 def test_ablegen_aendert_gewoehnliche_namen_nicht():
