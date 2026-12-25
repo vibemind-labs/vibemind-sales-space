@@ -21,6 +21,8 @@ os.environ["SALES_DB_SCHEMA"] = "sales_test"
 os.environ.setdefault("SALES_DB_URL", "postgresql://x:y@127.0.0.1:1/x")
 
 import lead_fluss  # noqa: E402
+import psycopg  # noqa: E402
+import pytest  # noqa: E402
 import server  # noqa: E402
 
 
@@ -336,12 +338,15 @@ def test_postkanaele_sind_eine_zuordnung():
     assert set(lead_fluss.POST_KANAL.values()) - {"linkedin"} == set(kanaele.KANAELE)
 
 
-def _kanal_post_faelschen(monkeypatch, antwort=None):
+def _kanal_post_faelschen(monkeypatch, antwort=None, buchungen=None):
+    """`buchungen`: Liste, in die der Auftrag kommt, den der Aufruf mitbuchen soll (server._BUCHUNG)."""
     gesehen = []
 
     def falscher_kanal_post(kanal, thema, text, titel="", medien_dateien="",
                             trotzdem=False):
         gesehen.append((kanal, thema, text, titel, medien_dateien))
+        if buchungen is not None:
+            buchungen.append(server._BUCHUNG.get())
         return json.dumps(antwort or {"draft_id": "d-k", "status": "pending"})
 
     def kein_linkedin(*a, **kw):
@@ -355,7 +360,8 @@ def _kanal_post_faelschen(monkeypatch, antwort=None):
 
 
 def test_bluesky_auftrag_geht_an_kanal_post_entwurf(monkeypatch):
-    gesehen = _kanal_post_faelschen(monkeypatch)
+    buchungen = []
+    gesehen = _kanal_post_faelschen(monkeypatch, buchungen=buchungen)
     auftrag = {**AUFTRAG, "kanal": "bluesky_post", "empfaenger": "",
                "betreff": "Herbst", "nachricht": "Hallo", "medien_datei": ""}
     q = verteiler([_offene(auftrag),
@@ -365,9 +371,23 @@ def test_bluesky_auftrag_geht_an_kanal_post_entwurf(monkeypatch):
     out = json.loads(server.versandauftrag_uebernehmen("a-1"))
     assert gesehen == [("bluesky", "Herbst", "Hallo", "", "")]
     assert out["draft_id"] == "d-k" and out["kanal"] == "bluesky_post"
-    erledigt = [p for sql, p in q.aufrufe if "versandauftrag_erledigen" in sql][0]
-    assert erledigt[1] == "angenommen" and erledigt[2] == "d-k"
+    # Gebucht wird in derselben Anweisung wie das Anlegen (Behebungsrunde 3): der Aufruf lief mit dem Auftrag.
+    assert buchungen == ["a-1"] and out["auftrag_erledigt"] is True
+    assert server._BUCHUNG.get() is None                        # danach wieder aus
+    assert all("versandauftrag_erledigen" not in sql for sql, _ in q.aufrufe)
     assert all("from leads" not in sql for sql, _ in q.aufrufe)
+
+
+def test_beitrag_einfuegen_ohne_auftrag_ist_ein_schlichtes_insert(monkeypatch):
+    """Das Werkzeug kanal_post_entwurf allein (ohne Auftrag) bucht nichts."""
+    q = verteiler([("insert into drafts", [{"id": "d-1", "status": "pending"}])])
+    monkeypatch.setattr(server, "_q", q)
+    assert server._beitrag_einfuegen("l", "bluesky", "b", "t", None, "th") == [{"id": "d-1", "status": "pending"}]
+    assert "versandauftrag_erledigen" not in q.aufrufe[0][0]
+    with server._mit_buchung("a-1"):
+        server._beitrag_einfuegen("l", "bluesky", "b", "t", None, "th")
+    sql, params = q.aufrufe[1]
+    assert "with buchung as materialized" in sql and params[0] == "a-1" and params[1] == params[2]
 
 
 def test_devto_auftrag_betreff_wird_titel(monkeypatch):
@@ -436,6 +456,70 @@ def test_linkedin_post_bleibt_beim_alten_weg(monkeypatch):
     out = json.loads(server.versandauftrag_uebernehmen("a-1"))
     assert out["draft_id"] == "d-post"
     assert gerufen == ["Warum bAV"]
+
+
+# --- Gemeinsame Uebernahme fuer Werkzeug und Uebernahme-Takt (25.12.2026) ---
+
+def test_beitragsauftrag_uebernehmen_ist_eine_schlichte_funktion(monkeypatch):
+    """Werkzeug und Uebernahme-Takt rufen dieselbe Funktion: sie nimmt den
+    schon gelesenen Auftrag, liest die offene Liste nicht neu und ist kein
+    Werkzeug des Agenten."""
+    gesehen = _kanal_post_faelschen(monkeypatch)
+    auftrag = {**AUFTRAG, "kanal": "mastodon_post", "empfaenger": "",
+               "betreff": "Herbst", "nachricht": "Hallo"}
+    q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    out = server.beitragsauftrag_uebernehmen(auftrag)
+    assert gesehen == [("mastodon", "Herbst", "Hallo", "", "")]
+    assert out["draft_id"] == "d-k" and out["status"] == "pending"
+    assert out["kanal"] == "mastodon_post" and out["auftrag_erledigt"] is True
+    assert all("versandauftraege_offen" not in sql for sql, _ in q.aufrufe)
+    assert "beitragsauftrag_uebernehmen" not in {w.__name__ for w in server.WERKZEUGE}
+
+
+def test_beitragsauftrag_absage_meldet_ob_sie_gebucht_ist(monkeypatch):
+    grund = "Kanal Discord ist noch nicht verbunden – es entsteht kein Entwurf."
+    _kanal_post_faelschen(monkeypatch, {"fehler": grund})
+    auftrag = {**AUFTRAG, "kanal": "discord_post", "empfaenger": ""}
+    q = verteiler([("versandauftrag_erledigen", [{"ok": False}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    out = server.beitragsauftrag_uebernehmen(auftrag)
+    assert out == {"abgelehnt": True, "grund": grund, "auftrag_erledigt": False}
+
+
+def test_beitragsauftrag_ohne_registry_eintrag_wird_abgesagt_statt_zu_werfen(monkeypatch):
+    """Ein Auftragskanal, dessen Ziel die Kanal-Registry nicht kennt, ging
+    bisher mit KeyError unter. Jetzt sagt kanal_post_entwurf selbst ab."""
+    monkeypatch.setitem(lead_fluss.POST_KANAL, "tiktok_post", "tiktok")
+    q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    out = server.beitragsauftrag_uebernehmen({**AUFTRAG, "kanal": "tiktok_post", "empfaenger": ""})
+    assert out["abgelehnt"] is True
+    assert "Unbekannter Beitragskanal" in out["grund"]
+    erledigt = [p for sql, p in q.aufrufe if "versandauftrag_erledigen" in sql][0]
+    assert erledigt[1] == "abgelehnt"
+
+
+def test_beitragsauftrag_reicht_db_ausfall_im_takt_als_ausnahme_weiter(monkeypatch):
+    """Nur fuer den Takt: ein Datenbankausfall ist kein Grund, den Auftrag fuer
+    immer abzusagen - er kommt als Ausnahme an, der Takt laesst offen
+    (Behebungsrunde 4). Das Werkzeug bleibt beim alten Verhalten."""
+    def wirft(*a, **kw):
+        raise psycopg.OperationalError("weg")
+    monkeypatch.setattr(server, "kanal_post_entwurf", server._gesichert(wirft))
+    auftrag = {**AUFTRAG, "kanal": "bluesky_post", "empfaenger": ""}
+    q = verteiler([("versandauftrag_erledigen", [{"ok": True}])])
+    monkeypatch.setattr(server, "_q", q)
+
+    with pytest.raises(psycopg.OperationalError):
+        server.beitragsauftrag_uebernehmen(auftrag, vom_takt=True)
+    assert all("versandauftrag_erledigen" not in sql for sql, _ in q.aufrufe)
+
+    out = server.beitragsauftrag_uebernehmen(auftrag)
+    assert out["abgelehnt"] is True and out["grund"] == server.DB_FEHLER
 
 
 def test_ablehnen_braucht_einen_grund(monkeypatch):

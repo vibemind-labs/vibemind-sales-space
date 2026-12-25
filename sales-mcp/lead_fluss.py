@@ -140,6 +140,25 @@ def versandauftraege_offen(q, limit: int = 20) -> list:
              "from marketing.versandauftraege_offen(%s)", (int(limit),)) or []
 
 
+def beitragsauftraege_offen(q, firma: str, limit: int = 100) -> list:
+    """Nur die offenen Auftraege, die der Uebernahme-Takt nehmen darf: Beitragskanal, kein Empfaenger, Quelle der
+    eigenen Firma (marketing-oberflaeche:<firma>:... oder verteiler:<firma>:...). Gefiltert in SQL, damit Texte von
+    Auftraegen an Menschen oder fremder Firmen den Takt gar nicht erreichen.
+
+    GRENZE: marketing.versandauftraege_offen kappt INNEN (aelteste zuerst, hoechstens 100, Migration 043); dieser
+    Filter wirkt erst danach. Liegen 100 aeltere offene Auftraege anderer davor, sieht der Takt die eigenen nicht,
+    bis jene erledigt sind. Ganz beheben laesst sich das nur mit einer Marketing-Funktion, die selbst filtert."""
+    return q("select id::text as id, kanal, empfaenger, betreff, nachricht, "
+             "medien_datei, kampagne, quelle, seit "
+             "from marketing.versandauftraege_offen(%s) "
+             "where kanal = any(%s) "
+             "and lower(btrim(coalesce(empfaenger, ''))) in ('', 'eigenes-profil') "
+             "and split_part(quelle, ':', 1) in ('marketing-oberflaeche', 'verteiler') "
+             "and split_part(quelle, ':', 2) = %s "
+             "and split_part(quelle, ':', 3) <> '' and split_part(quelle, ':', 4) <> ''",
+             (int(limit), sorted(POST_KANAL), firma)) or []
+
+
 def versandauftrag_erledigen(q, auftrag_id: str, status: str,
                              draft_id: str = "", grund: str = "") -> bool:
     zeilen = q("select marketing.versandauftrag_erledigen(%s::uuid, %s, %s, %s) as ok",

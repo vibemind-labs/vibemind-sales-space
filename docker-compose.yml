@@ -1414,6 +1414,10 @@ services:
       - MARKETING_PULT_URL=${MARKETING_PULT_URL:-}
       - MARKETING_PULT_KEY=${MARKETING_PULT_KEY:-}
       - LINKEDIN_POST_LEAD_ID=${LINKEDIN_POST_LEAD_ID:-}
+      # Uebernahme-Takt (25.12.2026, kanal_uebernahme.py): "an" macht offene Marketing-Versandauftraege fuer die
+      # Beitragskanaele (bluesky_post ... youtube_post, linkedin_post) je Takt zu wartenden Entwuerfen, hoechstens
+      # 5 je Takt. Auftraege an Menschen bleiben beim Chat-Agenten. Jeder andere Wert und leer = aus.
+      - KANAL_UEBERNAHME=${KANAL_UEBERNAHME:-aus}
       # Kein UI_BASIS_URL mehr (seit dem Selbstlauf der Werkbank, 10.12.2026): Videos werden Kanal-Entwuerfe
       # statt Freigabe-Eintraege, der Bote baut keinen Sales-Link.
     volumes:

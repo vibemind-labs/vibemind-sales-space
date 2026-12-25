@@ -21,6 +21,7 @@ angeschrieben" ist eine Rechtsfrage (UWG), keine Stilfrage.
 """
 import contextlib
 import contextvars
+import inspect
 import functools
 import logging
 import json
@@ -224,6 +225,72 @@ def _ohne_ruhe():
         yield
     finally:
         _RUHE.reset(marke)
+
+
+# Beitrag aus einem Marketing-Versandauftrag (Behebungsrunde 25.12.2026): Anlegen des Entwurfs und Buchen des Auftrags
+# sind EINE Anweisung. Gesetzt nur von beitragsauftrag_uebernehmen, fuer die Dauer des Werkzeug-Aufrufs; die
+# Werkzeuge post_entwurf_erstellen und kanal_post_entwurf pruefen alles wie immer und legen dann ueber
+# _beitrag_einfuegen an. Bewusst KEIN Werkzeug-Parameter (wie _RUHE): ueber MCP bucht niemand einen Auftrag.
+_BUCHUNG: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "sales_versandauftrag_buchung", default=None)
+
+
+@contextlib.contextmanager
+def _mit_buchung(auftrag_id: str):
+    marke = _BUCHUNG.set(auftrag_id)
+    try:
+        yield
+    finally:
+        _BUCHUNG.reset(marke)
+
+
+def _takt_medien_erlaubt(datei: str) -> bool:
+    """Alle Dateien einer kommagetrennten Liste nach medien.nur_erzeugt, mit der gebuchten Herkunft aus
+    medien_meta (eine Abfrage). Leere Liste: ja. Eine Datenbank-Ausnahme geht an den Aufrufer."""
+    namen = [t.strip() for t in (datei or "").split(",") if t.strip()]
+    if not namen:
+        return True
+    # Herkunft ohne Ruecksicht auf Gross/Klein (Behebungsrunde 9): auf einem Dateisystem ohne diesen Unterschied ist
+    # VID-...png dieselbe Datei wie vid-...png. 'system' nur, wenn ALLE Zeilen in jeder Schreibweise 'system' sagen.
+    herkuenfte: dict[str, set[str]] = {}
+    for dateiname, m in medien_meta_lesen().items():
+        herkuenfte.setdefault(dateiname.casefold(), set()).add(m["herkunft"])
+
+    def herkunft(n: str):
+        werte = herkuenfte.get(n.casefold())
+        if not werte:
+            return None
+        return medien.HERKUNFT_ERZEUGT if werte == {medien.HERKUNFT_ERZEUGT} else "gemischt"
+    return all(medien.nur_erzeugt(n, herkunft(n)) for n in namen)
+
+
+SAMMELKONTAKT_FEHLT = "Der Sammelkontakt für Beiträge fehlt in Sales – bitte im Chat prüfen."
+AUFTRAG_NICHT_MEHR_OFFEN = ("Der Versandauftrag ist nicht mehr offen – er wurde schon übernommen, es entsteht kein "
+                            "zweiter Entwurf.")
+_BEITRAG_EINFUEGEN = (
+    "insert into drafts (lead_id, channel, recipient, subject, body, media_ref, thema) "
+    "values (%s, %s, 'eigenes-profil', %s, %s, %s, %s) returning id, status")
+# Erst bucht marketing.versandauftrag_erledigen den Auftrag (nur aus 'offen', sonst false; die Zeile ist dabei
+# gesperrt, ein zweiter Aufruf wartet und sieht dann 'angenommen'), nur bei true entsteht der Entwurf. Eine Anweisung,
+# eine Transaktion (_q): scheitert das Einfuegen, ist auch die Buchung zurueckgerollt. Die Kennung des Entwurfs
+# entsteht vorher, weil die Buchung sie braucht.
+_BEITRAG_EINFUEGEN_GEBUCHT = (
+    "with buchung as materialized ("
+    "select marketing.versandauftrag_erledigen(%s::uuid, 'angenommen', %s::text, '') as ok) "
+    "insert into drafts (id, lead_id, channel, recipient, subject, body, media_ref, thema) "
+    "select %s::uuid, %s::uuid, %s::text, 'eigenes-profil', %s::text, %s::text, %s::text, %s::text "
+    "from buchung where buchung.ok returning id, status")
+
+
+def _beitrag_einfuegen(lead_id, kanal: str, betreff: str, text: str, media_ref, thema: str) -> list:
+    """Beitrags-Entwurf anlegen. Ohne _BUCHUNG ein schlichtes Insert; mit _BUCHUNG zusammen mit der Buchung des
+    Auftrags. -> [] nur, wenn der Auftrag nicht mehr offen war (kein Entwurf)."""
+    werte = (lead_id, kanal, betreff, text, media_ref, thema)
+    auftrag_id = _BUCHUNG.get()
+    if auftrag_id is None:
+        return _q(_BEITRAG_EINFUEGEN, werte)
+    draft_id = str(uuid.uuid4())
+    return _q(_BEITRAG_EINFUEGEN_GEBUCHT, (auftrag_id, draft_id, draft_id, *werte))
 
 
 @contextlib.contextmanager
@@ -3328,12 +3395,10 @@ def post_entwurf_erstellen(thema: str, text: str, medien_datei: str = "",
     # und ist fuer den Dispatcher bedeutungslos: der fasst channel='linkedin'
     # ohnehin nie an, Posts nehmen denselben Handversand-Weg wie
     # LinkedIn-Nachrichten (freigeben -> von Hand -> manuell_gesendet).
-    zeilen = _q(
-        "insert into drafts (lead_id, channel, recipient, subject, body, "
-        "media_ref, thema) values (%s, 'linkedin', 'eigenes-profil', %s, %s, "
-        "%s, %s) returning id, status",
-        (LINKEDIN_POST_LEAD_ID, f"Post: {thema.strip()}", text, basis,
-         thema.strip()[:200]))
+    zeilen = _beitrag_einfuegen(LINKEDIN_POST_LEAD_ID, "linkedin", f"Post: {thema.strip()}", text, basis,
+                                thema.strip()[:200])
+    if not zeilen:
+        return _json({"fehler": AUFTRAG_NICHT_MEHR_OFFEN, "vergeben": True})
     return _json({"draft_id": zeilen[0]["id"], "status": zeilen[0]["status"],
                   "medien_datei": basis,
                   "hinweis": ("Nicht gepostet — wartet auf Freigabe. Nach der "
@@ -3432,12 +3497,13 @@ def kanal_post_entwurf(kanal: str, thema: str, text: str, titel: str = "",
             f"Entwurf. Zugang am PC speichern: kanal-zugang speichern "
             f"{kanal}")})
 
-    # Doppel-Thema je Kanal; abgelehnte zaehlen nicht (wie bei LinkedIn).
+    # Doppel-Thema je Kanal; abgelehnte zaehlen nicht (wie bei LinkedIn). Gespeichert wird thema[:200] - verglichen
+    # wird deshalb mit genau diesem Stueck (ueber 200 Zeichen griff die Regel sonst nie; Behebungsrunde 25.12.2026).
     doppelt = _q(
         "select status, created_at from drafts where channel = %s "
         "and recipient = 'eigenes-profil' and status <> 'rejected' "
         "and lower(btrim(thema)) = lower(%s) order by created_at desc limit 1",
-        (kanal, thema))
+        (kanal, thema[:200].strip()))
     if doppelt and not trotzdem:
         d = doppelt[0]
         return _json({"fehler": (
@@ -3468,11 +3534,9 @@ def kanal_post_entwurf(kanal: str, thema: str, text: str, titel: str = "",
 
     betreff = (titel or "").strip() if info.titel_pflicht else f"Post: {thema}"
     media_ref = ",".join(basen) or None
-    zeilen = _q(
-        "insert into drafts (lead_id, channel, recipient, subject, body, "
-        "media_ref, thema) values (%s, %s, 'eigenes-profil', %s, %s, %s, %s) "
-        "returning id, status",
-        (LINKEDIN_POST_LEAD_ID, kanal, betreff, text, media_ref, thema[:200]))
+    zeilen = _beitrag_einfuegen(LINKEDIN_POST_LEAD_ID, kanal, betreff, text, media_ref, thema[:200])
+    if not zeilen:
+        return _json({"fehler": AUFTRAG_NICHT_MEHR_OFFEN, "vergeben": True})
     if kanal == "devto":
         hinweis = ("Nicht veröffentlicht – wartet auf Freigabe. Der Beitrag "
                    "wird nach der Freigabe als Entwurf bei dev.to angelegt.")
@@ -3647,7 +3711,7 @@ def medien_aus_chat_uebernehmen(datei: str, name: str = "") -> str:
             f"'{basis}' hat eine andere Endung als die Datei aus dem Chat "
             f"('{endung_quelle or '(keine)'}') - bitte denselben Dateityp "
             f"behalten oder den Namen ohne Endung angeben.")})
-    if medien.intern(basis) or medien.verborgen(basis):
+    if medien.geschuetzter_name(basis):
         return _json({"fehler": (
             f"'{basis}' ist ein reservierter Name (Terminkarte, Musterblatt, "
             f"Entwurfsbild, Bildstueck einer Collage-Mail oder Reel) - bitte einen "
@@ -3659,11 +3723,14 @@ def medien_aus_chat_uebernehmen(datei: str, name: str = "") -> str:
                                 f"({type(e).__name__})."})
     try:
         medien_meta_setzen(basis, herkunft="chat")
-    except psycopg.Error as e:
-        # Wie in inbox._anhang_sichern: die Datei liegt, nur die Herkunft
-        # fehlt — medien_liste zeigt sie trotzdem (Vorgabe "hochgeladen").
-        _LOG.warning("Herkunft fuer %s nicht gebucht (%s).", basis,
-                     type(e).__name__)
+    except Exception as e:  # noqa: BLE001 - fail-closed
+        # Wie in inbox._anhang_sichern (seit 25.12.2026): ohne gebuchte
+        # Herkunft bleibt keine Datei im Ordner der erzeugten Medien liegen.
+        medien.entfernen_nach_gescheiterter_herkunft(basis, medien.ERZEUGT_VERZEICHNIS)
+        _LOG.warning("Herkunft fuer %s nicht gebucht (%s), Datei wieder entfernt.",
+                     basis, type(e).__name__)
+        return _json({"fehler": "Die Datei aus dem Chat ließ sich nicht sicher übernehmen "
+                                "(Herkunft nicht gebucht) - bitte erneut versuchen."})
     _LOG.info("Datei aus dem Chat in die Medien uebernommen: %s (%d Bytes)",
               basis, len(inhalt))
     return _json({"medien_datei": basis, "bytes": len(inhalt)})
@@ -10764,11 +10831,88 @@ def _auftrag_holen(auftrag_id: str):
     return None
 
 
+def _auftrag_absage_buchen(auftrag_id: str, grund: str) -> dict:
+    """Absage buchen; auftrag_erledigt sagt, ob die Datenbank sie annahm."""
+    ok = lead_fluss.versandauftrag_erledigen(_q, auftrag_id, "abgelehnt", "", grund)
+    return {"abgelehnt": True, "grund": grund, "auftrag_erledigt": ok}
+
+
 def _auftrag_absagen(auftrag_id: str, grund: str) -> str:
     """Absage buchen und denselben Grund zurueckgeben — damit der Agent im
     Chat liest, was Marketing an der Auftragszeile liest."""
-    lead_fluss.versandauftrag_erledigen(_q, auftrag_id, "abgelehnt", "", grund)
-    return _json({"abgelehnt": True, "grund": grund})
+    antwort = _auftrag_absage_buchen(auftrag_id, grund)
+    antwort.pop("auftrag_erledigt")
+    return _json(antwort)
+
+
+# Uebernahme-Takt: haengt nur erzeugte Medien an, nie eine Datei aus dem Ordner der Menschen. Einen Auftrag mit
+# anderer Datei laesst er offen (Grund ohne Dateinamen, wird nicht gebucht).
+NUR_ERZEUGTE_MEDIEN = ("Die Datei des Auftrags liegt nicht bei den erzeugten Medien – ohne Chat werden nur "
+                       "erzeugte Medien angehängt.")
+
+
+def beitragsauftrag_uebernehmen(auftrag: dict, vom_takt: bool = False) -> dict:
+    """Einen offenen Auftrag fuer einen Beitragskanal (lead_fluss.POST_KANAL)
+    in einen Entwurf aufs eigene Profil verwandeln. Kein Werkzeug: das
+    Werkzeug versandauftrag_uebernehmen und der Uebernahme-Takt des
+    Auftrag-Boten (kanal_uebernahme.py) rufen beide hierher, damit es nur
+    EINEN Weg mit allen Pruefungen gibt. Die Pruefungen selbst stehen in
+    post_entwurf_erstellen und kanal_post_entwurf (Sammelkontakt, Kanal
+    bekannt und verbunden, Grenzen aus kanaele.py, Medienpruefung,
+    Doppel-Thema; nie mit trotzdem=True).
+
+    Es wird NICHTS versendet: der Entwurf entsteht 'pending'. Erfolg und
+    Absage werden am Auftrag gebucht (versandauftrag_erledigen), damit er
+    nicht ein zweites Mal genommen wird; der Erfolg in derselben Anweisung
+    wie das Anlegen (_beitrag_einfuegen).
+
+    -> {"draft_id", "status", "kanal", "auftrag_erledigt", "hinweis"},
+    {"abgelehnt": True, "grund", "auftrag_erledigt"} oder
+    {"vergeben": True, "grund"} (der Auftrag war nicht mehr offen, kein
+    Entwurf) oder, nur im Takt, {"uebersprungen": True, "grund"}.
+
+    `vom_takt` (nur der Uebernahme-Takt): Medien nur aus dem Ordner der
+    erzeugten Medien (medien.nur_erzeugt). Sonst fasst der Takt den Auftrag
+    nicht an: keine Buchung, kein Entwurf, er bleibt offen fuer das
+    Chat-Werkzeug (Runde 2/B) - die Pruefung liest nur und laeuft vor jeder
+    Buchung. Die Werkzeuge laufen dann OHNE _gesichert: jede Datenbank-Ausnahme kommt
+    als Ausnahme beim Takt an, der nach Fehlerklasse entscheidet (offen
+    lassen oder einmal absagen) - nie wird ein Ausfall zum Absage-Text."""
+    zum_linkedin = inspect.unwrap(post_entwurf_erstellen) if vom_takt else post_entwurf_erstellen
+    zum_kanal = inspect.unwrap(kanal_post_entwurf) if vom_takt else kanal_post_entwurf
+    auftrag_id = str(auftrag.get("id") or "")
+    kanal = (auftrag.get("kanal") or "").strip()
+    text = auftrag.get("nachricht") or ""
+    betreff = auftrag.get("betreff") or ""
+    datei = auftrag.get("medien_datei") or ""
+    ziel = lead_fluss.POST_KANAL[kanal]
+    if vom_takt and not _takt_medien_erlaubt(datei):
+        return {"uebersprungen": True, "grund": NUR_ERZEUGTE_MEDIEN}
+    # Anlegen und Buchen in einer Anweisung (_beitrag_einfuegen): nie zwei Entwuerfe aus einem Auftrag, auch nicht,
+    # wenn Werkzeug und Takt gleichzeitig denselben Auftrag nehmen.
+    with _mit_buchung(auftrag_id):
+        if ziel == "linkedin":
+            out = json.loads(zum_linkedin(betreff, text, medien_datei=datei))
+        else:
+            # Kennt die Registry das Ziel nicht, sagt kanal_post_entwurf selbst ab.
+            info = kanaele.KANAELE.get(ziel)
+            out = json.loads(zum_kanal(
+                ziel, betreff, text,
+                titel=betreff if info is not None and info.titel_pflicht else "",
+                medien_dateien=datei))
+    if out.get("vergeben"):
+        return {"vergeben": True, "grund": AUFTRAG_NICHT_MEHR_OFFEN}
+    if "fehler" in out:
+        grund = out["fehler"]
+        # Der Grund geht an Marketing: im Takt ohne Kennung und Umgebungsnamen des Sammelkontakts (Behebungsrunde 5).
+        # Das Werkzeug nennt beides weiter, dort liest es der Betreiber im Chat.
+        if vom_takt and ("Sammelkontakt" in grund or "LINKEDIN_POST_LEAD_ID" in grund
+                         or (LINKEDIN_POST_LEAD_ID and LINKEDIN_POST_LEAD_ID in grund)):
+            grund = SAMMELKONTAKT_FEHLT
+        return _auftrag_absage_buchen(auftrag_id, grund)
+    return {"draft_id": out["draft_id"], "status": out["status"],
+            "kanal": kanal, "auftrag_erledigt": True,
+            "hinweis": "Nicht veroeffentlicht — wartet auf deine Freigabe."}
 
 
 @_gesichert
@@ -10818,21 +10962,12 @@ def versandauftrag_uebernehmen(auftrag_id: str) -> str:
     datei = auftrag.get("medien_datei") or ""
 
     if kanal in lead_fluss.POST_KANAL:
-        ziel = lead_fluss.POST_KANAL[kanal]
-        if ziel == "linkedin":
-            out = json.loads(post_entwurf_erstellen(betreff, text, medien_datei=datei))
-        else:
-            out = json.loads(kanal_post_entwurf(
-                ziel, betreff, text,
-                titel=betreff if kanaele.KANAELE[ziel].titel_pflicht else "",
-                medien_dateien=datei))
-        if "fehler" in out:
-            return _auftrag_absagen(auftrag_id, out["fehler"])
-        ok = lead_fluss.versandauftrag_erledigen(
-            _q, auftrag_id, "angenommen", str(out["draft_id"]), "")
-        return _json({"draft_id": out["draft_id"], "status": out["status"],
-                      "kanal": kanal, "auftrag_erledigt": ok,
-                      "hinweis": "Nicht veroeffentlicht — wartet auf deine Freigabe."})
+        out = beitragsauftrag_uebernehmen(auftrag)
+        if out.get("vergeben"):
+            return _json({"fehler": out["grund"]})
+        if out.get("abgelehnt"):
+            out.pop("auftrag_erledigt", None)       # Antwort des Werkzeugs wie bisher
+        return _json(out)
 
     treffer = lead_fluss.empfaenger_leads(
         _q, auftrag.get("empfaenger") or "", kanal=kanal,

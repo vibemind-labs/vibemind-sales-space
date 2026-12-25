@@ -181,6 +181,76 @@ def pfad(basis: str) -> str:
     return os.path.join(wurzel(), basis)
 
 
+def erzeugtes_stueck(name: str) -> bool:
+    """Traegt `name` die Form eines vom System erzeugten Stuecks, das als Beitrag hinausgehen darf: Reel-MP4
+    (REEL_MUSTER) oder fertiges Werkbank-Video (WERKBANK_VIDEO_MUSTER)? Genau (fullmatch, Gross/Klein genau).
+    Nur Namen, die `verborgen` reserviert: Hochladen und die Uebernahme aus dem Chat lehnen sie ab, ein solcher Name
+    kann also nicht von einem Menschen stammen. Bewusst NICHT dabei: ki-*.jpg (nicht reserviert) und das
+    Reel-Vorschaubild (nie ein Anhang)."""
+    basis = name or ""
+    return (bool(REEL_MUSTER.fullmatch(basis)) and basis.endswith(".mp4")) or werkbank_video(basis)
+
+
+def erzeugtes_stueck_locker(name: str) -> bool:
+    """Wie `erzeugtes_stueck`, aber ohne Ruecksicht auf Gross/Klein (Behebungsrunde 9): auf einem Dateisystem ohne
+    diesen Unterschied (Windows-Bind-Mount) ist VID-0123ABCD-X.MP4 dieselbe Datei wie vid-0123abcd-x.mp4. Fuer das
+    RESERVIEREN (`reservierter_name`); fuer das Annehmen gilt das genaue `erzeugtes_stueck`."""
+    basis = name or ""
+    return bool(_REEL_MP4_LOCKER.fullmatch(basis) or _WERKBANK_VIDEO_LOCKER.fullmatch(basis))
+
+
+# Herkunft in medien_meta, die der Uebernahme-Takt annimmt (db/provision.sql: hochgeladen, chat, system).
+HERKUNFT_ERZEUGT = "system"
+
+
+def _steht_genau_in(ordner: str, name: str) -> bool:
+    """Steht genau dieser Name (gleiche Schreibweise) in der Verzeichnisliste?"""
+    try:
+        return name in os.listdir(ordner)
+    except OSError:
+        return False
+
+
+def _steht_in_irgendeiner_schreibweise(ordner: str, name: str) -> bool:
+    """Steht der Name in irgendeiner Schreibweise im Ordner? Ein OSError (Ordner unlesbar) geht an den Aufrufer:
+    hier hiesse False „steht nicht dort“ und waere fail-open (Behebungsrunde 10); nur_erzeugt lehnt dann ab."""
+    gefaltet = name.casefold()
+    return any(n.casefold() == gefaltet for n in os.listdir(ordner))
+
+
+def nur_erzeugt(name: str, herkunft: str | None = None) -> bool:
+    """Darf der Uebernahme-Takt (25.12.2026) `name` ohne Chat anhaengen?
+
+    Ordner: ein reiner Dateiname, die Datei im erzeugt-Ordner (ohne Symlink nach draussen) und keine gleichnamige im
+    Menschen-Ordner - die gewaenne bei `pfad` und ginge statt der erzeugten hinaus.
+
+    Herkunft (Erlaubnisliste, Behebungsrunde 6): der Ordner allein reicht nicht, aus dem Chat uebernommene Dateien
+    liegen auch dort. `herkunft` ist die in medien_meta gebuchte (None = keine Zeile). Nur 'system' gilt; ohne Zeile
+    nur ein Name nach `erzeugtes_stueck`. 'chat', 'hochgeladen' und alles andere: nein - auch bei passendem Namen.
+    Fail-closed, weil das Buchen der Herkunft scheitern kann, waehrend die Datei liegen bleibt (inbox.py).
+
+    Gross/Klein (Behebungsrunde 9): genau dieser Name muss in der Verzeichnisliste des erzeugt-Ordners stehen
+    (os.listdir, exakter Vergleich), und im Menschen-Ordner darf er in KEINER Schreibweise stehen."""
+    roh = (name or "").strip()
+    if not roh or not _reiner_dateiname(roh):
+        return False
+    if herkunft is None:
+        if not erzeugtes_stueck(roh):
+            return False
+    elif herkunft != HERKUNFT_ERZEUGT:
+        return False
+    ordner = erzeugt_wurzel()
+    kandidat = os.path.join(ordner, roh)
+    try:
+        if os.path.lexists(os.path.join(wurzel(), roh)) or _steht_in_irgendeiner_schreibweise(wurzel(), roh):
+            return False
+        if not _steht_genau_in(ordner, roh):
+            return False
+        return os.path.realpath(kandidat).startswith(ordner + os.sep) and os.path.isfile(kandidat)
+    except (OSError, ValueError):
+        return False
+
+
 def endpunkt_und_typ(basis: str):
     """(OpenWA-Endpunkt, MIME-Typ) zur Endung. Nur fuer gepruefte Namen."""
     return ERLAUBT[os.path.splitext(basis)[1].lower()]
@@ -339,6 +409,9 @@ def werkbank_video(basis: str) -> bool:
 
 
 _WERKBANK_LOCKER = re.compile(WERKBANK_MUSTER.pattern, re.IGNORECASE)
+# Fuer das Reservieren ohne Ruecksicht auf Gross/Klein (erzeugtes_stueck_locker, Behebungsrunde 9).
+_REEL_MP4_LOCKER = re.compile(r"vid-[0-9a-f]{8}-[a-z0-9-]{1,40}\.mp4", re.IGNORECASE | re.ASCII)
+_WERKBANK_VIDEO_LOCKER = re.compile(r"wb-[0-9a-f]{8}-video-f[0-9]{1,3}\.mp4", re.IGNORECASE | re.ASCII)
 
 # Higgsfield-Uebergaenge der Werkbank (24.11.2026; vibemind-os Migration 102): der Uebergang
 # wb-<Auftrag 8 hex>-h<Szene>-f<Versuch>.mp4 und die Standbilder der Szenen-Clips wb-...-s<Szene>-f<Variante>-a.jpg
@@ -490,6 +563,57 @@ def pruefe_neuen_namen(name: str):
     return basis, None
 
 
+DATEI_VORSATZ = "datei-"
+
+
+def entfernen_nach_gescheiterter_herkunft(basis: str, ordner: str) -> None:
+    """Eine eben per `ablegen` angelegte Datei wieder entfernen (Herkunft nicht gebucht). Nur reine Namen; eine
+    schon fehlende Datei ist kein Fehler."""
+    if not _reiner_dateiname(basis or ""):
+        return
+    try:
+        os.unlink(os.path.join(ordner, basis))
+    except FileNotFoundError:
+        pass
+
+
+# Ohne Ruecksicht auf Gross/Klein (Behebungsrunde 10, berichtigt in Runde 2/A). Sie lassen einen Namen NICHT
+# abweisen - darauf passen gewoehnliche Dateien wie das Messenger-Video VID-20251224-WA0001.mp4 (acht Ziffern sind
+# auch acht Hex-Zeichen) -, sondern nur umbenennen (DATEI_VORSATZ in `ablegen`). Zum Erkennen (Anzeige, Zuordnung)
+# bleiben die genauen Muster oben in Gebrauch. Werkbank, Higgsfield, Angebot und intern sind schon genau locker.
+_ENTWURF_LOCKER = re.compile(r"gs-[0-9a-f]{12}\.jpg", re.IGNORECASE | re.ASCII)
+_MAILSTUECK_LOCKER = re.compile(r"ms-[0-9a-f]{8}-[0-9]{1,6}-[0-9]{2,3}(?:-[0-9]{1,3})?\.jpg", re.IGNORECASE | re.ASCII)
+_REEL_LOCKER = re.compile(r"vid-[0-9a-f]{8}-[a-z0-9-]{1,40}\.(?:jpg|mp4)", re.IGNORECASE | re.ASCII)
+
+
+def geschuetzter_name(basis: str) -> bool:
+    """Ein Name, an dem eine Schutzpruefung haengt, in GENAUER Schreibweise (verborgen: kein Medium, intern: nie an
+    Kunden). Wer so eine Datei von Menschen oder aus dem Chat bekommt, lehnt sie ab - ein Vorsatz wuerde die
+    Pruefung aushebeln."""
+    b = basis or ""
+    return verborgen(b) or intern(b)
+
+
+def nur_locker_reserviert(basis: str) -> bool:
+    """Trifft der Name ein System-Muster nur ohne Ruecksicht auf Gross/Klein, nicht genau? Dann wird er nicht
+    abgelehnt, sondern mit DATEI_VORSATZ abgelegt (alle Muster sind am Anfang verankert, der Vorsatz trifft keines)."""
+    b = basis or ""
+    if geschuetzter_name(b):
+        return False
+    return (bool(_ENTWURF_LOCKER.fullmatch(b)) or bool(_MAILSTUECK_LOCKER.fullmatch(b))
+            or bool(_REEL_LOCKER.fullmatch(b)) or erzeugtes_stueck_locker(b))
+
+
+def reservierter_name(basis: str) -> bool:
+    """Vergibt das System diesen Namen selbst, in irgendeiner Schreibweise (verborgen, intern, Entwurfsbild,
+    Bildstueck, Reel, erzeugtes Stueck)? Dann nie unveraendert fuer eine Datei von Menschen oder aus dem Chat."""
+    return geschuetzter_name(basis) or nur_locker_reserviert(basis)
+
+
+class ReservierterName(ValueError):
+    """`ablegen` bekam einen geschuetzten Namen; der Aufrufer haette ihn vorher ablehnen muessen."""
+
+
 def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
     """Neue Datei atomar in `ordner` ablegen -> endgueltiger Name.
 
@@ -503,12 +627,35 @@ def ablegen(basis: str, inhalt: bytes, ordner: str) -> str:
 
     Gemeinsam fuer den Selbst-Chat-Anhang aus dem Webhook (inbox.py) und
     das Agent-Werkzeug medien_aus_chat_uebernehmen — eine Regel, zwei Wege.
+
+    Nie ein reservierter Name (25.12.2026):
+    * Ein geschuetzter Name in genauer Schreibweise (`geschuetzter_name`:
+      verborgen oder intern) wird nicht angenommen (ReservierterName) - die
+      Aufrufer lehnen ihn vorher ab; ein Vorsatz wuerde die Schutzpruefung
+      wegwaschen.
+    * Trifft der Name ein System-Muster nur in anderer Schreibweise
+      (`nur_locker_reserviert`, z. B. das Messenger-Video
+      VID-20251224-WA0001.mp4 oder VID-0123ABCD-X.MP4), oder ergaebe erst das
+      Zaehler-Suffix einen reservierten Namen (vid-0123abcd.mp4 ->
+      vid-0123abcd-2.mp4 = Reel), bekommt der Stamm den Vorsatz
+      DATEI_VORSATZ - wie ui_editor.anhang_speichern. Der neue Name trifft
+      kein Muster mehr (alle am Anfang verankert); so geht eine Datei aus dem
+      Chat weder als erzeugtes Stueck durch (medien.nur_erzeugt) noch
+      verschwindet sie als verborgene Datei.
     """
+    if geschuetzter_name(basis):
+        raise ReservierterName(basis)
     stamm, endung = os.path.splitext(basis)
+    if reservierter_name(basis):
+        stamm = DATEI_VORSATZ + stamm
+        basis = f"{stamm}{endung}"
     ziel = os.path.join(ordner, basis)
     laufnummer = 2
     while os.path.exists(ziel):
         basis = f"{stamm}-{laufnummer}{endung}"
+        if reservierter_name(basis):
+            stamm = DATEI_VORSATZ + stamm
+            basis = f"{stamm}-{laufnummer}{endung}"
         ziel = os.path.join(ordner, basis)
         laufnummer += 1
     zwischen = ziel + ".teil"

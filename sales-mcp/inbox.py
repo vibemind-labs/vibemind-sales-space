@@ -1003,6 +1003,10 @@ def _anhang_sichern(daten: dict, message_id: str):
                  .hexdigest()[:12] + _ANHANG_ENDUNG[mimetype])
     else:
         return None, f"Dateityp {mimetype or 'unbekannt'} ist nicht erlaubt"
+    if server.medien.geschuetzter_name(basis):
+        # Wie medien_aus_chat_uebernehmen: eine Terminkarte, ein Musterblatt oder ein
+        # anderer Systemname kommt nicht aus dem Chat (25.12.2026).
+        return None, f"'{basis}' ist ein reservierter Name und wird nicht uebernommen"
     # Atomar, nie ueberschreiben, -2/-3 … — seit 14.10.2026 als gemeinsame
     # Regel in medien.ablegen (auch medien_aus_chat_uebernehmen nutzt sie).
     try:
@@ -1011,9 +1015,14 @@ def _anhang_sichern(daten: dict, message_id: str):
         return None, f"Medienordner nicht beschreibbar ({type(e).__name__})"
     try:
         server.medien_meta_setzen(basis, herkunft="chat")
-    except psycopg.Error as e:
-        LOG.warning("Herkunft fuer %s nicht gebucht (%s).", basis,
-                    type(e).__name__)
+    except Exception as e:  # noqa: BLE001 - fail-closed
+        # Ohne gebuchte Herkunft bliebe die Datei im Ordner der erzeugten Medien
+        # ohne Zeile liegen (25.12.2026): wieder weg, der Anhang gilt als nicht
+        # uebernommen.
+        server.medien.entfernen_nach_gescheiterter_herkunft(basis, ERZEUGT_VERZEICHNIS)
+        LOG.warning("Herkunft fuer %s nicht gebucht (%s), Datei wieder entfernt.",
+                    basis, type(e).__name__)
+        return None, "Herkunft des Anhangs nicht gebucht - Datei nicht uebernommen"
     LOG.info("Anhang aus dem Selbst-Chat uebernommen: %s (%d Bytes)",
              basis, len(inhalt))
     return basis, None

@@ -6,6 +6,9 @@ Rechte auf das Auftragsbuch; dort wartet der Bote, ohne einen Durchgang zu mache
 Je Durchgang (Takt 60 s):
 0. Offene Video-Uebergaben aus Rowboat nachholen (video_uebergabe.nachholen; eine Stoerung bei der Annahme liess
    sie offen). Ein Fehler dabei steht im Herzschlag, haelt den Durchgang aber nicht auf.
+0b. Uebernahme-Takt (kanal_uebernahme.py), nur mit KANAL_UEBERNAHME=an: offene Marketing-Versandauftraege fuer die
+   Beitragskanaele aufs eigene Profil werden wartende Entwuerfe (hoechstens 5 je Takt). Auftraege an Menschen
+   bleiben beim Chat-Agenten. Ein Fehler steht im Herzschlag, haelt den Durchgang aber nicht auf.
 1. Auftraege nach Fristende auf `abgelaufen` (auftrag.ablaufen).
 2. Eigene Auftraege im Stand `erzeugt`: je Ziel-Kanal (eingabe.kanaele geschnitten mit reel_teilen.ziele) ein
    Entwurf ueber dieselben Werkzeuge wie "Auf Kanaelen teilen" der Reels-Seite, mit drafts.auftrag = Auftrag.
@@ -58,6 +61,7 @@ import auftrag_buch
 from auftrag_buch import VERSAND_UNGEWISS
 import freigabe_eingang as fe
 import kanaele
+import kanal_uebernahme
 import medien
 import reel_teilen
 import server
@@ -506,10 +510,22 @@ def _uebergaben_nachholen() -> str | None:
     return "Nachholen.Stoerung" if any(e.get("ergebnis") == "stoerung" for e in ergebnisse) else None
 
 
+def _kanal_uebernahme(q) -> str | None:
+    """Uebernahme-Takt (kanal_uebernahme.py, Schalter KANAL_UEBERNAHME): Marketing-Auftraege fuer Beitragskanaele
+    werden wartende Entwuerfe. -> Fehlermarke fuer den Herzschlag oder None; haelt den Durchgang nie auf."""
+    try:
+        kanal_uebernahme.takt(q)
+    except Exception as e:  # noqa: BLE001
+        LOG.error("Uebernahme abgebrochen: %s", type(e).__name__)
+        return f"Uebernahme.{type(e).__name__}"
+    return None
+
+
 def durchgang(q, jetzt: datetime | None = None) -> dict:
     jetzt = jetzt or datetime.now(timezone.utc)
     zaehler = {"abgelaufen": 0, "entwuerfe": 0, "abgeschlossen": 0, "erinnert": 0}
     fehler = _uebergaben_nachholen()
+    fehler = _kanal_uebernahme(q) or fehler
     try:
         zaehler["abgelaufen"] = auftrag_buch.ablaufen(q)
         laden = _laden()

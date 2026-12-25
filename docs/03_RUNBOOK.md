@@ -4495,6 +4495,74 @@ nach 90 Tagen entfernen will, tut das von Hand als `supabase_admin` (`sales_app`
 
 Gelöschte `bestaetigt`-Zeilen fehlen danach beim Hinweis „Dieses Konzept wurde schon einmal übergeben“.
 
+## Marketing-Beiträge ohne Chat: Übernahme-Takt (seit 25.12.2026)
+
+Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`marketing.versandauftraege`, Kanal
+`bluesky_post`, `mastodon_post`, `telegram_kanal_post`, `discord_post`, `devto_post`, `youtube_post`,
+`linkedin_post`). Bisher wurde daraus nur ein Entwurf, wenn der Chat-Agent `versandauftrag_uebernehmen` aufrief. Der
+Übernahme-Takt im `sales-auftrag-bote` (`sales-mcp/kanal_uebernahme.py`) erledigt das je Takt (60 s) selbst.
+
+- **Schalter `KANAL_UEBERNAHME`** an `auftrag-bote`: nur `an` schaltet ein; leer, `aus` und jeder andere Wert ist
+  aus. Vorgabe in `docker-compose.yml`: `aus`. Er wird je Takt gelesen, wirkt aber erst nach einem Neustart des
+  Containers, weil Compose die Umgebung nur beim Start setzt.
+- **Was er nimmt:** nur Aufträge mit einem der Beitragskanäle oben, ohne Empfänger (leer oder `eigenes-profil`) und
+  von der eigenen Firma. Die Firma steht nur in `quelle`: `marketing-oberflaeche:<firma>:<art>:<id>` (Teilen von
+  Hand) oder `verteiler:<firma>:<art>:<kennung>` (Verteiler), `<firma>` muss genau `MARKETING_MANDANT` sein. Ohne
+  `MARKETING_MANDANT` tut der Takt nichts. Aufträge an Menschen (E-Mail, WhatsApp, Telegram an eine Person,
+  LinkedIn-Nachricht), ein Beitragskanal mit Empfänger, eine fremde Firma oder eine andere bzw. leere `quelle`
+  bleiben liegen, ohne Vermerk. Sie gehen weiter über den Chat-Agenten und den Betreiber.
+- **Was entsteht:** ein Entwurf `pending` in `/freigaben`, über denselben Weg wie das Werkzeug
+  (`server.beitragsauftrag_uebernehmen`) mit allen Prüfungen: Sammelkontakt `LINKEDIN_POST_LEAD_ID`, Kanal bekannt und
+  verbunden, Grenzen des Kanals, Medienprüfung, Doppel-Thema. Freigeben und Senden bleiben beim Betreiber.
+- **Medien:** der Takt hängt nur Dateien aus dem Ordner der erzeugten Medien an (`media-erzeugt`), nie eine aus dem
+  Ordner der Menschen (`media`), auch nicht bei gleichem Namen. Der Ordner allein reicht nicht, denn aus dem Chat
+  übernommene Dateien liegen auch dort. Darum zählt die gebuchte Herkunft (`medien_meta.herkunft`): `system` ja,
+  `chat` und `hochgeladen` nein. Ohne Zeile nur ein reservierter Name eines erzeugten Stücks: Reel-MP4
+  (`vid-<8 hex>-<slug>.mp4`) oder fertiges Werkbank-Video (`wb-<8 hex>-video-f<n>.mp4`). Sonst fasst der Takt den
+  Auftrag nicht an: keine Buchung, kein Entwurf, er bleibt `offen` für das Chat-Werkzeug, wie ein Auftrag einer
+  fremden Firma. Die Prüfung liest nur und läuft vor jeder Buchung. Ein solcher Auftrag zählt nicht gegen die Grenze
+  von 5, der Takt nimmt den nächsten dahinter, und er steht einmal je Prozess im Log (Nummer und Kanal, keine
+  Datei). Das Chat-Werkzeug darf weiter beide Ordner.
+  Damit das Muster nicht von außen entsteht: `medien.ablegen` (Selbst-Chat-Anhang, `medien_aus_chat_uebernehmen`)
+  vergibt nie einen reservierten Namen, auch nicht über das Zähler-Suffix (`vid-0123abcd.mp4` → zweites Mal nicht
+  `vid-0123abcd-2.mp4`, sondern `datei-vid-0123abcd-2.mp4`), in keiner Schreibweise. Interne und verborgene Namen
+  (Terminkarte, Musterblatt, Entwurfsbild, Reel …) in genauer Schreibweise werden aus dem Chat abgelehnt, nicht
+  umbenannt. Trifft ein Name ein solches Muster nur in anderer Schreibweise, etwa das übliche Messenger-Video
+  `VID-20251224-WA0001.mp4`, wird er angenommen und als `datei-VID-20251224-WA0001.mp4` abgelegt. Scheitert das
+  Buchen der Herkunft `chat`, wird die eben abgelegte Datei wieder entfernt und der Anhang gilt als nicht übernommen.
+  Der Takt nimmt eine Datei nur in genau der Schreibweise, in der sie im Ordner steht; die Herkunft schlägt er ohne
+  Rücksicht auf Groß/Klein nach.
+- **Nie zwei Entwürfe aus einem Auftrag:** Anlegen des Entwurfs und Buchen des Auftrags (`angenommen`) sind eine
+  einzige SQL-Anweisung (`server._beitrag_einfuegen`), für Takt und Chat-Werkzeug gleich. Erst wird der Auftrag aus
+  `offen` gebucht, nur dann entsteht der Entwurf; scheitert etwas, ist beides zurückgerollt. Nimmt das Werkzeug
+  denselben Auftrag zeitgleich, entsteht beim zweiten kein Entwurf („nicht mehr offen“).
+- **Absage:** Fällt ein Auftrag durch (Grenze, Kanal nicht verbunden, Sammelkontakt, Doppel-Thema …), steht der Grund
+  am Auftrag (`abgelehnt`), wie bei einer Absage durch das Werkzeug. Er wird nicht erneut versucht. Eine Datei, die
+  der Takt nicht anhängen darf, ist keine Absage: der Auftrag bleibt offen (siehe Medien). Ist die Datenbank weg (`OperationalError`, `InterfaceError`), bleibt der
+  Auftrag offen, der Takt endet, der nächste versucht ihn neu. Jede andere Ausnahme sagt den Auftrag einmal ab, der
+  Grund nennt nur den Typ („Interner Fehler bei der Übernahme ohne Chat (KeyError) …“), dann geht es mit dem nächsten
+  weiter.
+- **Höchstens 5 Aufträge je Takt**, der Rest kommt im nächsten. Gelesen wird schon in SQL gefiltert
+  (`lead_fluss.beitragsauftraege_offen`: Beitragskanal, ohne Empfänger, eigene Firma in `quelle`). **Grenze:**
+  `marketing.versandauftraege_offen` kappt innen bei den 100 ältesten offenen Aufträgen, der Filter wirkt danach.
+  Liegen 100 ältere offene Aufträge anderer davor (etwa liegen gebliebene E-Mails), sieht der Takt die eigenen
+  Beiträge erst, wenn jene erledigt sind. Ganz beheben ließe sich das nur mit einer Marketing-Funktion, die selbst
+  filtert.
+- **Log:** nur die ersten acht Zeichen der Auftragsnummer und der Auftragskanal, nie Text, Thema oder Datei:
+
+      docker logs --since 10m sales-auftrag-bote | grep Versandauftrag
+
+- **Rechte:** dieselben wie das Werkzeug. `sales_app` ruft `marketing.versandauftraege_offen` und
+  `marketing.versandauftrag_erledigen` (SECURITY DEFINER, `GRANT EXECUTE ... TO sales_app` in Marketing-Migration
+043). Gebucht wird nur ein Auftrag, der noch `offen` ist; ein zweites Buchen liefert false. Der Bote meldet sich mit
+  derselben `SALES_DB_URL` an wie `sales-mcp`. Einen neuen Grant braucht es nicht.
+- **Nur Schema `sales`:** der Bote läuft nur für `sales` und `sales_test` (Stufe A). Weitere Läden übernehmen weiter
+  über den Chat.
+
+**Einschalten:** in der `.env` des Ladens `KANAL_UEBERNAHME=an` setzen, dann
+`docker compose up -d --no-deps auftrag-bote`. **Ausschalten:** den Wert entfernen oder auf `aus` setzen, dann
+denselben Befehl. Schon angelegte Entwürfe bleiben in `/freigaben` und werden dort verworfen.
+
 ## Wartelisten-Abgleich: vibemind.space → Kontakte (seit 13.11.2026)
 
 Wer sich auf vibemind.space auf die Warteliste setzt, soll als Kontakt mit dem Kennzeichen „Waitinglist“ hier
