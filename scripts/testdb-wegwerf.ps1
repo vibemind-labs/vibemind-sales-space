@@ -103,18 +103,20 @@ try {
     if (-not $bereit) { throw 'Die Datenbank wurde in 60 s nicht bereit.' }
 
     # Reihenfolge und Variablen wie in tests.yml (Vergleich: tests/test_vibemind_rollen.py).
+    $besitzer = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $wurzel '.github/workflows/tests.yml')), 'besitzer=\w+').Value
+    if (-not $besitzer) { throw 'tests.yml nennt keinen besitzer= für die Testdaten.' }
     Invoke-Psql 'Erweiterungen' @('-c', ('create schema if not exists extensions; ' +
         'create extension if not exists vector; ' +
         'create extension if not exists pgcrypto with schema extensions; ' +
         'create extension if not exists pg_trgm with schema extensions;'))
     Invoke-SqlDatei 'provision.sql'
     Invoke-SqlDatei 'compliance-test.sql'
-    Invoke-SqlDatei 'kalender-verbinden.sql' @('schema=sales_test', 'besitzer=felix')
+    Invoke-SqlDatei 'kalender-verbinden.sql' @('schema=sales_test', $besitzer)
     Invoke-SqlDatei 'post-sammelstelle.sql' @('schema=sales_test')
     Invoke-SqlDatei 'freigabe-eingang.sql' @('schema=sales_test')
     foreach ($mal in 1..2) { Invoke-SqlDatei 'video-uebergabe.sql' @('schema=sales_test') }
     Invoke-Psql 'Rolle abrechnung_dienst' @('-c', 'create role abrechnung_dienst nologin;')
-    foreach ($mal in 1..2) { Invoke-SqlDatei 'abrechnung-bruecke.sql' @('schema=sales_test', 'besitzer=felix') }
+    foreach ($mal in 1..2) { Invoke-SqlDatei 'abrechnung-bruecke.sql' @('schema=sales_test', $besitzer) }
     foreach ($mal in 1..2) { Invoke-SqlDatei 'angebot-versand.sql' @('schema=sales_test') }
     foreach ($mal in 1..2) { Invoke-SqlDatei 'zugang-konto.sql' @('schema=sales_test') }
 
