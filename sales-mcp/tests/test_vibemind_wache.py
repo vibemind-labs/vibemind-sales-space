@@ -337,17 +337,53 @@ def test_wirt_seiten_nur_betreiber(einschalten):
     assert sicht(APP) == alles
 
 
+STEUERZEICHEN = ("%0A", "%0D", "%00", "%7F", "%C2%85")
+EIGENE_PFADE = (*WIRT_PFADE, "/marketing", "/kontakte", "/kalender", "/", "/login", "/passwort-neu", "/team%0Ax")
+
+
+def _abgelehnt(pfad, *koepfe):
+    """Kein Weg der Oberfläche enthält Steuerzeichen: 404 für jede Methode, kein WebSocket."""
+    for methode in ("GET", "HEAD", "POST"):
+        antwort = _anfrage(methode, pfad, *koepfe)
+        text = "" if methode == "HEAD" else "Nicht gefunden"
+        assert (antwort.status_code, antwort.text) == (404, text), (methode, pfad)
+        assert "location" not in antwort.headers
+    assert _websocket(*koepfe, pfad=pfad) == 1008, pfad
+
+
 @pytest.mark.parametrize("stufe", ["melden", "scharf"])
-@pytest.mark.parametrize("zeichen", ["%0A", "%0D", "%00", "%7F", "%C2%85"])
+@pytest.mark.parametrize("zeichen", STEUERZEICHEN)
 def test_steuerzeichen_im_pfad(einschalten, zeichen, stufe):
-    """Ältere Router nehmen „/pfad%0A“ für „/pfad“. Die Wache darf sich darum nicht auf den Vergleich verlassen."""
     einschalten(stufe, admin=True)
-    for pfad in (*WIRT_PFADE, "/", "/login", "/team%0Ax"):
-        for methode in ("GET", "POST"):
-            antwort = _anfrage(methode, pfad + zeichen, APP)
-            assert (antwort.status_code, antwort.text) == (404, "Nicht gefunden"), (methode, pfad)
-        assert _websocket(APP, pfad=pfad + zeichen) == 1008
-    assert _anfrage("GET", "/kontakte" + zeichen, _cookie()).status_code == 200    # eigene Sitzung wie heute
+    for pfad in EIGENE_PFADE:
+        _abgelehnt(pfad + zeichen, APP)
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden", "scharf"])
+@pytest.mark.parametrize("name", ["erika", "ludwig", "karla"])
+@pytest.mark.parametrize("zeichen", STEUERZEICHEN)
+def test_steuerzeichen_im_pfad_eigene_sitzung(einschalten, zeilen, zeichen, name, stufe):
+    zeilen["karla"] = "kalender"
+    einschalten(stufe)
+    for pfad in EIGENE_PFADE:
+        _abgelehnt(pfad + zeichen, _cookie(name))
+
+
+@pytest.mark.parametrize("geheim", ["test-geheimnis", ""])
+@pytest.mark.parametrize("zeichen", STEUERZEICHEN)
+def test_steuerzeichen_im_pfad_ohne_anmeldung(monkeypatch, zeichen, geheim):
+    monkeypatch.setattr(ui, "UI_SESSION_SECRET", geheim)
+    for pfad in EIGENE_PFADE:
+        _abgelehnt(pfad + zeichen)
+
+
+@pytest.mark.parametrize("methode,pfad", [
+    ("GET", "/api/freigaben/abc%0A"), ("POST", "/api/freigaben/abc%0A"),
+    ("GET", f"/marketing/bild/1.{'a' * 64}/bild%0A.png")])
+def test_steuerzeichen_dienstwege_pruefen_selbst(methode, pfad):
+    """Diese Wege tragen ihren eigenen Schlüssel oder ihre Signatur, die Wache reicht sie weiter wie bisher."""
+    antwort = _anfrage(methode, pfad)
+    assert antwort.status_code == 200 and antwort.json()["name"] is None
 
 
 def test_schreibend_wird_als_solches_gefragt(einschalten, monkeypatch):
