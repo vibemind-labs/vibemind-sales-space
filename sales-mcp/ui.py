@@ -200,7 +200,7 @@ import psycopg
 import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers, MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders, QueryParams
 from starlette.middleware import Middleware
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
@@ -780,6 +780,14 @@ def _hinweis_seite(urteil: Urteil) -> HTMLResponse:
                  "Cache-Control": "no-store"})
 
 
+def _ohne_rahmen(scope) -> bool:
+    """Ob die App den Kalender ohne Menue und Listen will, fuer ihre eigene
+    Ansicht: genau `/kalender` mit genau einem `rahmen`, und zwar `ohne`.
+    Aendert nur das Aussehen, nie Rechte."""
+    return (scope["path"] == "/kalender"
+            and QueryParams(scope["query_string"]).getlist("rahmen") == ["ohne"])
+
+
 def _anmelden(scope, benutzer: dict, urteil: Urteil) -> None:
     """Traegt ein, wer diese Anfrage stellt: fuer die Seiten, fuer
     `_pfad_erlaubt` und fuer den Abmelden-Knopf."""
@@ -905,6 +913,10 @@ class AnmeldeWache:
         if not benutzer:
             if scope["method"] in ("GET", "HEAD"):
                 antwort = RedirectResponse("/login", status_code=303)
+                if _ohne_rahmen(scope):
+                    # Daran erkennt die App, dass sie die Anmeldeseite nicht
+                    # in ihre Kalenderflaeche laden soll.
+                    antwort.headers[KOPF_GRUND] = "nicht-angemeldet"
             else:
                 antwort = _fehlerseite(
                     403, "Nicht angemeldet",
@@ -2694,11 +2706,12 @@ def _umzug_hinweis(pfad: str) -> str:
 
 def _seite(titel: str, rumpf: str, status: int = 200,
            refresh: int | tuple[int, str] | None = None,
-           titel_zeigen: bool = True) -> HTMLResponse:
+           titel_zeigen: bool = True, rahmen: bool = True) -> HTMLResponse:
     """`titel_zeigen=False`: der Rumpf bringt sein eigenes `<h1>` mit (die
     Kopfkarte der Kontaktseite); `<title>` bleibt. `refresh=(5, url)` lädt
     nach 5 s die Adresse `url` (mit Sprunganker, Plan Marken-Chat E11);
-    eine Zahl allein lädt dieselbe Seite neu."""
+    eine Zahl allein lädt dieselbe Seite neu. `rahmen=False` lässt Menü und
+    Handy-Leiste weg; an der Klasse am `<body>` erkennt die App die Seite."""
     if isinstance(refresh, tuple):
         sekunden, ziel = refresh
         auffrischen = (f'<meta http-equiv="refresh" '
@@ -2710,7 +2723,8 @@ def _seite(titel: str, rumpf: str, status: int = 200,
     # sonst truege schon die Absage der Wache Menue und Zaehler.
     offen = not UI_SESSION_SECRET and not _UEBER_VIBEMIND.get()
     menue_erlaubt = offen or _ANGEMELDET.get()
-    nav = _seitenleiste(_abmelden_formular()) if menue_erlaubt else ""
+    nav = _seitenleiste(_abmelden_formular()) if menue_erlaubt and rahmen else ""
+    klasse = "" if rahmen else ' class="ohne-rahmen"'
     return HTMLResponse(
         f'<!doctype html><html lang="de"><head><meta charset="utf-8">'
         # Ohne diese Zeile legt Safari eine 980px breite Desktop-Leinwand an
@@ -2723,7 +2737,7 @@ def _seite(titel: str, rumpf: str, status: int = 200,
         # hell in die dunkle Seite.
         f'<meta name="color-scheme" content="light dark">'
         f"{auffrischen}<title>{_e(titel)} — sales-ui</title>"
-        f"<style>{_STIL}</style>{_laden_stil()}</head><body>"
+        f"<style>{_STIL}</style>{_laden_stil()}</head><body{klasse}>"
         f'<div class="rahmen">{nav}<main>'
         f'{f"<h1>{_e(titel)}</h1>" if titel_zeigen else ""}'
         f'{_umzug_hinweis(_AKTIVER_PFAD.get())}{rumpf}'

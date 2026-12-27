@@ -103,3 +103,7 @@
 .vk-wer-text { color: var(--gedaempft, #5d5872); }
 /* Die Seite macht Tabellen am Handy zu Karten (display: block); das schlüge [hidden]. */
 .tabelle[hidden], .tabelle tr[hidden] { display: none !important; }
+
+/* Fassung ohne Rahmen (/kalender?rahmen=ohne), eigene Ansicht der VibeMind-App */
+.ohne-rahmen .rahmen { min-height: 0; }
+.ohne-rahmen main { max-width: none; padding: 8px 12px; }

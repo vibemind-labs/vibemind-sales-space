@@ -11,6 +11,7 @@ os.environ.setdefault("SALES_DB_URL", "postgresql://x:y@127.0.0.1:1/x")
 import pytest  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
+import kalender  # noqa: E402
 import kalender_sicht  # noqa: E402
 import server  # noqa: E402
 import ui  # noqa: E402
@@ -107,6 +108,70 @@ def test_kollegen_verdraengen_die_eigenen_nicht(monkeypatch):
     assert 'data-alle="205" data-meine="105">Kalender (205)</h2>' in antwort.text
 
 
+def test_eigene_vorne_und_hinten_ergeben_hundert(monkeypatch):
+    _belegt(monkeypatch, *[_termin(n) for n in range(40)], *[_termin(n, "ben") for n in range(40, 100)],
+            *[_termin(n) for n in range(100, 175)])
+    zeilen = _zeilen(_get())
+    assert len([z for z in zeilen if not z[1]]) == 100
+    assert [z[2] for z in zeilen if z[1]] == [f"Termin {n:03d}" for n in range(100, 160)]
+
+
+@pytest.mark.parametrize("quellen, text", [([], "Kein Kalender verbunden"),
+                                           ([{"id": 1}], "Keine Einträge im Zeitfenster.")])
+def test_leere_liste_traegt_ihre_zahlen(monkeypatch, quellen, text):
+    monkeypatch.setattr(kalender, "konfiguration", lambda: ("", "", ""))
+    monkeypatch.setattr(server, "kalenderquellen_lesen", lambda nur_aktive=True: quellen)
+    antwort = _get()
+    assert '<h2 id="kalender-liste-titel" data-alle="0" data-meine="0">Kalender (0)</h2>' in antwort.text
+    assert f'<p class="meta">{text}' in antwort.text
+
+
 def test_tabelle_ohne_marken_wie_bisher():
     assert "<tbody><tr><td" in ui._tabelle(["A"], [["x"]])
     assert '<tbody><tr data-wer="meine"><td' in ui._tabelle(["A"], [["x"]], zeilen_attribute=[' data-wer="meine"'])
+
+
+OHNE = "/kalender?rahmen=ohne"
+
+
+def test_ohne_rahmen_nur_das_kalenderblatt(monkeypatch):
+    def nie():
+        raise AssertionError("Listen gebaut, die niemand sieht")
+    monkeypatch.setattr(ui, "kalender_abschnitte", nie)
+    antwort = _get(OHNE + "&datum=2099-09-04&ansicht=monat")
+    assert antwort.status_code == 200
+    assert '<body class="ohne-rahmen">' in antwort.text and '<div id="kalender"></div>' in antwort.text
+    for weg in ("<nav", "<h1", "<h2", "<form", 'class="tabelle"'):
+        assert weg not in antwort.text, weg
+    start = _start(antwort)
+    assert (start["datum"], start["ansicht"], start["ich"]) == ("2099-09-04", "monat", "anna")
+
+
+def test_ohne_rahmen_gleiche_rechte_und_koepfe(als):
+    koepfe = als("ben", "kalender")
+    voll, ohne = _get(koepfe=koepfe), _get(OHNE, koepfe)
+    assert _start(voll) == _start(ohne)
+    assert _start(ohne)["darf_schreiben"] is False
+    for kopf in ("content-security-policy", "x-frame-options", "cache-control", "referrer-policy"):
+        assert voll.headers[kopf] == ohne.headers[kopf], kopf
+    assert ohne.headers["x-frame-options"] == "DENY"
+    assert ohne.headers["content-security-policy"] == ui_kalender.csp_kalender(ui)
+    assert _get("/kontakte?rahmen=ohne", koepfe).status_code == 403
+
+
+@pytest.mark.parametrize("abfrage", ["", "?rahmen=", "?rahmen=mit", "?rahmen=OHNE", "?rahmen=ohne&rahmen=mit"])
+def test_sonst_die_normale_seite(abfrage):
+    antwort = _get("/kalender" + abfrage)
+    assert antwort.text == _get("/kalender").text
+    assert "</head><body><div" in antwort.text and '<nav class="seite">' in antwort.text
+    assert "<h1>Kalender</h1>" in antwort.text and "Kommende Termine" in antwort.text
+
+
+def test_nicht_angemeldet_nennt_den_grund_nur_ohne_rahmen(als):
+    als("ben")                                                   # Anmeldung scharf, Anfrage ohne Cookie
+    ohne, voll = _get(OHNE), _get("/kalender")
+    for antwort in (ohne, voll):
+        assert (antwort.status_code, antwort.headers["location"]) == (303, "/login")
+    assert ohne.headers["x-vibemind-grund"] == "nicht-angemeldet"
+    assert "x-vibemind-grund" not in voll.headers
+    assert "x-vibemind-grund" not in _get("/kontakte?rahmen=ohne").headers

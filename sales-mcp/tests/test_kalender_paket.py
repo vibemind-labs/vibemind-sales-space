@@ -83,3 +83,7 @@ def test_verborgene_zeilen_bleiben_am_handy_verborgen():
     css = (ORDNER / "kalender.css").read_text(encoding="utf-8").replace(" ", "")
     assert re.search(r"\.tabelletr\[hidden\][^{]*\{display:none!important", css)
     assert re.search(r"\.tabelle\[hidden\][^{]*\{display:none!important", css)
+
+
+def test_paket_kennt_die_fassung_ohne_rahmen():
+    assert ".ohne-rahmen main" in (ORDNER / "kalender.css").read_text(encoding="utf-8")

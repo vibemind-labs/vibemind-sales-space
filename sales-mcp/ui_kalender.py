@@ -282,12 +282,15 @@ def routen(ui) -> list:
                 z = server._q("select name, enrichment from leads where id = %s", (lid,))
                 if z and not server._privat(z[0]["enrichment"] or {})                         and not server._sammelkontakt(lid):
                     start["neu_kunde"] = {"lead_id": lid, "name": z[0]["name"] or ""}
+        # Fassung fuer die eigene Ansicht der App: nur das Kalenderblatt.
+        ohne_rahmen = ui._ohne_rahmen(request.scope)
         rumpf = ('<link rel="stylesheet" href="/static/kalender/kalender.css">'
                  '<div id="kalender"></div>'
                  f'<script type="application/json" id="kalender-start">{_json_im_html(start)}</script>'
                  '<script src="/static/kalender/kalender.js" defer></script>'
-                 + ui.kalender_abschnitte())
-        antwort = ui._seite("Kalender", rumpf)
+                 + ("" if ohne_rahmen else ui.kalender_abschnitte()))
+        antwort = ui._seite("Kalender", rumpf, titel_zeigen=not ohne_rahmen,
+                            rahmen=not ohne_rahmen)
         antwort.headers["Content-Security-Policy"] = csp_kalender(ui)
         antwort.headers["Cache-Control"] = "no-store"
         return antwort
