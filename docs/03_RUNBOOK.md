@@ -5335,3 +5335,167 @@ Claim im WORKBOARD und im Vault. Keine Rechnernamen und keine Werte in Befehlen 
    beschrieben. Kein `drop`.
 5. Abrechnung und pm-claw zurueck: siehe `ausrollen.md` (Rueckweg „Teil E: Druck für Sales“) und
    die Abbilder von pm-claw des vorigen Stands.
+
+## Anmeldung über VibeMind (gebaut 27.12.2026, Vorgabe aus)
+
+Wer in der VibeMind-App angemeldet ist, öffnet den Reiter Sales ohne zweite Anmeldung. `sales-ui` prüft dafür jede
+Anfrage aus der App beim Zugangsdienst von VibeMind: wer das ist und ob die Person Sales benutzen darf. Beim Ansehen
+gilt eine Antwort bis zu 5 Sekunden weiter, eine Änderung fragt immer neu. Die eigene Anmeldung von Sales (Name und
+Passwort) bleibt, zum Beispiel für das Handy: ohne Anmeldung der App und ohne Marke in der Anfrage gilt in jeder
+Stufe nur sie.
+
+**Ausgeliefert ist die Stufe `aus`: Sales verhält sich dann wie bisher.** Eingeschaltet und ausgerollt wird nur auf
+das Wort des Betreibers, jeder Schritt unten einzeln. Die App schickt die Anmeldung außerdem erst mit ihrem eigenen
+Schalter `SALES_ANMELDUNG=an`.
+
+### Einstellungen und Stufen
+
+Drei Werte, nur für `sales-ui`, keiner ist geheim. Sie stehen in der `.env` des Basis-Ladens, für weitere Läden in
+`deploy/laeden/<laden>.env`. Jeder Laden ist ein eigener Container und nennt seine eigene Organisation.
+
+| Name | Wert |
+|---|---|
+| `VIBEMIND_ZUGANG_URL` | `https`-Adresse des Zugangsdienstes. `http` gilt nur zum eigenen Rechner, und das wäre hier der Container selbst. |
+| `VIBEMIND_ZUGANG_ORGANISATION` | Kurzname der Organisation im Zugangsdienst, für die dieser Laden läuft |
+| `VIBEMIND_ZUGANG_STUFE_SALES` | `aus`, `melden` oder `scharf`. Leer gilt als `aus`, jeder andere Wert (auch ein Tippfehler) als `scharf`. |
+
+- **`aus`:** Sales beachtet die Anmeldung der App nicht und liest die neue Spalte nicht.
+- **`melden`** (Probebetrieb): Eine gültige eigene Sitzung gewinnt, die Anmeldung der App kommt nur dazu. Lehnt der
+  Zugangsdienst ab, geht es mit der eigenen Anmeldung weiter, und die Art der Ablehnung steht im Log. Den Weg über
+  die App sieht man hier erst nach „Abmelden“ oder wenn die eigene Sitzung nach 12 Stunden abläuft. Ohne
+  `UI_SESSION_SECRET` bleibt die Oberfläche in dieser Stufe offen wie bisher.
+- **`scharf`:** Kommt die Anfrage aus der App, entscheidet allein der Zugangsdienst. Eine alte Sales-Sitzung im
+  Reiter ändert daran nichts.
+
+**Der Kurzname darf nur aus Kleinbuchstaben und Ziffern bestehen** (2 bis 31 Zeichen, vorn ein Buchstabe). Mit einem
+Bindestrich lehnt Sales jede Anfrage ab, die eine Marke nennt („Kein Sales für diese Marke“). Großbuchstaben oder
+andere Zeichen zählen wie ein leerer Wert. Fehlt die Adresse oder der Kurzname, kommt in `scharf` niemand über die
+App hinein („Anmeldung gerade nicht prüfbar“).
+
+### Wer was darf
+
+Die Person braucht im Zugangsdienst einen Zugang zu dieser Organisation und den Bereich `sales`, auch der Betreiber.
+Die Rolle rechnet Sales bei jeder Anfrage neu:
+
+| Laut Zugangsdienst | Rolle in Sales |
+|---|---|
+| Betreiber | `freigeben` |
+| Admin der Marke | `freigeben`, aber ohne die drei Seiten, die am Server handeln: `/team/laden-anlegen`, `/team/tailscale-einladen`, `/whatsapp/besitzer-verbinden` |
+| Mitglied, in `benutzer` steht `kalender` | `kalender` |
+| jedes andere Mitglied | `lesen` |
+
+Steht bei einem Mitglied `freigeben` in der Tabelle, zählt das über die App nicht: freigeben darf dort nur, wen der
+Zugangsdienst als Admin oder Betreiber nennt. Mit der eigenen Anmeldung gilt weiter die Rolle aus der Tabelle.
+Schlüssel von Programmen kommen auf diesem Weg nie hinein.
+
+### Einschalten
+
+Voraussetzung: `sales-mcp` und `sales-ui` laufen mit einem Stand, der `benutzer_verbinden.py` enthält. Platzhalter:
+`<laden-schema>` (für den Basis-Laden `sales`), `<db-container>`, `<laden>`, `<name>`, `<kennung>`.
+
+1. **Spalte anlegen**, je Laden in dessen Schema, als `supabase_admin`. Vorher sichern wie unter „Angebot per Mail“,
+   Schritt 3. Ein zweiter Lauf ändert nichts.
+   ```bash
+   docker exec -i <db-container> psql -U supabase_admin -d postgres \
+     -v ON_ERROR_STOP=1 -v schema=<laden-schema> < db/zugang-konto.sql
+   ```
+   Fehlt die Spalte, bekommt in `scharf` jeder aus der App eine Absage; in `melden` gilt weiter die eigene Anmeldung.
+2. **Die Zeile des Betreibers verknüpfen, bevor die Stufe eingeschaltet wird** (nächster Abschnitt). Sonst legt Sales
+   beim ersten Öffnen eine neue, leere Zeile für ihn an, ohne seine Post und seinen privaten Kalender. Passiert es
+   doch, repariert das spätere Verknüpfen es: Das Konto wandert an die alte Zeile, die automatische wird abgeschaltet.
+3. **Werte eintragen**, zuerst mit `VIBEMIND_ZUGANG_STUFE_SALES=melden`, dann den Container neu erzeugen. Ein
+   `restart` genügt nicht, er liest die Werte nicht neu.
+   ```bash
+   bash deploy/sales-ui-neu.sh                                      # Basis-Laden
+   docker compose --env-file deploy/laeden/<laden>.env up -d --no-deps --force-recreate sales-ui   # weiterer Laden
+   ```
+4. **Log ansehen** (weitere Läden: `<laden>-ui`):
+   ```bash
+   docker logs --since 1h sales-ui 2>&1 | grep vibemind-anmeldung
+   ```
+   Je Art höchstens eine Zeile je Minute, nie mit Name, Mail oder Kennung. `art=datenbank sqlstate=42703` heißt: die
+   Spalte fehlt. `art=kein_benutzer`: die Person ist nicht zugeordnet oder abgeschaltet. `art=nicht_eingerichtet`:
+   Adresse oder Kurzname fehlt oder ist ungültig.
+5. **Erst wenn das passt:** Stufe `scharf` und Schritt 3 noch einmal.
+
+### Verknüpfen und lösen
+
+Im Container des jeweiligen Ladens (weitere Läden: `<laden>-mcp`):
+
+```bash
+docker exec sales-mcp python benutzer_verbinden.py <name> <kennung>
+docker exec sales-mcp python benutzer_verbinden.py --loesen <name>
+```
+
+- `<name>` ist der Name des Benutzers in Sales.
+- `<kennung>` ist die Konto-Kennung der Person im Zugangsdienst (eine uuid). Sie steht in dessen Mitgliederliste
+  (`GET /v1/verwaltung/<organisation>/mitglieder`, Feld `konto`). Die Seite Verwaltung ruft diese Liste ab, zeigt
+  aber nur die Mail an; die Kennung sieht man dort in der Antwort (Entwicklerwerkzeuge des Browsers, Netzwerk).
+  Nicht in Chat, Log oder Repo schreiben.
+- Ein Konto gehört höchstens zu einem Benutzer und umgekehrt. Hängt das Konto schon an einem anderen Benutzer mit
+  eigenem Passwort oder der Benutzer an einem anderen Konto, ändert das Skript nichts und meldet es: erst lösen.
+- **Lösen sperrt niemanden.** Beim nächsten Öffnen der App bekommt die Person eine neue Zeile oder den Hinweis
+  „Benutzer nicht zugeordnet“. Nach dem Lösen seiner Zeile muss der Betreiber sie neu verknüpfen, sonst fehlen ihm
+  über die App Post und privater Kalender.
+
+### Neue Personen
+
+Kommt jemand zum ersten Mal über die App und ist nicht verknüpft, legt Sales eine Zeile in `benutzer` an: Name ist
+die Mail (fehlt sie, `vibemind-` und acht Zeichen), Rolle `lesen`, kein Passwort. Die Person sieht Sales, kann aber
+nichts ändern, außer die eigenen Kalender auf `/team/kalender` zu pflegen. Post anderer sieht sie nicht, private
+Termine anderer nur als „Privattermin“. Ein Admin bekommt auch mit einer solchen Zeile `freigeben`.
+
+Gibt es schon einen Benutzer mit diesem Namen, übernimmt Sales ihn nie von selbst. Die Person sieht „Benutzer nicht
+zugeordnet“, bis der Betreiber verknüpft.
+
+Soll ein Mitglied nur den Kalender sehen, die Rolle direkt in der Tabelle setzen, nicht mit `benutzer_anlegen.py`
+(das vergibt immer auch ein Passwort):
+`update <laden-schema>.benutzer set rolle = 'kalender' where name = '<name>'`.
+
+### Jemanden sofort sperren
+
+Es gibt zwei Wege hinein, darum zwei Sperren. Im Zweifel beide setzen.
+
+- **Weg über die App:** in der Verwaltung des Zugangsdienstes „Gesperrt“ setzen. Änderungen sind sofort zu, das
+  Ansehen nach wenigen Sekunden. Eine eigene Sales-Sitzung (Name und Passwort, etwa am Handy) erreicht diese Sperre
+  noch nicht, und in der Stufe `melden` gilt eine solche Sitzung auch im Reiter weiter.
+- **Eigene Sales-Sitzung:** `update <laden-schema>.benutzer set aktiv = false where name = '<name>'`. Das wirkt ab
+  der nächsten Anfrage. Ist die Zeile verknüpft, ist damit auch der Weg über die App zu. Ist sie nicht verknüpft,
+  bleibt er offen. `benutzer_anlegen.py` für denselben Namen schaltet die Zeile wieder ein.
+
+### Wenn der Zugangsdienst ausfällt
+
+- **Ansehen geht weiter**, mit der letzten Antwort des Dienstes: bis die Anmeldung der App abläuft, höchstens 12
+  Stunden nach dieser Antwort. Wer mit seiner jetzigen Anmeldung noch nicht da war, kommt nicht hinein. Das gilt
+  für alle, wenn `sales-ui` während des Ausfalls neu startet.
+- **Ändern geht nicht.** Jede Änderung fragt neu. Ohne Antwort wird nichts getan, nach höchstens etwa 6 Sekunden
+  kommt „Anmeldung gerade nicht prüfbar“. Das gilt auch für die Freigabe.
+- Eine Sperre, die erst während des Ausfalls gesetzt wird, kommt hier nicht an. Dann `aktiv = false` benutzen.
+- Die eigene Anmeldung von Sales geht im Browser weiter, in `melden` auch im Reiter der App.
+
+### Meldungen, die eine Person sehen kann
+
+| Titel | Bedeutung |
+|---|---|
+| Kein Sales für diese Marke | In der App ist eine andere Marke gewählt, oder der Kurzname hier ist falsch. |
+| Kein Zugang zu Sales | Kein Zugang zu dieser Organisation, oder ihr fehlt der Bereich `sales`. Das ändert ein Admin in der Verwaltung. |
+| Zugang gesperrt | Person oder Organisation ist in der Verwaltung gesperrt. |
+| Anmeldung fehlt | Die Anmeldung der App kam nicht an oder gilt nicht mehr. Reiter neu öffnen. |
+| Anmeldung gerade nicht prüfbar | Zugangsdienst oder Datenbank antwortet nicht, die Spalte fehlt, oder die Einstellungen sind unvollständig. |
+| Benutzer nicht zugeordnet | Der Name ist schon vergeben, oder die Zeile ist abgeschaltet (`aktiv = false`). Der Betreiber ordnet zu. |
+| Nur für den Betreiber | Eine der drei Seiten, die am Server handeln. |
+| Nur Lesen, Nicht für diese Anmeldung | Die Rolle erlaubt das nicht. |
+
+Die ersten sechs gibt es als Seite nur in `scharf`; in `melden` gilt stattdessen die eigene Anmeldung.
+
+### Zurück
+
+`VIBEMIND_ZUGANG_STUFE_SALES=aus` setzen und Schritt 3 von „Einschalten“ wiederholen. Danach gilt nur noch die eigene
+Anmeldung. Die Verknüpfungen bleiben stehen und gelten beim nächsten Einschalten wieder.
+
+Nur wenn auch die Spalte weg soll: **erst** die Stufe auf `aus`, dann `db/zugang-konto-zurueck.sql` mit demselben
+Aufruf wie in Schritt 1. Die Verknüpfungen sind dann verloren. Automatisch angelegte Benutzer bleiben stehen und
+belegen ihren Namen. Kommt die Spalte später wieder, muss jede Person neu verknüpft werden, auch der Betreiber.
+
+**Tests:** `sales-mcp/tests/test_vibemind_*.py`. Die Datenbank-Tests laufen gegen eine Wegwerf-Datenbank:
+`pwsh scripts/testdb-wegwerf.ps1` (Docker muss laufen, das Skript startet es nicht).

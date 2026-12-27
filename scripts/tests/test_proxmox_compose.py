@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILES = (
@@ -778,3 +779,43 @@ def test_ein_laden_mit_eigenem_ordner_teilt_KEINE_einzige_einhaengestelle(tmp_pa
     assert len(quellen) == 15
     falsch = {k: v for k, v in quellen.items() if v != eigene[k[1]]}
     assert falsch == {}, f"teilt weiterhin mit dem Basis-Laden: {falsch}"
+
+
+# ---------------------------------------------------------------------------
+# Anmeldung ueber VibeMind (27.12.2026)
+# ---------------------------------------------------------------------------
+
+def test_sales_ui_reicht_vibemind_anmeldung_durch() -> None:
+    """sales-ui hat KEIN env_file: ohne diese drei Zeilen kaeme die
+    Anmeldung aus der App nie an. Ohne Wert bleibt sie aus. Kein anderer
+    Dienst prueft sie, also bekommt sie auch keiner. VIBEMIND_ZUGANG_UEBER
+    fehlt mit Absicht: ein Laden gilt fuer genau eine Organisation.
+
+    Liest den Arbeitsbaum, nicht HEAD: es geht um den Wortlaut der Zeilen."""
+    dienste = yaml.safe_load(
+        (ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+
+    def zugang(dienst: dict) -> list[str]:
+        umgebung = dienst.get("environment") or []
+        zeilen = ([f"{k}={v}" for k, v in umgebung.items()]
+                  if isinstance(umgebung, dict) else umgebung)
+        return [z for z in zeilen if z.startswith("VIBEMIND_ZUGANG_")]
+
+    assert sorted(zugang(dienste["sales-ui"])) == [
+        "VIBEMIND_ZUGANG_ORGANISATION=${VIBEMIND_ZUGANG_ORGANISATION:-}",
+        "VIBEMIND_ZUGANG_STUFE_SALES=${VIBEMIND_ZUGANG_STUFE_SALES:-aus}",
+        "VIBEMIND_ZUGANG_URL=${VIBEMIND_ZUGANG_URL:-}",
+    ]
+    for name, dienst in dienste.items():
+        # Ein env_file truege die Werte an der Liste oben vorbei hinein.
+        assert "env_file" not in dienst, name
+        if name != "sales-ui":
+            assert zugang(dienst) == [], name
+
+    for datei in (".env.example", "deploy/laeden/beispiel.env"):
+        zeilen = (ROOT / datei).read_text(encoding="utf-8").splitlines()
+        assert [z for z in zeilen if z.startswith("VIBEMIND_ZUGANG_")] == [
+            "VIBEMIND_ZUGANG_URL=",
+            "VIBEMIND_ZUGANG_ORGANISATION=",
+            "VIBEMIND_ZUGANG_STUFE_SALES=aus",
+        ], datei
