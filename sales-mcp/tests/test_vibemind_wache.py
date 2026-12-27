@@ -207,7 +207,8 @@ def test_melden_laesst_cookie_gelten(einschalten):
 
 
 def test_melden_nimmt_nichts_weg(einschalten, zeilen, monkeypatch):
-    """Eine gültige eigene Sitzung gewinnt, auch wenn die App weniger erlaubt. Dann entsteht auch keine Zeile."""
+    """Eine gültige eigene Sitzung gewinnt, auch wenn die App weniger erlaubt. Eine Anfrage mit ihrem Cookie liest
+    und legt keine Zeile zur Person an. Die Prüfanfrage der App vor dem Öffnen kommt ohne Cookie, sie tut beides."""
     einschalten("melden")
 
     def nie(_person):

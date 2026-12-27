@@ -5421,7 +5421,9 @@ Dazu `<db-container>` (Datenbank), `<name>` (Benutzer in Sales) und `<kennung>` 
    steht unter „Neue Personen“. Darum in dieser Reihenfolge, die Bereiche einer Organisation ändert nur der Betreiber:
    1. **Die übergeordnete Organisation** bekommt den Bereich `sales`. Hat ihn nur die Marke, kommt jedes Mitglied der
       übergeordneten in Sales hinein, egal was bei ihm ausgewählt ist, und einschränken lässt es sich dort nicht: Der
-      Dienst lehnt `sales` in seiner Auswahl ab (`422`).
+      Dienst lehnt `sales` in seiner Auswahl ab (`422`). **Das wirkt auch außerhalb dieses Ladens:** Marken, die
+      danach in der App neu angelegt werden, erben den Bereich. Und wer eine eigene Auswahl ohne `sales` hat, verliert
+      Sales in jeder anderen Marke, die den Bereich schon hat und in die er nur über die übergeordnete kommt.
    2. **Deren Mitgliederliste durchgehen.** Wer keine eigene Auswahl hat, hat alle Bereiche, also auch `sales`. Wer
       Sales nicht sehen soll, bekommt eine Auswahl ohne `sales`. Sie gilt für alle Marken, in die er nur über die
       übergeordnete Organisation kommt.
@@ -5457,9 +5459,15 @@ Dazu `<db-container>` (Datenbank), `<name>` (Benutzer in Sales) und `<kennung>` 
    ```bash
    docker logs --since 1h sales-ui 2>&1 | grep vibemind-anmeldung
    ```
-   **Ein leeres Log allein beweist nichts:** Eine gelungene Anmeldung über die App steht nie darin. Und solange in
-   `melden` eine eigene Sitzung gilt, fragt Sales die Datenbank nicht nach der Person, `datenbank` und
-   `kein_benutzer` können dann gar nicht auftauchen. Name, Mail oder Kennung stehen nie in diesen Zeilen.
+   **Ein leeres Log allein beweist nichts:** Eine gelungene Anmeldung über die App steht nie darin. Name, Mail oder
+   Kennung stehen nie in diesen Zeilen.
+
+   **Eine eigene Sitzung im Reiter verhindert die automatische Zeile nicht.** Bevor die App den Reiter lädt, schickt
+   sie eine Prüfanfrage mit ihrer Anmeldung, aber ohne Cookie. Von der eigenen Sitzung weiß Sales dabei nichts: Es
+   sucht die Person in der Datenbank und legt ihr eine Zeile an, wenn ihr Konto noch nicht verknüpft ist. Auch
+   `datenbank` und `kein_benutzer` können so im Log stehen, obwohl die Person ganz normal arbeitet.
+   `benutzer_verbinden.py` löst die automatische Zeile später ab (Schritt 2). Die Seiten danach tragen das Cookie,
+   für sie gilt die eigene Sitzung.
 
    | `art=` | Bedeutung |
    |---|---|
@@ -5477,8 +5485,13 @@ Dazu `<db-container>` (Datenbank), `<name>` (Benutzer in Sales) und `<kennung>` 
 
    Je Art gibt es höchstens eine Zeile in 60 Sekunden. Alle Datenbankfehler zählen als eine Art: Ein zweiter, anderer
    Fehler bleibt so lange unsichtbar. Nach einer Korrektur also eine Minute warten und die Probe wiederholen.
-7. **Erst wenn die Probe gelungen ist:** Stufe `scharf`, Container neu erzeugen und `sperren-pruefen` wie in
-   Schritt 4, dann den Reiter mit „⌂ Start“ oder einem Neustart der App noch einmal öffnen.
+7. **Vor `scharf` alle anderen prüfen, die einen eigenen Benutzer in Sales haben** und die App mit
+   `SALES_ANMELDUNG=an` benutzen. In `melden` fällt ihnen nichts auf, weil ihre eigene Sitzung gilt. In `scharf` zählt
+   sie im Reiter nicht mehr: Wer nicht verknüpft ist, steht ohne seine Mails und seinen privaten Kalender da, und wer
+   in VibeMind weder Admin noch Betreiber ist, darf nicht mehr freigeben. Wie man sie prüft, steht im Repo vibemind-os
+   in `docs/operations/2026-12-27-sales-anmeldung-ausrollen.md`, Schritt 8.
+8. **Erst wenn die Probe gelungen ist und Schritt 7 erledigt ist:** Stufe `scharf`, Container neu erzeugen und
+   `sperren-pruefen` wie in Schritt 4, dann den Reiter mit „⌂ Start“ oder einem Neustart der App noch einmal öffnen.
 
 ### Verknüpfen und lösen
 
@@ -5526,6 +5539,10 @@ steht. Bei Mitgliedern der übergeordneten Organisation wirkt das nur, wenn auch
 Rückweg landet dort, ohne die Anmeldung der App. Er braucht darum im selben Browser eine eigene Sales-Sitzung
 desselben Benutzers. Wer Name und Passwort für Sales hat, meldet sich im Browser an und verbindet dort. Automatisch
 angelegte Personen haben kein Passwort: Sie tragen auf `/team/kalender` die iCal-Adresse ihres Kalenders ein.
+
+**Neue Fenster:** Dokumente und Bilder von Sales öffnet die App im Reiter selbst, zurück geht es mit „Zurück“ in der
+Leiste darüber. Andere Seiten von Sales, die ein neues Fenster öffnen (zum Beispiel „Mail ansehen“ auf einer Karte
+unter `/freigaben`), gehen in den Browser und verlangen dort die eigene Anmeldung.
 
 Gibt es schon einen Benutzer mit diesem Namen, übernimmt Sales ihn nie von selbst. Die Person sieht „Benutzer nicht
 zugeordnet“, bis der Betreiber verknüpft.
