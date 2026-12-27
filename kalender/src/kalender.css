@@ -93,3 +93,13 @@
 .vk-ebene { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .vk-ebene input { margin: 0; }
 .vk-punkt { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+
+/* Alle | Nur meine */
+.vk-wer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; font-size: 0.9rem; }
+.vk-wer button { font: inherit; min-height: 44px; padding: 6px 14px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--linie_stark, #8a85a0); background: var(--flaeche, #ffffff); color: var(--schrift, #14121a); }
+.vk-wer button[aria-pressed='true'] { background: var(--akzent, #5b3fd6); border-color: var(--akzent, #5b3fd6);
+  color: var(--akzent_auf, #ffffff); }
+.vk-wer-text { color: var(--gedaempft, #5d5872); }
+/* Die Seite macht Tabellen am Handy zu Karten (display: block); das schlüge [hidden]. */
+.tabelle[hidden], .tabelle tr[hidden] { display: none !important; }

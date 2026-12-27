@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 
 from starlette.testclient import TestClient
 
@@ -69,3 +70,16 @@ def test_paket_ohne_symbolschrift_und_ohne_umleitung():
     text = _js()
     for s in ("buttonIcons:!1", 'redirect:"manual"', "Abgemeldet – bitte neu anmelden"):
         assert s in text, s
+
+
+def test_paket_kennt_den_umschalter():
+    text = _js()
+    for s in ("Nur meine: ohne die Kalender der Kollegen", "vibemind.kalender.wer", "kalender-liste-titel"):
+        assert s in text, s
+
+
+def test_verborgene_zeilen_bleiben_am_handy_verborgen():
+    # ui._STIL setzt am Handy tr/table auf display:block; das schlaegt [hidden].
+    css = (ORDNER / "kalender.css").read_text(encoding="utf-8").replace(" ", "")
+    assert re.search(r"\.tabelletr\[hidden\][^{]*\{display:none!important", css)
+    assert re.search(r"\.tabelle\[hidden\][^{]*\{display:none!important", css)

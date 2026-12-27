@@ -11,10 +11,13 @@ import timeGridPlugin from '@fullcalendar/timegrid';
 
 import { type Art, braucheBestaetigung, type Ereignis, FARBEN, zuAenderung, zuEvent } from './abbild';
 import { type Oberflaeche, schreiben } from './ablauf';
+import { Abruf } from './abruf';
 import * as api from './api';
 import { ausgeschaltet, farbeFuer, FESTE_EBENEN, filtern, umschalten } from './ebenen';
 import { grundOptionen, naechsteVolleStunde } from './einstellungen';
 import { anlegenOeffnen, bearbeitenOeffnen, detailsOeffnen, konfliktFragen, type Kontext, zeitText } from './fenster';
+import { listeAnwenden } from './listen';
+import { NUR_MEINE_TEXT, sichtbareEbenen, sichtbareTermine, waehlen, wahl } from './wer';
 
 interface Start {
   csrf: string;
@@ -23,6 +26,8 @@ interface Start {
   datum: string;
   ansicht: string;
   freigaben_url: string;
+  /** Name der angemeldeten Person; leer oder fehlend heisst: kein Umschalter. */
+  ich?: string;
   neu_kunde?: { lead_id: string; name: string };
 }
 
@@ -135,6 +140,46 @@ function ebenenLeiste(wurzel: HTMLElement, beiAenderung: () => void) {
   };
 }
 
+function werLeiste(wurzel: HTMLElement, beiAenderung: () => void): void {
+  const leiste = document.createElement('div');
+  leiste.className = 'vk-wer';
+  leiste.setAttribute('role', 'group');
+  leiste.setAttribute('aria-label', 'Welche Termine');
+  const text = document.createElement('span');
+  text.className = 'vk-wer-text';
+  text.textContent = NUR_MEINE_TEXT;
+  const knoepfe = (['alle', 'meine'] as const).map((w) => {
+    const knopf = document.createElement('button');
+    knopf.type = 'button';
+    knopf.textContent = w === 'alle' ? 'Alle' : 'Nur meine';
+    knopf.onclick = () => {
+      if (wahl() === w) return;
+      waehlen(w);
+      zeichnen();
+      beiAenderung();
+    };
+    return { w, knopf };
+  });
+  const zeichnen = () => {
+    for (const { w, knopf } of knoepfe) knopf.setAttribute('aria-pressed', String(wahl() === w));
+    text.hidden = wahl() !== 'meine';
+  };
+  zeichnen();
+  leiste.append(...knoepfe.map((k) => k.knopf), text);
+  wurzel.before(leiste);
+}
+
+function listenZeigen(ich: string): void {
+  const zeilen = [...document.querySelectorAll<HTMLElement>('tr[data-wer]')];
+  // Ohne Namen markiert der Server jeden Eintrag mit Besitzer als "kollege": dann nie filtern.
+  listeAnwenden({
+    titel: document.getElementById('kalender-liste-titel'),
+    leer: document.getElementById('kalender-liste-leer'),
+    tabelle: zeilen[0]?.closest<HTMLElement>('.tabelle') ?? null,
+    zeilen,
+  }, ich !== '' && wahl() === 'meine');
+}
+
 function starten(): void {
   const wurzel = document.getElementById('kalender');
   const start = startdaten();
@@ -144,13 +189,32 @@ function starten(): void {
   // Die Ebenen der letzten Antwort; der Schalter filtert ohne neue Anfrage.
   let geladen: EventInput[] = [];
   let ausDemSpeicher = false;
-  const zeigeEbenen = ebenenLeiste(wurzel, () => {
-    ausDemSpeicher = true;
-    kalender?.refetchEvents();
-  });
-  const darf = start.darf_schreiben === true;
-  // eslint-artig vorab deklariert: die Oberflaeche braucht den Kalender zum Neuladen.
+  // Umgeschaltet, aber der Kalender zeigt noch die Termine der vorigen Wahl.
+  let umgeschaltet = false;
+  // eslint-artig vorab deklariert: Schalter und Oberflaeche brauchen den Kalender zum Neuladen.
   let kalender: Calendar | null = null;
+  const ich = start.ich ?? '';
+  const abruf = new Abruf();
+  let ebenen: Ebene[] = [];
+  let farben = new Map<string, string>();
+  const sichtbar = () => filtern(sichtbareTermine(geladen, wahl(), ich), ausgeschaltet());
+  // Gelten die gemerkten Termine nicht (Anfrage laeuft, letzte gescheitert), wird normal neu geladen.
+  const neuFiltern = () => {
+    umgeschaltet = true;
+    ausDemSpeicher = abruf.ausSpeicher();
+    kalender?.refetchEvents();
+  };
+  // Ohne Namen gibt es kein "meine", also auch keinen Umschalter.
+  if (ich) {
+    werLeiste(wurzel, () => {
+      zeigeEbenen(sichtbareEbenen(ebenen, wahl(), ich), farben);
+      listenZeigen(ich);
+      neuFiltern();
+    });
+  }
+  const zeigeEbenen = ebenenLeiste(wurzel, neuFiltern);
+  listenZeigen(ich);
+  const darf = start.darf_schreiben === true;
   const ui: Oberflaeche = {
     konfliktFragen,
     melden: (text, link) => leiste.melden(text, link),
@@ -190,27 +254,40 @@ function starten(): void {
       },
     } : {},
     events: (info, ok, fehler) => {
+      const liefern = () => { umgeschaltet = false; ok(sichtbar()); };
       if (ausDemSpeicher) {
         // Nur ein Schalter wurde bedient: dieselben Termine, neu gefiltert.
         ausDemSpeicher = false;
-        ok(filtern(geladen, ausgeschaltet()));
+        liefern();
         return;
       }
+      const nummer = abruf.beginnt();
+      const gescheitert = (e: Error, grund?: string) => {
+        // FullCalendar behaelt bei einem Fehler, was es zeigt. Nach einem Umschalten waere das
+        // die vorige Wahl: dann die zuletzt geladenen Termine nach der neuen filtern.
+        const neueste = abruf.fertig(nummer, false);
+        if (neueste && grund) leiste.laden([grund]);
+        if (neueste && umgeschaltet) liefern();
+        else fehler(e);
+      };
       api.laden(info.startStr, info.endStr).then((r) => {
         if (!r.ok) {
-          leiste.laden([r.daten.grund ?? 'Termine nicht abrufbar']);
-          fehler(new Error(r.daten.grund ?? 'Termine nicht abrufbar'));
+          const grund = r.daten.grund ?? 'Termine nicht abrufbar';
+          gescheitert(new Error(grund), grund);
           return;
         }
+        // Ueberholt: FullCalendar verwirft diese Antwort selbst, die neuere kommt noch.
+        if (!abruf.fertig(nummer, true)) { ok([]); return; }
         const hinweise = Array.isArray(r.daten.hinweise) ? (r.daten.hinweise as string[]) : [];
         leiste.laden(hinweise);
         const liste = Array.isArray(r.daten.ereignisse) ? (r.daten.ereignisse as Ereignis[]) : [];
-        const ebenen = Array.isArray(r.daten.ebenen) ? (r.daten.ebenen as Ebene[]) : [];
-        const farben = ebenenFarben(ebenen);
+        ebenen = Array.isArray(r.daten.ebenen) ? (r.daten.ebenen as Ebene[]) : [];
+        // Farben ueber alle Ebenen, sonst wechseln sie beim Umschalten.
+        farben = ebenenFarben(ebenen);
         geladen = liste.map((e) => zuEvent(e, darf, e.quelle_id ? farben.get(e.quelle_id) : undefined));
-        zeigeEbenen(ebenen, farben);
-        ok(filtern(geladen, ausgeschaltet()));
-      }, (e: unknown) => fehler(e instanceof Error ? e : new Error(String(e))));
+        zeigeEbenen(sichtbareEbenen(ebenen, wahl(), ich), farben);
+        liefern();
+      }, (e: unknown) => gescheitert(e instanceof Error ? e : new Error(String(e))));
     },
     select: (info) => {
       kalender?.unselect();
