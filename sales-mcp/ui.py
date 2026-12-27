@@ -2848,7 +2848,8 @@ def _zustand_badge(zustand: str) -> str:
             f'</span>')
 
 
-def _tabelle(spalten, zeilen, filterzeile=None, leer=None) -> str:
+def _tabelle(spalten, zeilen, filterzeile=None, leer=None,
+             zeilen_attribute: list[str] | None = None) -> str:
     """Die EINE Tabellenform dieser Oberflaeche — breit auf dem Desktop,
     gestapelte Karten auf dem Handy (Media-Query in `_STIL`).
 
@@ -2863,6 +2864,11 @@ def _tabelle(spalten, zeilen, filterzeile=None, leer=None) -> str:
     `zeilen` sind Listen FERTIGER Zellinhalte: escaped wird dort, wo die
     Zelle entsteht (mal ist es blosser Text, mal ein Verweis mit escaptem
     Namen darin), nicht hier — sonst waere das zweite Escapen sichtbar.
+
+    `zeilen_attribute` haengt je Zeile einen fertigen Attributtext samt
+    fuehrendem Leerzeichen an das `<tr>` (Kalenderliste, 27.12.2026). Er geht
+    UNGEESCAPED ins HTML und enthaelt deshalb nur festen Text aus dem Code,
+    nie Fremddaten.
     """
     kopf = "".join(f"<th>{_e(s)}</th>" for s in spalten)
     # Optionale Filterzeile im Kopf (Kontakte, 19.10.2026): fertige Zellen aus
@@ -2871,11 +2877,12 @@ def _tabelle(spalten, zeilen, filterzeile=None, leer=None) -> str:
                    '<tr class="filterzeile">'
                    + "".join(f"<td>{z}</td>" for z in filterzeile) + "</tr>")
     leib = []
-    for zeile in zeilen:
+    for nr, zeile in enumerate(zeilen):
+        attribute = zeilen_attribute[nr] if zeilen_attribute else ""
         zellen = "".join(
             f'<td data-label="{_e(spalten[i]) if i < len(spalten) else ""}">'
             f"{inhalt}</td>" for i, inhalt in enumerate(zeile))
-        leib.append(f"<tr>{zellen}</tr>")
+        leib.append(f"<tr{attribute}>{zellen}</tr>")
     if not zeilen and leer:
         leib.append(f'<tr><td colspan="{len(spalten)}">{_e(leer)}</td></tr>')
     thead = ('<thead class="mit-filter">' if filter_html else "<thead>")
@@ -6834,7 +6841,8 @@ def _freie_termine(betrachter: str, tage_voraus: int = 60) -> list:
         LOG.warning("freie Termine nicht lesbar: %s", type(e).__name__)
         return []
     return [{"beginn": t["beginn"], "ende": t["ende"], "titel": t["titel"],
-             "ort": t["ort"], "quelle": t["quelle"], "frei": True}
+             "ort": t["ort"], "quelle": t["quelle"], "besitzer": t["besitzer"],
+             "frei": True}
             for t in termine if t["frei"]]
 
 
@@ -7016,7 +7024,14 @@ def kalender_abschnitte() -> str:
     # die Marke "zwei Quellen". Farbliche Unterscheidung und Wochenansicht
     # sind Stufe 4 der Oberflaechen-Ueberarbeitung (Spec §2.5) — hier
     # bewusst nicht vorgezogen, damit dort nichts doppelt gebaut wird.
-    teile.append(f"<h2>Kalender ({len(eintraege)})</h2>")
+    # „Nur meine" blendet im Browser die Kalender der Kollegen aus, als
+    # Ansichtshilfe, nicht als Schutz. Einem Kollegen gehoert, was einen
+    # fremden `besitzer` traegt; der Laden-Kalender traegt keinen. Die Marke
+    # sagt nur „meine" oder „kollege", nie einen Namen.
+    meine = [not t.get("besitzer") or t["besitzer"] == betrachter
+             for t in eintraege]
+    teile.append(f'<h2 id="kalender-liste-titel" data-alle="{len(eintraege)}" '
+                 f'data-meine="{sum(meine)}">Kalender ({len(eintraege)})</h2>')
     if luecken:
         # Die Huerde steht UEBER der Liste: eine Quelle, die schweigt,
         # gilt sonst faelschlich als frei (Spec §2.2) — dieselbe Regel, die
@@ -7044,13 +7059,27 @@ def kalender_abschnitte() -> str:
     elif not eintraege:
         teile.append('<p class="meta">Keine Einträge im Zeitfenster.</p>')
     else:
+        # Die ersten 100 stehen da wie immer. Dahinter folgen verborgen weitere
+        # eigene, bis 100 eigene in der Tabelle sind: sonst waere „Nur meine"
+        # leer, sobald Kollegen die ersten 100 Plaetze fuellen.
+        grenze = 100
+        gezeigt = eintraege[:grenze]
+        attribute = [f' data-wer="{"meine" if m else "kollege"}"'
+                     for m in meine[:grenze]]
+        weitere = [t for t, m in zip(eintraege[grenze:], meine[grenze:])
+                   if m][:grenze - sum(meine[:grenze])]
+        gezeigt += weitere
+        attribute += [' data-wer="meine" data-weiter hidden'] * len(weitere)
         teile.append(_tabelle(
             ["Wann", "Titel", "Ort", "Quelle"],
             [[_zeit(t["beginn"]),
               _e(t["titel"]) + (' <span class="meta">(frei)</span>' if t.get("frei") else ""),
               _e(t["ort"]),
               f'<span class="badge">{_e(t["quelle"])}</span>']
-             for t in eintraege[:100]]))
+             for t in gezeigt],
+            zeilen_attribute=attribute))
+        teile.append('<p class="meta" id="kalender-liste-leer" hidden>'
+                     'Keine Einträge im Zeitfenster.</p>')
 
     if vergangen:
         teile.append(f"<h2>Vergangen ({len(vergangen)})</h2>")

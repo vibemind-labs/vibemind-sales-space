@@ -268,6 +268,7 @@ def routen(ui) -> list:
         darf_schreiben_rolle = rolle not in ("lesen", "kalender")
         start = {"csrf": ui.CSRF_TOKEN, "rolle": rolle,
                  "darf_schreiben": darf_schreiben_rolle,
+                 "ich": _betrachter(request),
                  "datum": tag.isoformat(),
                  "ansicht": ansicht if ansicht in ANSICHTEN else "woche",
                  "freigaben_url": "/freigaben"}
