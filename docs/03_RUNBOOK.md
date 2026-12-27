@@ -5590,8 +5590,9 @@ Es gibt zwei Wege hinein, darum zwei Sperren. Im Zweifel beide setzen.
 
 Die ersten sechs gibt es als Seite nur in `scharf`; in `melden` gilt stattdessen die eigene Anmeldung.
 
-Der Grund steht als Wort in der Kopfzeile `X-VibeMind-Grund`. Daran erkennt die App, welche Meldung es ist, und
-kann einen eigenen Text zeigen. Er sagt nie mehr als die Seite selbst.
+Der Grund steht als Wort in der Kopfzeile `X-VibeMind-Grund`. Daran erkennt die App, warum Sales ablehnt, und kann
+einen eigenen Text zeigen. `kein-zugang` steht für zwei Meldungen; welche es ist, sagt nur die Seite. Der Grund sagt
+nie mehr als sie.
 
 ### Zurück
 
@@ -5608,15 +5609,17 @@ belegen ihren Namen. Kommt die Spalte später wieder, muss jede Person neu verkn
 ### Kalender ohne Rahmen
 
 `/kalender?rahmen=ohne` zeigt nur das Kalenderblatt, ohne Menü, Überschrift und die Listen darunter. Die Adresse ist
-für die App gedacht, die den Kalender in einem eigenen Bereich zeigt. Es gilt nur genau diese Schreibweise, sonst kommt
-die normale Seite.
+für die App gedacht, die den Kalender in einem eigenen Bereich zeigt. `rahmen` muss genau einmal und genau als `ohne`
+dastehen, sonst kommt die normale Seite. `datum`, `ansicht` und `neu` gehen daneben wie sonst auch.
 
 - **Nur das Aussehen ist anders.** Anmeldung, Rollen und die Kopfzeilen zum Schutz sind dieselben wie bei `/kalender`.
   Auch hier darf keine andere Seite den Kalender in einen Rahmen einbetten.
 - **Ohne Anmeldung** leitet Sales wie sonst auf `/login` um. Nur bei dieser Adresse steht an der Umleitung
   `X-VibeMind-Grund: nicht-angemeldet`, damit die App nicht die Anmeldeseite in ihre Kalenderfläche lädt.
-- **Fällt die Datenbank beim Aufbau der Seite aus,** kommt auch hier die normale Fehlerseite mit Menü (503) und ohne
-  Grund in der Kopfzeile.
+- **Fällt die Datenbank aus,** kommt das Kalenderblatt meist trotzdem (200) und meldet „Datenbank nicht erreichbar“.
+  Scheitert schon die Anmeldung daran, kommt über die App in `scharf` 503 mit `nicht-pruefbar`, mit eigener
+  Sales-Sitzung ein 500 ohne Grund. Mit `neu=kunde` und einem Kontakt kommt die normale Fehlerseite mit Menü (503),
+  auch ohne Grund.
 
 **„Nur meine“ ist kein Schutz.** Der Umschalter „Alle“ und „Nur meine“ über dem Kalender blendet die Kalender der
 Kollegen nur im Browser aus. Der Browser hat ihre Termine trotzdem. Sollen Kollegen die Einzelheiten eines Kalenders

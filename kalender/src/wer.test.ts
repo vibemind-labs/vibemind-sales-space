@@ -35,6 +35,9 @@ describe('meine und Kollegen', () => {
   it('die drei festen Ebenen gehören nie einem Kollegen', () => {
     for (const id of ['kunde', 'eigen', 'handy']) expect(istKollege(id, 'anna', 'ben')).toBe(false);
   });
+  it('ein verbundener Kalender ohne Besitzer gilt als meine', () => {
+    for (const besitzer of ['', undefined]) expect(istKollege('q1', besitzer, 'ben')).toBe(false);
+  });
   it('blendet genau die Kalender anderer Besitzer aus', () => {
     expect(sichtbareEbenen(ebenen, 'meine', 'ben').map((e) => e.id)).toEqual(['kunde', 'eigen', 'handy', 'q2']);
     expect(sichtbareEbenen(ebenen, 'alle', 'ben')).toEqual(ebenen);

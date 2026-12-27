@@ -140,6 +140,7 @@ def test_ohne_rahmen_nur_das_kalenderblatt(monkeypatch):
     monkeypatch.setattr(ui, "kalender_abschnitte", nie)
     antwort = _get(OHNE + "&datum=2099-09-04&ansicht=monat")
     assert antwort.status_code == 200
+    assert "x-vibemind-grund" not in antwort.headers             # der Grund steht nur an Ablehnungen
     assert '<body class="ohne-rahmen">' in antwort.text and '<div id="kalender"></div>' in antwort.text
     for weg in ("<nav", "<h1", "<h2", "<form", 'class="tabelle"'):
         assert weg not in antwort.text, weg
