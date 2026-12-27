@@ -12,8 +12,8 @@ VIBEMIND_ZUGANG_URL, VIBEMIND_ZUGANG_ORGANISATION und VIBEMIND_ZUGANG_STUFE_SALE
 aus). Ohne beide Köpfe gilt in jeder Stufe die eigene Anmeldung. In `melden` wird aus jeder Ablehnung `eigene`.
 
 Gemerkt wird nur fürs Lesen, LESEN_MERKEN_S lang; antwortet der Dienst nicht, gilt beim Lesen die letzte Antwort
-weiter, solange der Einlass sie noch gelten lässt. Eine Änderung fragt immer neu und scheitert, wenn der Dienst
-nicht antwortet. In Logzeilen steht nur die Art der Ablehnung, nie ein Wert, eine Mail oder eine Kennung.
+weiter, solange der Einlass sie noch gelten lässt. Eine Änderung stellt immer eigene Fragen und scheitert, wenn der
+Dienst nicht antwortet. In Logzeilen steht nur die Art der Ablehnung, nie ein Wert, eine Mail oder eine Kennung.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import hashlib
 import itertools
 import json
 import logging
+import queue
 import threading
 import time
 import urllib.error
@@ -31,8 +32,8 @@ from typing import Callable, Mapping
 
 from spaces.zugang import einlass
 from spaces.zugang.einlass import (
-    MELDEN_S, SCHLUESSEL_VORSATZ, ZEITGRENZE_S, Auskunft, Einlass, bearer_aus, einstellungen_lesen, http_holen,
-    organisation_aus)
+    AUSFALL_S, GLEICHZEITIG_MAX, MELDEN_S, SCHLUESSEL_VORSATZ, ZEITGRENZE_S, Auskunft, Einlass, bearer_aus,
+    einstellungen_lesen, http_holen, organisation_aus)
 
 KOPF_HINWEIS = "X-VibeMind-Hinweis"
 LESEN_MERKEN_S = 5
@@ -121,9 +122,10 @@ def _rolle_lesen(koerper: bytes, organisation: str) -> _Rolle | None:
 class _Stand:
     """Was zu einem Anmeldewert gemerkt ist."""
 
-    rolle: _Rolle | None = None    # None: der Dienst hat die Frage nach der Rolle zuletzt abgelehnt
+    rolle: _Rolle | None = None    # None: noch keine Antwort, oder der Dienst hat die Frage zuletzt abgelehnt
     zeit: float = 0.0              # Beginn der Frage, aus der die Rolle stammt
     nummer: int = 0                # laufende Nummer dieser Frage
+    pause_seit: float = float("-inf")    # wann die Rollen-Frage eines Lesens zuletzt scheiterte
     abgewiesen: int = 0            # laufende Nummer der letzten Ablehnung beim frischen Fragen; 0: keine
 
 
@@ -135,10 +137,11 @@ class Anmeldung:
                  uhr: Callable[[], float] = time.time) -> None:
         self._einstellungen = einstellungen_lesen(env, BEREICH)
         self.stufe = self._einstellungen.stufe
+        self._holen = holen
         self._rollen_holen = rollen_holen
         self._uhr = uhr
         self._gemerkt = Einlass(self._einstellungen, holen=holen, uhr=uhr, merken_s=LESEN_MERKEN_S)
-        self._frisch = Einlass(self._einstellungen, holen=holen, uhr=uhr, merken_s=0)
+        self._plaetze = threading.BoundedSemaphore(GLEICHZEITIG_MAX)    # für die Fragen aus _begrenzt
         self._sperre = threading.Lock()
         self._nummern = itertools.count(1)
         self._staende: OrderedDict[str, _Stand] = OrderedDict()    # SHA-256 des Werts -> Stand
@@ -185,26 +188,73 @@ class Anmeldung:
     def _fragen(self, kennung: str, wert: str, schreibend: bool) -> Auskunft:
         """Die Auskunft zum Zugang; `alt` ist sie höchstens beim Lesen.
 
-        Lesen und Ändern haben je einen Einlass mit eigenem Gedächtnis. Hat eine Änderung eine Ablehnung
-        gesehen, fragt auch das Lesen frisch, bis der Zugang wieder erlaubt ist: sonst ließe die ältere Antwort
-        im Gedächtnis des Lesens die Person im Ausfall wieder hinein."""
+        Hat eine frische Frage eine Ablehnung gebracht, fragt auch das Lesen frisch, bis der Zugang wieder erlaubt
+        ist: sonst ließe die ältere Antwort im Gedächtnis des Lesens die Person im Ausfall wieder hinein."""
         with self._sperre:
             beginn = next(self._nummern)
             stand = self._staende.get(kennung)
             frisch = schreibend or (stand is not None and stand.abgewiesen > 0)
-        if not frisch:
-            return self._gemerkt.fragen(wert, BEREICH)
-        auskunft = self._frisch.fragen(wert, BEREICH)
-        if auskunft.alt or auskunft.art == "nicht_erreichbar":
-            return Auskunft("nicht_erreichbar")
+        if frisch:
+            # Ein eigener Einlass je Frage: ein gemeinsamer teilte eine Frage, die schon vor dieser Anfrage lief.
+            auskunft = Einlass(self._einstellungen, holen=self._holen_begrenzt, uhr=self._uhr).fragen(wert, BEREICH)
+        else:
+            auskunft = self._gemerkt.fragen(wert, BEREICH)
         with self._sperre:
-            stand = self._staende.get(kennung)
-            if stand is not None:      # ohne Stand kam die Person nie hinein, es gibt nichts zu entziehen
-                if auskunft.art != "erlaubt":
-                    stand.abgewiesen = next(self._nummern)
-                elif beginn > stand.abgewiesen:    # erst nach der Ablehnung gefragt
-                    stand.abgewiesen = 0
+            if auskunft.art == "erlaubt":
+                if not auskunft.alt:
+                    stand = self._stand(kennung)    # schon vor der Rollen-Frage, damit eine Ablehnung haftet
+                    if frisch and beginn > stand.abgewiesen:    # erst nach der Ablehnung gefragt
+                        stand.abgewiesen = 0
+            elif frisch and auskunft.art != "nicht_erreichbar":
+                # Ein unbekannter Wert ohne Stand bekommt keinen: sonst verdrängte er die Stände anderer.
+                if auskunft.art != "unbekannt" or kennung in self._staende:
+                    self._stand(kennung).abgewiesen = next(self._nummern)
         return auskunft
+
+    def _stand(self, kennung: str) -> _Stand:
+        """Unter der Sperre: der Stand zu diesem Wert, wenn nötig neu; der am längsten ungenutzte weicht."""
+        stand = self._staende.setdefault(kennung, _Stand())
+        self._staende.move_to_end(kennung)
+        while len(self._staende) > ROLLEN_MAX:
+            self._staende.popitem(last=False)
+        return stand
+
+    def _begrenzt(self, holen: Callable[..., tuple[int, bytes]], *frage: str) -> tuple[int, bytes] | None:
+        """Die Antwort auf eine Frage an den Dienst; None, wenn sie scheitert oder nach ZEITGRENZE_S (samt Warten
+        auf einen Platz) nicht da ist.
+
+        Gefragt wird in einem eigenen Thread, weil die Zeitgrenze von urllib nur je Netzschritt gilt. Den Platz gibt
+        er frei, wenn er wirklich endet; was er zu spät bringt, verfällt."""
+        frist = time.monotonic() + ZEITGRENZE_S
+        if not self._plaetze.acquire(timeout=ZEITGRENZE_S):
+            return None
+        ergebnis: queue.SimpleQueue[tuple[int, bytes] | None] = queue.SimpleQueue()
+
+        def arbeiten() -> None:
+            antwort = None
+            try:
+                antwort = holen(*frage)
+            except Exception:  # noqa: BLE001 - zählt als nicht erreichbar
+                pass
+            finally:
+                self._plaetze.release()
+                ergebnis.put(antwort)
+
+        try:
+            threading.Thread(target=arbeiten, name="vibemind-anmeldung", daemon=True).start()
+        except RuntimeError:    # kein Thread zu haben
+            self._plaetze.release()
+            return None
+        try:
+            return ergebnis.get(timeout=max(0.0, frist - time.monotonic()))
+        except queue.Empty:
+            return None
+
+    def _holen_begrenzt(self, adresse: str, organisation: str, wert: str) -> tuple[int, bytes]:
+        antwort = self._begrenzt(self._holen, adresse, organisation, wert)
+        if antwort is None:
+            raise OSError("Zugangsdienst: keine Antwort")
+        return antwort
 
     def _rolle(self, kennung: str, wert: str, schreibend: bool, ausfall: bool) -> _Rolle | str:
         """Die Rolle, oder die Art der Ablehnung. `ausfall`: der Einlass hat gerade selbst keine Antwort
@@ -213,15 +263,13 @@ class Anmeldung:
         with self._sperre:
             stand = self._staende.get(kennung)
             if not schreibend and stand is not None and stand.rolle is not None and (
-                    ausfall or 0 <= beginn - stand.zeit < LESEN_MERKEN_S):
+                    ausfall or 0 <= beginn - stand.zeit < LESEN_MERKEN_S
+                    or 0 <= beginn - stand.pause_seit < AUSFALL_S):
                 return stand.rolle
             if ausfall:
                 return "nicht_erreichbar"
             nummer = next(self._nummern)
-        try:
-            status, koerper = self._rollen_holen(self._einstellungen.adresse, wert)
-        except Exception:  # noqa: BLE001 - zählt als nicht erreichbar
-            status, koerper = 0, b""
+        status, koerper = self._begrenzt(self._rollen_holen, self._einstellungen.adresse, wert) or (0, b"")
         if status == 200:
             rolle = _rolle_lesen(koerper, self._einstellungen.organisation)
             if rolle is None:
@@ -234,6 +282,7 @@ class Anmeldung:
             with self._sperre:
                 stand = self._staende.get(kennung)
                 if stand is not None and stand.rolle is not None:
+                    stand.pause_seit = self._uhr()
                     return stand.rolle
         return "nicht_erreichbar"
 
@@ -243,16 +292,13 @@ class Anmeldung:
         Hat eine später gestellte Frage schon geantwortet, ist offen, welche der beiden Antworten die neuere
         ist. Dann gilt nur, was beide erlauben."""
         with self._sperre:
-            stand = self._staende.setdefault(kennung, _Stand())
+            stand = self._stand(kennung)
             if nummer > stand.nummer:
                 stand.rolle, stand.zeit, stand.nummer = rolle, zeit, nummer
             elif rolle is None or stand.rolle is None:
                 stand.rolle = None
             else:
                 stand.rolle = _Rolle(rolle.admin and stand.rolle.admin, rolle.betreiber and stand.rolle.betreiber)
-            self._staende.move_to_end(kennung)
-            while len(self._staende) > ROLLEN_MAX:
-                self._staende.popitem(last=False)
             return stand.rolle
 
     def _melden(self, art: str) -> None:

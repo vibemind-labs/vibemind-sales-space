@@ -8,7 +8,9 @@ import hashlib
 import http.server
 import json
 import logging
+import socketserver
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -103,10 +105,10 @@ class Dienst:
         return 200, rollen(self.konten[wert])
 
 
-def bauen(dienst, stufe="scharf", *, uhr=None, rollen_holen=None, **env):
+def bauen(dienst, stufe="scharf", *, uhr=None, holen=None, rollen_holen=None, **env):
     umgebung = {"VIBEMIND_ZUGANG_URL": "http://127.0.0.1:9", "VIBEMIND_ZUGANG_ORGANISATION": MARKE,
                 "VIBEMIND_ZUGANG_STUFE_SALES": stufe, **env}
-    return va.Anmeldung(umgebung, holen=dienst.holen, rollen_holen=rollen_holen or dienst.rollen_holen,
+    return va.Anmeldung(umgebung, holen=holen or dienst.holen, rollen_holen=rollen_holen or dienst.rollen_holen,
                         uhr=uhr or Uhr())
 
 
@@ -122,16 +124,21 @@ def schreiben(anmeldung, kennung="p1", marke=None):
     return anmeldung.pruefen(kopf(kennung), marke, True)
 
 
-def abgelehnt(urteil, status, titel):
-    assert (urteil.art, urteil.status, urteil.titel, urteil.person) == ("abgelehnt", status, titel, None)
-    assert urteil.text
+# Die festen Texte (Titel, Text)
+KEIN_ZUGANG = ("Kein Zugang zu Sales",
+               "Deine Anmeldung ist für Sales nicht freigeschaltet. Das ändert ein Admin in der Verwaltung.")
+FEHLT = ("Anmeldung fehlt", "Die Anmeldung der App kam nicht an. Öffne den Reiter noch einmal.")
+NICHT_PRUEFBAR = ("Anmeldung gerade nicht prüfbar",
+                  "Der Zugangsdienst antwortet nicht. Nichts wurde getan. Versuche es gleich noch einmal.")
+GESPERRT = ("Zugang gesperrt", "Dein Zugang ist gesperrt. Nichts wurde getan.")
+KEINE_MARKE = ("Kein Sales für diese Marke",
+               "Für die gewählte Marke gibt es hier noch kein Sales. Wechsle oben die Marke.")
 
 
-KEIN_ZUGANG = "Kein Zugang zu Sales"
-FEHLT = "Anmeldung fehlt"
-NICHT_PRUEFBAR = "Anmeldung gerade nicht prüfbar"
-GESPERRT = "Zugang gesperrt"
-KEINE_MARKE = "Kein Sales für diese Marke"
+def abgelehnt(urteil, status, hinweis):
+    assert urteil == va.Urteil("abgelehnt", None, status, *hinweis)
+
+
 EIGENE = va.Urteil("eigene")
 
 
@@ -365,6 +372,33 @@ def test_nur_die_rollen_fallen_aus(wie):
     abgelehnt(lesen(anmeldung, "p2"), 503, NICHT_PRUEFBAR)               # nie die Rolle von jemand anderem
 
 
+def test_rollen_ausfall_macht_beim_lesen_eine_pause():
+    uhr = Uhr()
+    dienst = Dienst(Konto("p1", admin=True))
+    anmeldung = bauen(dienst, uhr=uhr)
+    assert lesen(anmeldung).person.admin
+    dienst.rollen_ausfall = True
+    for spaeter, fragen in ((60, 2), (60, 2), (64.9, 2), (65, 3)):
+        uhr.jetzt = START + spaeter
+        assert lesen(anmeldung).person.admin
+        assert len(dienst.rollen_gefragt) == fragen
+    abgelehnt(schreiben(anmeldung), 503, NICHT_PRUEFBAR)         # eine Änderung fragt trotz Pause
+    assert len(dienst.rollen_gefragt) == 4
+    dienst.rollen_ausfall = False
+    assert schreiben(anmeldung).person.admin
+
+
+def test_gescheiterte_fragen_geben_ihren_platz_frei():
+    dienst = Dienst(Konto("p1", admin=True))
+    anmeldung = bauen(dienst)
+    for weg in ("zugang_ausfall", "rollen_ausfall"):
+        setattr(dienst, weg, True)
+        for _ in range(einlass.GLEICHZEITIG_MAX + 1):
+            abgelehnt(schreiben(anmeldung), 503, NICHT_PRUEFBAR)
+        setattr(dienst, weg, False)
+        assert schreiben(anmeldung).person.admin
+
+
 def test_sperre_beim_schreiben_ueberlebt_den_ausfall():
     """Wer beim Schreiben schon abgelehnt war, kommt im Ausfall nicht über die ältere Antwort des Lesens hinein."""
     konto, uhr = Konto("p1", admin=True), Uhr()
@@ -419,15 +453,15 @@ def test_unlesbare_rollen_antwort(koerper):
     abgelehnt(lesen(anmeldung), 503, NICHT_PRUEFBAR)
 
 
-@pytest.mark.parametrize("status, titel", [(401, FEHLT), (403, KEIN_ZUGANG)])
-def test_abgelehnte_rollen_frage_vergisst_die_rolle(status, titel):
+@pytest.mark.parametrize("status, hinweis", [(401, FEHLT), (403, KEIN_ZUGANG)])
+def test_abgelehnte_rollen_frage_vergisst_die_rolle(status, hinweis):
     uhr = Uhr()
     dienst = Dienst(Konto("p1", admin=True))
     anmeldung = bauen(dienst, uhr=uhr)
     assert lesen(anmeldung).person.admin
     dienst.rollen_antwort = (status, rollen(Konto("p1", admin=True)))
-    abgelehnt(schreiben(anmeldung), status, titel)
-    abgelehnt(lesen(anmeldung), status, titel)
+    abgelehnt(schreiben(anmeldung), status, hinweis)
+    abgelehnt(lesen(anmeldung), status, hinweis)
     dienst.ausfall = True
     uhr.jetzt = START + 60
     abgelehnt(lesen(anmeldung), 503, NICHT_PRUEFBAR)
@@ -435,19 +469,86 @@ def test_abgelehnte_rollen_frage_vergisst_die_rolle(status, titel):
 
 # --- Viele Anfragen zugleich -------------------------------------------------------------------
 
-@pytest.mark.parametrize("danach", ["mitglied", "abgelehnt"])
-def test_spaete_alte_rolle_verdraengt_keine_neuere(danach):
-    konto, uhr = Konto("p1", admin=True), Uhr()
-    dienst = Dienst(konto)
+def festhalten(holen):
+    """`holen`, dessen erste Antwort schon feststeht, aber erst nach `weiter.set()` zurückkommt."""
     unterwegs, weiter = threading.Event(), threading.Event()
 
-    def rollen_holen(adresse, wert):
-        antwort = dienst.rollen_holen(adresse, wert)
-        if not unterwegs.is_set():       # die erste Antwort steht fest, kommt aber erst spät zurück
+    def gehalten(*frage):
+        antwort = holen(*frage)
+        if not unterwegs.is_set():
             unterwegs.set()
             assert weiter.wait(10)
         return antwort
 
+    return gehalten, unterwegs, weiter
+
+
+def test_aenderung_nutzt_keine_frage_von_vorher():
+    konto = Konto("p1", admin=True)
+    dienst = Dienst(konto)
+    holen, unterwegs, weiter = festhalten(dienst.holen)
+    anmeldung = bauen(dienst, holen=holen)
+    with ThreadPoolExecutor(2) as pool:
+        erste = pool.submit(schreiben, anmeldung)            # ihre Frage läuft, die Antwort ist noch "erlaubt"
+        assert unterwegs.wait(10)
+        konto.gesperrt = True
+        zweite = pool.submit(schreiben, anmeldung)
+        time.sleep(0.2)                                      # die zweite ist sicher in pruefen
+        weiter.set()
+        abgelehnt(zweite.result(10), 403, GESPERRT)
+        assert erste.result(10).art == "person"              # sie begann vor der Sperre
+
+
+@pytest.mark.parametrize("gehalten", ["holen", "rollen_holen"])
+def test_sperre_waehrend_des_ersten_lesens_ueberlebt_den_ausfall(gehalten):
+    konto, uhr = Konto("p1", admin=True), Uhr()
+    dienst = Dienst(konto)
+    holen, unterwegs, weiter = festhalten(getattr(dienst, gehalten))
+    anmeldung = bauen(dienst, uhr=uhr, **{gehalten: holen})
+    with ThreadPoolExecutor(1) as pool:
+        frueh = pool.submit(lesen, anmeldung)
+        assert unterwegs.wait(10)
+        konto.gesperrt = True
+        abgelehnt(schreiben(anmeldung), 403, GESPERRT)
+        weiter.set()
+        frueh.result(10)                                     # begann vor der Sperre, beides ist recht
+    abgelehnt(lesen(anmeldung), 403, GESPERRT)
+    dienst.ausfall = True
+    uhr.jetzt = START + 60
+    abgelehnt(lesen(anmeldung), 503, NICHT_PRUEFBAR)
+
+
+def test_rollen_fragen_haben_zeitgrenze_und_hoechstzahl(monkeypatch):
+    monkeypatch.setattr(va, "ZEITGRENZE_S", 0.3)
+    hoechstens = einlass.GLEICHZEITIG_MAX
+    konten = [Konto(f"p{i}", admin=True) for i in range(hoechstens + 4)]
+    dienst, weiter = Dienst(*konten), threading.Event()
+
+    def rollen_holen(adresse, wert):
+        antwort = dienst.rollen_holen(adresse, wert)
+        assert weiter.wait(10)
+        return antwort
+
+    anmeldung = bauen(dienst, rollen_holen=rollen_holen)
+    with ThreadPoolExecutor(len(konten)) as pool:
+        for urteil in pool.map(lambda k: lesen(anmeldung, k.kennung), konten):
+            abgelehnt(urteil, 503, NICHT_PRUEFBAR)
+    assert len(dienst.rollen_gefragt) == hoechstens          # der Rest bekam keinen Platz
+    abgelehnt(schreiben(anmeldung), 503, NICHT_PRUEFBAR)
+    assert len(dienst.rollen_gefragt) == hoechstens
+    dienst.rollen_ausfall = True
+    weiter.set()
+    for konto in konten:                                     # die verspäteten Antworten sind verfallen
+        abgelehnt(lesen(anmeldung, konto.kennung), 503, NICHT_PRUEFBAR)
+    dienst.rollen_ausfall = False
+    assert schreiben(anmeldung).person.admin                 # und die Plätze sind wieder frei
+
+
+@pytest.mark.parametrize("danach", ["mitglied", "abgelehnt"])
+def test_spaete_alte_rolle_verdraengt_keine_neuere(danach):
+    konto, uhr = Konto("p1", admin=True), Uhr()
+    dienst = Dienst(konto)
+    rollen_holen, unterwegs, weiter = festhalten(dienst.rollen_holen)
     anmeldung = bauen(dienst, uhr=uhr, rollen_holen=rollen_holen)
     with ThreadPoolExecutor(1) as pool:
         frueh = pool.submit(lesen, anmeldung)
@@ -606,3 +707,33 @@ def test_organisationen_holen_groessengrenze(http_dienst):
 def test_organisationen_holen_kein_dienst():
     with pytest.raises(OSError):
         va.organisationen_holen("http://127.0.0.1:1", "wert-1")
+
+
+def test_langsame_kopfzeilen_halten_niemanden_auf(monkeypatch):
+    """Jeder Schritt bleibt unter der Grenze eines Netzschritts, alle zusammen dauern viel länger."""
+    monkeypatch.setattr(va, "ZEITGRENZE_S", 0.5)
+    ende = threading.Event()
+
+    class Tropfen(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(4096)
+            try:
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nX-Langsam: ")
+                while not ende.wait(0.1):
+                    self.request.sendall(b"x")
+            except OSError:
+                pass
+
+    dienst = Dienst(Konto("p1", admin=True))
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Tropfen) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        adresse = f"http://127.0.0.1:{server.server_address[1]}"
+        threading.Timer(4, ende.set).start()                 # ohne Grenze endet der Test trotzdem
+        anmeldung = bauen(dienst, rollen_holen=va.organisationen_holen, VIBEMIND_ZUGANG_URL=adresse)
+        for schreibend in (False, True):
+            beginn = time.monotonic()
+            abgelehnt(anmeldung.pruefen(kopf("p1"), None, schreibend), 503, NICHT_PRUEFBAR)
+            assert time.monotonic() - beginn < 1.5
+        ende.set()
+        server.shutdown()
