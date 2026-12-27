@@ -135,8 +135,12 @@ KEINE_MARKE = ("Kein Sales für diese Marke",
                "Für die gewählte Marke gibt es hier noch kein Sales. Wechsle oben die Marke.")
 
 
+GRUND = {KEINE_MARKE: "andere-marke", KEIN_ZUGANG: "kein-zugang", GESPERRT: "gesperrt",
+         FEHLT: "nicht-angemeldet", NICHT_PRUEFBAR: "nicht-pruefbar"}
+
+
 def abgelehnt(urteil, status, hinweis):
-    assert urteil == va.Urteil("abgelehnt", None, status, *hinweis)
+    assert urteil == va.Urteil("abgelehnt", None, status, *hinweis, GRUND[hinweis])
 
 
 EIGENE = va.Urteil("eigene")

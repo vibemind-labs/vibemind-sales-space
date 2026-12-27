@@ -105,9 +105,15 @@ def _anfrage(methode, pfad, *koepfe, app=None):
     return TestClient(app or _app()).request(methode, pfad, headers=alle, follow_redirects=False)
 
 
+GRUND = {"Kein Sales für diese Marke": "andere-marke", "Kein Zugang zu Sales": "kein-zugang",
+         "Benutzer nicht zugeordnet": "kein-zugang", "Zugang gesperrt": "gesperrt",
+         "Anmeldung fehlt": "nicht-angemeldet", "Anmeldung gerade nicht prüfbar": "nicht-pruefbar"}
+
+
 def _hinweis(antwort, status, titel):
     assert antwort.status_code == status
     assert antwort.headers["x-vibemind-hinweis"] == "1"
+    assert antwort.headers["x-vibemind-grund"] == GRUND[titel]
     assert antwort.headers["cache-control"] == "no-store"
     assert "set-cookie" not in antwort.headers and "location" not in antwort.headers
     text = antwort.text
@@ -174,6 +180,14 @@ def test_gesperrt_zeigt_hinweis(einschalten):
     for methode in ("GET", "POST"):
         _hinweis(_anfrage(methode, "/", APP), 403, "Zugang gesperrt")
     assert _anfrage("HEAD", "/", APP).headers["x-vibemind-hinweis"] == "1"
+
+
+def test_grund_auch_bei_head_und_nie_ohne_ablehnung(einschalten):
+    einschalten(admin=True)
+    assert "x-vibemind-grund" not in _anfrage("GET", "/", APP).headers
+    assert "x-vibemind-grund" not in _anfrage("GET", "/").headers       # 303 zur eigenen Anmeldung
+    assert _anfrage("HEAD", "/marketing", APP, {"x-vibemind-organisation": "andere"}).headers[
+        "x-vibemind-grund"] == "andere-marke"
 
 
 def test_status_kommt_aus_dem_urteil(einschalten):

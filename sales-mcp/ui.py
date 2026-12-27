@@ -245,7 +245,7 @@ import ui_struktur
 import verlinken
 import vertraege
 from spaces.zugang.einlass import KOPF_ORGANISATION
-from vibemind_anmeldung import KOPF_HINWEIS, Anmeldung, Urteil
+from vibemind_anmeldung import KOPF_GRUND, KOPF_HINWEIS, Anmeldung, Urteil
 from vibemind_benutzer import KeinBenutzer, benutzer_fuer
 
 import server
@@ -750,13 +750,13 @@ async def _vibemind_urteil(scope, schreibend: bool) -> tuple[Urteil, dict | None
             _ZEILE_THREADS, benutzer_fuer, urteil.person)
     except KeinBenutzer as e:
         _absage_loggen("kein_benutzer")
-        absage = Urteil("abgelehnt", None, 403, e.titel, e.text)
+        absage = Urteil("abgelehnt", None, 403, e.titel, e.text, "kein-zugang")
     except psycopg.Error as e:
         # Auch die fehlende Spalte (db/zugang-konto.sql nicht eingespielt).
         _absage_loggen("datenbank", f" sqlstate={e.sqlstate or '-'}")
         absage = Urteil("abgelehnt", None, 503, "Anmeldung gerade nicht prüfbar",
                         "Die Datenbank antwortet nicht. Nichts wurde getan. "
-                        "Versuche es gleich noch einmal.")
+                        "Versuche es gleich noch einmal.", "nicht-pruefbar")
     if melden:
         return Urteil("eigene"), None
     return absage, None
@@ -765,7 +765,8 @@ async def _vibemind_urteil(scope, schreibend: bool) -> tuple[Urteil, dict | None
 def _hinweis_seite(urteil: Urteil) -> HTMLResponse:
     """Die Absage an eine Anmeldung aus der App. Bewusst nicht `_seite`: kein
     Menue, keine Zaehler, kein Zugriff auf die Datenbank. Am Kopf erkennt die
-    App, dass sie den Text zeigen soll statt ihrer eigenen Fehlerkarte."""
+    App, dass sie den Text zeigen soll statt ihrer eigenen Fehlerkarte, und
+    am Grund, welche Absage es ist."""
     return HTMLResponse(
         f'<!doctype html><html lang="de"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -775,7 +776,8 @@ def _hinweis_seite(urteil: Urteil) -> HTMLResponse:
         f'<p class="fehler">{_e(urteil.text)}</p>'
         f'<p><a href="/">Erneut versuchen</a></p></main></div></body></html>',
         status_code=urteil.status,
-        headers={KOPF_HINWEIS: "1", "Cache-Control": "no-store"})
+        headers={KOPF_HINWEIS: "1", KOPF_GRUND: urteil.grund,
+                 "Cache-Control": "no-store"})
 
 
 def _anmelden(scope, benutzer: dict, urteil: Urteil) -> None:

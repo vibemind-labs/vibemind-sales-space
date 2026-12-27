@@ -5,7 +5,7 @@ Die App schickt zwei Köpfe mit: `Authorization: Bearer <Anmeldung>` und `X-Vibe
 
     person      der Zugangsdienst kennt die Person und erlaubt ihr Sales; wer Admin ist, sagt nur er
     eigene      es gilt die eigene Anmeldung von Sales, wie ohne VibeMind
-    abgelehnt   mit Status, Titel und Text für die Seite
+    abgelehnt   mit Status, Titel und Text für die Seite und dem Grund als Wort für die App
 
 Einstellungen wie im Einlass (`spaces/zugang/einlass.py`, unveränderte Kopie aus vibemind-os), Dienst `sales`:
 VIBEMIND_ZUGANG_URL, VIBEMIND_ZUGANG_ORGANISATION und VIBEMIND_ZUGANG_STUFE_SALES (aus | melden | scharf, Vorgabe
@@ -36,6 +36,7 @@ from spaces.zugang.einlass import (
     einstellungen_lesen, http_holen, organisation_aus)
 
 KOPF_HINWEIS = "X-VibeMind-Hinweis"
+KOPF_GRUND = "X-VibeMind-Grund"        # sagt nie mehr als die Seite selbst
 LESEN_MERKEN_S = 5
 ROLLEN_MAX = 500        # so viele Personen stehen höchstens im Gedächtnis der Rollen
 BEREICH = "sales"
@@ -43,14 +44,18 @@ BEREICH = "sales"
 _log = logging.getLogger("vibemind_anmeldung")
 
 _KEIN_ZUGANG = (403, "Kein Zugang zu Sales",
-                "Deine Anmeldung ist für Sales nicht freigeschaltet. Das ändert ein Admin in der Verwaltung.")
-_FEHLT = (401, "Anmeldung fehlt", "Die Anmeldung der App kam nicht an. Öffne den Reiter noch einmal.")
+                "Deine Anmeldung ist für Sales nicht freigeschaltet. Das ändert ein Admin in der Verwaltung.",
+                "kein-zugang")
+_FEHLT = (401, "Anmeldung fehlt", "Die Anmeldung der App kam nicht an. Öffne den Reiter noch einmal.",
+          "nicht-angemeldet")
 _NICHT_PRUEFBAR = (503, "Anmeldung gerade nicht prüfbar",
-                   "Der Zugangsdienst antwortet nicht. Nichts wurde getan. Versuche es gleich noch einmal.")
+                   "Der Zugangsdienst antwortet nicht. Nichts wurde getan. Versuche es gleich noch einmal.",
+                   "nicht-pruefbar")
 _ABLEHNUNG = {
     "andere_marke": (403, "Kein Sales für diese Marke",
-                     "Für die gewählte Marke gibt es hier noch kein Sales. Wechsle oben die Marke."),
-    "gesperrt": (403, "Zugang gesperrt", "Dein Zugang ist gesperrt. Nichts wurde getan."),
+                     "Für die gewählte Marke gibt es hier noch kein Sales. Wechsle oben die Marke.",
+                     "andere-marke"),
+    "gesperrt": (403, "Zugang gesperrt", "Dein Zugang ist gesperrt. Nichts wurde getan.", "gesperrt"),
     "bereich_fehlt": _KEIN_ZUGANG,
     "fremd": _KEIN_ZUGANG,
     "schluessel": _KEIN_ZUGANG,
@@ -80,6 +85,7 @@ class Urteil:
     status: int = 200                # nur bei "abgelehnt": 401, 403 oder 503
     titel: str = ""
     text: str = ""
+    grund: str = ""                  # nur bei "abgelehnt": das Wort in KOPF_GRUND
 
 
 _EIGENE = Urteil("eigene")
@@ -162,8 +168,8 @@ class Anmeldung:
         self._melden(ergebnis)
         if self.stufe == "melden":
             return _EIGENE
-        status, titel, text = _ABLEHNUNG[ergebnis]
-        return Urteil("abgelehnt", None, status, titel, text)
+        status, titel, text, grund = _ABLEHNUNG[ergebnis]
+        return Urteil("abgelehnt", None, status, titel, text, grund)
 
     def _entscheiden(self, authorization: str | None, marke: str | None, schreibend: bool) -> Person | str:
         """Die Person, oder die Art der Ablehnung (ein Schlüssel aus _ABLEHNUNG)."""
