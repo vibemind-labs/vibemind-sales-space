@@ -60,6 +60,10 @@ _ABLEHNUNG = {
     "nicht_eingerichtet": _NICHT_PRUEFBAR,
 }
 
+# Ablehnungen, die der Dienst nur zu einer gültigen Anmeldung gibt. Nur sie legen einen Stand an: sonst verdrängten
+# erfundene Werte die Stände anderer.
+_MIT_ANMELDUNG = ("gesperrt", "bereich_fehlt", "fremd")
+
 
 @dataclass(frozen=True)
 class Person:
@@ -205,10 +209,9 @@ class Anmeldung:
                     stand = self._stand(kennung)    # schon vor der Rollen-Frage, damit eine Ablehnung haftet
                     if frisch and beginn > stand.abgewiesen:    # erst nach der Ablehnung gefragt
                         stand.abgewiesen = 0
-            elif frisch and auskunft.art != "nicht_erreichbar":
-                # Ein unbekannter Wert ohne Stand bekommt keinen: sonst verdrängte er die Stände anderer.
-                if auskunft.art != "unbekannt" or kennung in self._staende:
-                    self._stand(kennung).abgewiesen = next(self._nummern)
+            elif frisch and (auskunft.art in _MIT_ANMELDUNG
+                             or auskunft.art == "unbekannt" and kennung in self._staende):
+                self._stand(kennung).abgewiesen = next(self._nummern)
         return auskunft
 
     def _stand(self, kennung: str) -> _Stand:
@@ -219,15 +222,13 @@ class Anmeldung:
             self._staende.popitem(last=False)
         return stand
 
-    def _begrenzt(self, holen: Callable[..., tuple[int, bytes]], *frage: str) -> tuple[int, bytes] | None:
-        """Die Antwort auf eine Frage an den Dienst; None, wenn sie scheitert oder nach ZEITGRENZE_S (samt Warten
-        auf einen Platz) nicht da ist.
+    def _begrenzt(self, frist: float, holen: Callable[..., tuple[int, bytes]],
+                  *frage: str) -> tuple[int, bytes] | None:
+        """Die Antwort auf eine Frage an den Dienst; None, wenn sie scheitert oder bis zur Frist (time.monotonic)
+        nicht da ist. Wer ruft, hat schon einen Platz aus `_plaetze`.
 
         Gefragt wird in einem eigenen Thread, weil die Zeitgrenze von urllib nur je Netzschritt gilt. Den Platz gibt
         er frei, wenn er wirklich endet; was er zu spät bringt, verfällt."""
-        frist = time.monotonic() + ZEITGRENZE_S
-        if not self._plaetze.acquire(timeout=ZEITGRENZE_S):
-            return None
         ergebnis: queue.SimpleQueue[tuple[int, bytes] | None] = queue.SimpleQueue()
 
         def arbeiten() -> None:
@@ -251,7 +252,10 @@ class Anmeldung:
             return None
 
     def _holen_begrenzt(self, adresse: str, organisation: str, wert: str) -> tuple[int, bytes]:
-        antwort = self._begrenzt(self._holen, adresse, organisation, wert)
+        frist = time.monotonic() + ZEITGRENZE_S
+        if not self._plaetze.acquire(timeout=ZEITGRENZE_S):
+            raise OSError("Zugangsdienst: kein freier Platz")
+        antwort = self._begrenzt(frist, self._holen, adresse, organisation, wert)
         if antwort is None:
             raise OSError("Zugangsdienst: keine Antwort")
         return antwort
@@ -259,17 +263,25 @@ class Anmeldung:
     def _rolle(self, kennung: str, wert: str, schreibend: bool, ausfall: bool) -> _Rolle | str:
         """Die Rolle, oder die Art der Ablehnung. `ausfall`: der Einlass hat gerade selbst keine Antwort
         bekommen; dann gilt die letzte Rolle ohne neue Frage."""
-        beginn = self._uhr()
+        jetzt = self._uhr()
         with self._sperre:
             stand = self._staende.get(kennung)
             if not schreibend and stand is not None and stand.rolle is not None and (
-                    ausfall or 0 <= beginn - stand.zeit < LESEN_MERKEN_S
-                    or 0 <= beginn - stand.pause_seit < AUSFALL_S):
+                    ausfall or 0 <= jetzt - stand.zeit < LESEN_MERKEN_S
+                    or 0 <= jetzt - stand.pause_seit < AUSFALL_S):
                 return stand.rolle
-            if ausfall:
-                return "nicht_erreichbar"
+        if ausfall:
+            return "nicht_erreichbar"
+        frist = time.monotonic() + ZEITGRENZE_S
+        sofort = self._plaetze.acquire(blocking=False)
+        if not sofort and not self._plaetze.acquire(timeout=ZEITGRENZE_S):
+            return "nicht_erreichbar"
+        # Nummer und Zeit erst jetzt, kurz vor dem Senden: das Warten auf den Platz macht keine Antwort älter
+        beginn = self._uhr()
+        with self._sperre:
             nummer = next(self._nummern)
-        status, koerper = self._begrenzt(self._rollen_holen, self._einstellungen.adresse, wert) or (0, b"")
+        antwort = self._begrenzt(frist, self._rollen_holen, self._einstellungen.adresse, wert)
+        status, koerper = antwort or (0, b"")
         if status == 200:
             rolle = _rolle_lesen(koerper, self._einstellungen.organisation)
             if rolle is None:
@@ -278,7 +290,9 @@ class Anmeldung:
         if status in (401, 403):
             self._merken(kennung, nummer, beginn, None)
             return "unbekannt" if status == 401 else "fremd"
-        if not schreibend:
+        # Die alte Rolle gilt nur nach dem Scheitern der EIGENEN Frage. Wer auf einen Platz warten musste, hatte nicht
+        # die volle Zeit: sonst hielten andere Anfragen einen Entzug auf.
+        if not schreibend and sofort:
             with self._sperre:
                 stand = self._staende.get(kennung)
                 if stand is not None and stand.rolle is not None:

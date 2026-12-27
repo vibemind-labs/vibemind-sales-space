@@ -544,6 +544,67 @@ def test_rollen_fragen_haben_zeitgrenze_und_hoechstzahl(monkeypatch):
     assert schreiben(anmeldung).person.admin                 # und die Plätze sind wieder frei
 
 
+class VollePlaetze:
+    """Die Rollen-Fragen der Konten a0, a1, … hängen und belegen alle Plätze, bis `frei.set()`."""
+
+    def __init__(self, *konten):
+        self.andere = [Konto(f"a{i}") for i in range(einlass.GLEICHZEITIG_MAX)]
+        self.dienst, self.uhr = Dienst(*konten, *self.andere), Uhr()
+        self.frei, self.eigene_frei = threading.Event(), threading.Event()
+        self.eigene_frei.set()
+        self.belegt = threading.Semaphore(0)
+        self.anmeldung = bauen(self.dienst, uhr=self.uhr, rollen_holen=self.rollen_holen)
+
+    def rollen_holen(self, adresse, wert):
+        antwort = self.dienst.rollen_holen(adresse, wert)
+        if self.dienst.konten[wert] in self.andere:
+            self.belegt.release()
+            assert self.frei.wait(10)
+        else:
+            assert self.eigene_frei.wait(10)
+        return antwort
+
+    def belegen(self, pool):
+        for konto in self.andere:
+            pool.submit(lesen, self.anmeldung, konto.kennung)
+        for _ in self.andere:
+            assert self.belegt.acquire(timeout=10)
+
+
+@pytest.mark.parametrize("platz", ["nie", "spaet"])
+def test_volle_plaetze_halten_keinen_entzug_auf(platz, monkeypatch):
+    """Die alte Rolle gilt nur nach dem Scheitern der eigenen Frage, nicht, weil andere die Plätze belegen."""
+    konto = Konto("p1", admin=True)
+    voll = VollePlaetze(konto)
+    assert lesen(voll.anmeldung).person.admin
+    monkeypatch.setattr(va, "ZEITGRENZE_S", 0.8)
+    voll.uhr.jetzt = START + 60
+    with ThreadPoolExecutor(einlass.GLEICHZEITIG_MAX + 1) as pool:
+        voll.belegen(pool)
+        if platz == "spaet":                                 # für die eigene Frage bleibt nur der Rest der Zeit
+            voll.eigene_frei.clear()
+            threading.Timer(0.3, voll.frei.set).start()
+        abgelehnt(lesen(voll.anmeldung), 503, NICHT_PRUEFBAR)
+        voll.frei.set()
+        voll.eigene_frei.set()
+    konto.admin = False
+    assert lesen(voll.anmeldung).person.admin is False       # keine Pause: gleich wieder gefragt
+
+
+def test_alter_der_rolle_zaehlt_ab_der_frage_nicht_ab_dem_warten():
+    voll = VollePlaetze(Konto("p1", admin=True))
+    with ThreadPoolExecutor(einlass.GLEICHZEITIG_MAX + 1) as pool:
+        voll.belegen(pool)
+        wartet = pool.submit(lesen, voll.anmeldung)
+        time.sleep(0.3)                                      # wartet jetzt sicher auf einen Platz
+        voll.uhr.jetzt = START + 60
+        voll.frei.set()
+        assert wartet.result(10).person.admin
+    zahl = len(voll.dienst.rollen_gefragt)
+    assert lesen(voll.anmeldung).person.admin
+    assert len(voll.dienst.rollen_gefragt) == zahl           # die Rolle ist frisch, nicht 60 s alt
+
+
 @pytest.mark.parametrize("danach", ["mitglied", "abgelehnt"])
 def test_spaete_alte_rolle_verdraengt_keine_neuere(danach):
     konto, uhr = Konto("p1", admin=True), Uhr()
@@ -618,6 +679,18 @@ def test_gedaechtnis_ist_begrenzt():
     uhr.jetzt = START + 60
     abgelehnt(lesen(anmeldung, "p0"), 503, NICHT_PRUEFBAR)      # die älteste Rolle ist verdrängt
     assert lesen(anmeldung, "p1").person.admin
+
+
+@pytest.mark.parametrize("vorsatz", ["ä", "x" * (einlass.WERT_MAX + 1)], ids=["kein_ascii", "zu_lang"])
+def test_unbrauchbare_werte_verdraengen_niemanden(vorsatz):
+    uhr, dienst = Uhr(), Dienst(Konto("p1", admin=True))
+    anmeldung = bauen(dienst, uhr=uhr)
+    assert lesen(anmeldung).person.admin
+    for i in range(va.ROLLEN_MAX + 1):
+        abgelehnt(anmeldung.pruefen(f"Bearer {vorsatz}{i}", None, True), 401, FEHLT)
+    dienst.ausfall = True
+    uhr.jetzt = START + 60
+    assert lesen(anmeldung).person.admin
 
 
 # --- Meldungen ---------------------------------------------------------------------------------
