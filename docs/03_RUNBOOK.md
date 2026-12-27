@@ -5616,10 +5616,10 @@ dastehen, sonst kommt die normale Seite. `datum`, `ansicht` und `neu` gehen dane
   Auch hier darf keine andere Seite den Kalender in einen Rahmen einbetten.
 - **Ohne Anmeldung** leitet Sales wie sonst auf `/login` um. Nur bei dieser Adresse steht an der Umleitung
   `X-VibeMind-Grund: nicht-angemeldet`, damit die App nicht die Anmeldeseite in ihre Kalenderfläche lädt.
-- **Fällt die Datenbank aus,** kommt das Kalenderblatt meist trotzdem (200) und meldet „Datenbank nicht erreichbar“.
-  Scheitert schon die Anmeldung daran, kommt über die App in `scharf` 503 mit `nicht-pruefbar`, mit eigener
-  Sales-Sitzung ein 500 ohne Grund. Mit `neu=kunde` und einem Kontakt kommt die normale Fehlerseite mit Menü (503),
-  auch ohne Grund.
+- **Fällt die Datenbank aus,** scheitert bei eingeschalteter Anmeldung schon die Prüfung davor: über die App in
+  `scharf` kommt 503 mit `nicht-pruefbar`, mit eigener Sales-Sitzung ein 500 ohne Grund. Steht Sales offen oder fällt
+  die Datenbank erst danach aus, kommt das Kalenderblatt trotzdem (200) und meldet „Datenbank nicht erreichbar“. Mit
+  `neu=kunde` und einem Kontakt kommt dann die normale Fehlerseite mit Menü (503), auch ohne Grund.
 
 **„Nur meine“ ist kein Schutz.** Der Umschalter „Alle“ und „Nur meine“ über dem Kalender blendet die Kalender der
 Kollegen nur im Browser aus. Der Browser hat ihre Termine trotzdem. Sollen Kollegen die Einzelheiten eines Kalenders
