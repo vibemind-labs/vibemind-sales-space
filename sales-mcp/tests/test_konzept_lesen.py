@@ -1,10 +1,11 @@
 """Der gemeinsame Pruefer `konzept_lesen.py` und seine eingefrorenen Pruefvektoren (reine Funktionen, keine Datenbank).
 
-`konzept_lesen.py` und `tests/konzept_vektoren.json` stammen aus vibemind-os
-(`spaces/rowboat/deploy/headless/auftraege/konzept_lesen.py`, Commit 7ff9cc48, und `spaces/rowboat/tests/`). Sie sind hier
+`konzept_lesen.py`, `tests/konzept_vektoren.json` und `tests/steuerung_vektoren.json` (Feld `steuerung`) stammen aus
+vibemind-os (`spaces/rowboat/deploy/headless/auftraege/konzept_lesen.py` und `spaces/rowboat/tests/`). Sie sind hier
 BYTE-GLEICH vendort und werden NIE in diesem Repo bearbeitet: Aenderungen nur in vibemind-os, danach neu kopieren und
 den Hash unten nachziehen. So sind sich Sales, der MCP-Dienst und Rowboat immer einig, was ein gueltiges Konzept ist.
 """
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -16,10 +17,12 @@ import konzept_lesen as kl
 HIER = Path(__file__).resolve().parent
 PRUEFER = HIER.parent / "konzept_lesen.py"
 VEKTOREN = HIER / "konzept_vektoren.json"
+STEUERUNG = HIER / "steuerung_vektoren.json"
 
-# Herkunft: vibemind-os 7ff9cc48 -- nie hier aendern.
-SHA_PRUEFER = "b6d2343e05dd73c3a621f6a736f550eece5b92d502b722a708c4658f394ee210"
+# Herkunft: vibemind-os c718f911 (Pruefer, Steuerung) und 7ff9cc48 (Vektoren) -- nie hier aendern.
+SHA_PRUEFER = "fffc25a4e5bea9ab5e49d22bdf5c3cde5a7767d1b8b084e863aab8dcd1b536a7"
 SHA_VEKTOREN = "bcc2557e31d83f0a0365e12cfecbe26620ea9c4f42c73c9022ab72bdf07311a2"
+SHA_STEUERUNG = "3430fcf8ed39b67bb8da4b0c4bedc6adbedbf5494d4b431a0a504acf40550295"
 # Sales nimmt am Draht ein Konzept ohne `auftrag` und mit `firma: null` weiter wie bisher an (angleichen), der
 # gemeinsame Pruefer lehnt beides ab: genau diese beiden Vektoren weichen bewusst ab.
 NACHSICHT = ("ungueltig_firma_null", "ungueltig_auftrag_fehlt")
@@ -29,6 +32,8 @@ STRENGER = {"gueltig_stufe_name_leer": "Jede Stufe braucht einen Namen.",
             "gueltig_kurz_leer": "Jede Szene braucht eine Kurzbeschreibung.",
             "gueltig_leere_stufe_zaehlt_keine_szene": "Jede Stufe braucht mindestens eine Szene."}
 FAELLE = json.loads(VEKTOREN.read_text(encoding="utf-8"))["faelle"]
+STEUERUNG_DATEI = json.loads(STEUERUNG.read_text(encoding="utf-8"))
+STEUERUNG_FAELLE = STEUERUNG_DATEI["faelle"]
 
 
 def test_pruefer_ist_byte_gleich_gepinnt():
@@ -42,10 +47,12 @@ def test_pruefer_ist_reines_ascii_ohne_zeilenenden_umbau():
 
 def test_vektoren_sind_byte_gleich_gepinnt():
     assert hashlib.sha256(VEKTOREN.read_bytes()).hexdigest() == SHA_VEKTOREN
+    assert hashlib.sha256(STEUERUNG.read_bytes()).hexdigest() == SHA_STEUERUNG
 
 
 def test_vektoren_vollzaehlig():
     assert len(FAELLE) == 236 and len({f["name"] for f in FAELLE}) == 236
+    assert len(STEUERUNG_FAELLE) == 45 and len({f["name"] for f in STEUERUNG_FAELLE}) == 45
 
 
 def streng_gleich(a, b) -> bool:
@@ -100,3 +107,26 @@ def test_vektor_sales_einstieg_pruefen(fall):
         if satz is None:
             assert video_konzept.pruefen(video_konzept.bereinigen(daten["video"])) is None   # Neuaufbau bleibt gueltig
             video_konzept.block_hash(video_konzept.bereinigen(daten["video"]))               # und ist hashbar
+
+
+# --- Feld `steuerung` (freiwillig, acht Vorgaben) -------------------------------------------------------------
+
+@pytest.mark.parametrize("fall", STEUERUNG_FAELLE, ids=[f["name"] for f in STEUERUNG_FAELLE])
+def test_vektor_steuerung(fall):
+    """Der gemeinsame Pruefer nennt alle Saetze des Falls, Sales den ersten; der Neuaufbau eines gueltigen Konzepts
+    traegt genau die acht Schluessel, oder keine `steuerung`, wenn keine da war."""
+    import video_konzept
+    video = {**copy.deepcopy(STEUERUNG_DATEI["basis"]), **copy.deepcopy(fall.get("setze", {}))}
+    if "steuerung" in fall:
+        video["steuerung"] = copy.deepcopy(fall["steuerung"])
+    assert kl._video_fehler(video) == fall["fehler"]
+    assert video_konzept.pruefen(video) == (fall["fehler"][0] if fall["fehler"] else None)
+    if fall["fehler"]:
+        return
+    sauber = video_konzept.bereinigen(video)
+    if "steuerung" not in fall:
+        assert "steuerung" not in sauber
+        return
+    namen = [name for name, _ in kl.STEUERUNG_WERTE]
+    assert len(namen) == 8
+    assert list(sauber["steuerung"].items()) == [(name, fall["steuerung"][name]) for name in namen]

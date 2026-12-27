@@ -893,3 +893,45 @@ def test_compose_gibt_die_marketing_anzeige_weiter():
     assert dienste["sales-mcp"]["environment"][video_uebergabe.MARKETING_ANZEIGE_ENV] == eintrag
     # Der Auftrag-Bote baut seit dem Selbstlauf keinen Sales-Link mehr und bekommt UI_BASIS_URL nicht.
     assert not any(str(z).startswith("UI_BASIS_URL=") for z in dienste["auftrag-bote"]["environment"])
+
+
+# --- Feld `steuerung` des Konzepts ---------------------------------------------------------------------------
+
+STEUERUNG = {"vorwissen": "laie", "ziel": "neugier", "ton": "locker", "anrede": "du", "humor": "deutlich",
+             "spannung": "aufregend", "erzaehlform": "fallgeschichte", "belege": "unterlagen"}
+
+
+def _bestellte_eingabe(buch):
+    (_, (_laden, _mandant, _art, eingabe)), = buch.buch_aufrufe
+    return json.loads(eingabe)
+
+
+def test_steuerung_kommt_in_die_bestellung(client, buch):
+    buch.bestellen = True
+    r = client.post(URL, json=rumpf(konzept(steuerung={**STEUERUNG, "tempo": "schnell"})), headers=KOPF)
+    assert r.status_code == 200
+    (gespeichert, sha), = buch.anlegen
+    assert gespeichert == konzept(steuerung=STEUERUNG)               # ohne den Zusatzschluessel
+    eingabe = _bestellte_eingabe(buch)
+    assert eingabe["konzept"]["steuerung"] == STEUERUNG
+    assert eingabe["konzept_sha"] == sha == _schluessel_laden(konzept(steuerung=STEUERUNG))
+
+
+def test_ohne_steuerung_steht_keine_in_der_bestellung(client, buch):
+    buch.bestellen = True
+    assert client.post(URL, json=rumpf(), headers=KOPF).status_code == 200
+    assert _bestellte_eingabe(buch)["konzept"] == konzept()
+
+
+def test_andere_steuerung_ist_ein_anderes_konzept(client, buch):
+    for k in (konzept(), konzept(steuerung=STEUERUNG), konzept(steuerung={**STEUERUNG, "humor": "leicht"})):
+        assert client.post(URL, json=rumpf(k), headers=KOPF).status_code == 200
+    assert client.post(URL, json=rumpf(konzept(steuerung=STEUERUNG)), headers=KOPF).status_code == 409
+    assert len(buch.anlegen) == 3
+
+
+def test_ungueltige_steuerung_400(client, buch):
+    r = client.post(URL, json=rumpf(konzept(steuerung={**STEUERUNG, "anrede": "ihr"})), headers=KOPF)
+    assert r.status_code == 400
+    assert r.json() == {"fehler": '"steuerung.anrede" fehlt oder ist ungültig (erlaubt: du, sie).'}
+    assert buch.anlegen == []

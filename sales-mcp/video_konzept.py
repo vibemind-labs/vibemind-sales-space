@@ -12,7 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 
-from konzept_lesen import BILDARTEN, js_trim, utf16_laenge, video_pruefen_objekt  # noqa: F401 (BILDARTEN: Wiederausfuhr)
+from konzept_lesen import (BILDARTEN, STEUERUNG_WERTE, js_trim, steuerung_fehler,  # noqa: F401 (BILDARTEN: Wiederausfuhr)
+                           utf16_laenge, video_pruefen_objekt)
 
 BLOCK_MAX = 20_000                     # UTF-16-Einheiten des kompakten JSON ohne auftrag/pfad/name
 FELD_MAX = 500                         # firma, pfad, name
@@ -74,6 +75,10 @@ def bereinigen(konzept: dict) -> dict:
     for feld in ("firma", "pfad", "name", "marke"):
         if konzept.get(feld) is not None:
             sauber[feld] = konzept[feld]
+    # `steuerung` (Vorgaben fuer Ton und Aufbau) ist freiwillig: genau ihre acht Schluessel, in fester Reihenfolge. Sie
+    # gehoert zum Hash. Ein Konzept ohne sie bekommt keinen neuen Schluessel, sein Hash bleibt der alte.
+    if "steuerung" in konzept and not steuerung_fehler(konzept["steuerung"]):
+        sauber["steuerung"] = {name: konzept["steuerung"][name] for name, _ in STEUERUNG_WERTE}
     return sauber
 
 

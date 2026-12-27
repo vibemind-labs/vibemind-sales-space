@@ -1,5 +1,7 @@
 """Pruefung des Videokonzept-Blocks (reine Funktionen, keine Datenbank)."""
 import copy
+import hashlib
+import json
 
 import pytest
 
@@ -314,3 +316,49 @@ def test_leerer_name_hat_vorrang_nicht_vor_dem_gemeinsamen_pruefer():
     k = konzept(thema="ab")
     k["stufen"][0]["name"] = ""
     assert vk.pruefen(k) == "Das Thema muss 3 bis 300 Zeichen lang sein."
+
+
+# --- Feld `steuerung` (freiwillig, acht Vorgaben fuer Ton und Aufbau) --------------------------------------------
+
+STEUERUNG = {"vorwissen": "fachperson", "ziel": "lernen", "ton": "freundlich_sachlich", "anrede": "sie",
+             "humor": "keiner", "spannung": "ruhig", "erzaehlform": "erklaerung", "belege": "quelle_nennen"}
+# Auf 27c3ef3 gemessen, vor dem Feld `steuerung`: ein altes Konzept behaelt Hash und Bytes, sonst griffe der
+# Doppelschutz fuer schon gespeicherte Uebergaben nicht mehr.
+ALT_HASH = "741255ebb027329f21b79e8b7d7746f2cbdb2b554aa360885d25116349143da6"
+ALT_BYTES = "12e13a7eed121f15896094d4ad406bf06f47b689e68ffa27e513fab31309fe82"
+
+
+def test_altes_konzept_behaelt_hash_und_bytes():
+    sauber = vk.bereinigen(konzept(firma="firma-a"))
+    assert "steuerung" not in sauber
+    assert vk.block_hash(sauber) == ALT_HASH
+    assert hashlib.sha256(json.dumps(sauber, ensure_ascii=False).encode("utf-8")).hexdigest() == ALT_BYTES
+
+
+def test_bereinigen_uebernimmt_die_steuerung():
+    k = konzept(steuerung=dict(STEUERUNG))
+    assert vk.pruefen(k) is None
+    sauber = vk.bereinigen(k)
+    assert sauber == konzept(steuerung=STEUERUNG)
+    assert sauber["steuerung"] is not k["steuerung"]                 # neu aufgebaut, nicht dasselbe Objekt
+
+
+def test_steuerung_ohne_zusatzschluessel_und_in_fester_reihenfolge():
+    gedreht = {"tempo": "schnell", **dict(reversed(list(STEUERUNG.items())))}
+    sauber = vk.bereinigen(konzept(steuerung=gedreht))
+    assert list(sauber["steuerung"].items()) == list(STEUERUNG.items())
+    assert vk.block_hash(sauber) == vk.block_hash(vk.bereinigen(konzept(steuerung=STEUERUNG)))
+
+
+def test_steuerung_gehoert_zum_hash():
+    ohne = vk.block_hash(vk.bereinigen(konzept()))
+    mit = vk.block_hash(vk.bereinigen(konzept(steuerung=STEUERUNG)))
+    anders = vk.block_hash(vk.bereinigen(konzept(steuerung={**STEUERUNG, "humor": "leicht"})))
+    assert len({ohne, mit, anders}) == 3
+
+
+@pytest.mark.parametrize("wert", [None, "fortbildung", [], {}, {**STEUERUNG, "ton": "lustig"}])
+def test_ungueltige_steuerung_wird_abgelehnt_und_nie_uebernommen(wert):
+    k = konzept(steuerung=wert)
+    assert vk.pruefen(k).startswith('"steuerung')
+    assert "steuerung" not in vk.bereinigen(k)
