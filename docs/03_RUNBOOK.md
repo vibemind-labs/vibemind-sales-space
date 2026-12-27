@@ -5380,7 +5380,7 @@ Die Rolle rechnet Sales bei jeder Anfrage neu:
 | Laut Zugangsdienst | Rolle in Sales |
 |---|---|
 | Betreiber | `freigeben` |
-| Admin der Marke | `freigeben`, aber ohne die drei Seiten, die am Server handeln: `/team/laden-anlegen`, `/team/tailscale-einladen`, `/whatsapp/besitzer-verbinden` |
+| Admin der Marke, auch ein Admin der übergeordneten Organisation, der darüber hineinkommt | `freigeben`, aber ohne die drei Seiten, die am Server handeln: `/team/laden-anlegen`, `/team/tailscale-einladen`, `/whatsapp/besitzer-verbinden` |
 | Mitglied, in `benutzer` steht `kalender` | `kalender` |
 | jedes andere Mitglied | `lesen` |
 
@@ -5392,7 +5392,8 @@ Schlüssel von Programmen kommen auf diesem Weg nie hinein.
 
 Voraussetzung: `sales-mcp` und `sales-ui` laufen mit einem Stand, der `benutzer_verbinden.py` enthält. Alle Befehle
 laufen auf der VM im Verzeichnis `~/sales-claw`. Nach jedem Schritt, der einen Container neu erzeugt, muss
-`sudo -n /usr/local/sbin/sperren-pruefen` GRUEN melden.
+`sudo -n /usr/local/sbin/sperren-pruefen` GRUEN melden. Der Zugangsdienst selbst läuft auf dem Mini-PC, seine
+Dateien liegen dort in `~/zugang-build/spaces/zugang`.
 
 | Platzhalter | Basis-Laden | weiterer Laden |
 |---|---|---|
@@ -5402,11 +5403,11 @@ laufen auf der VM im Verzeichnis `~/sales-claw`. Nach jedem Schritt, der einen C
 Dazu `<db-container>` (Datenbank), `<name>` (Benutzer in Sales) und `<kennung>` (Konto im Zugangsdienst).
 
 1. **Spalte anlegen**, je Laden in dessen Schema, als `supabase_admin`. Vorher sichern; scheitert die Sicherung,
-   läuft durch das `&&` auch die Änderung nicht. Ein zweiter Lauf ändert nichts.
+   läuft durch das `&&` auch die Änderung nicht. Ein zweiter Lauf ändert nichts und legt eine eigene Sicherung an.
    ```bash
    mkdir -p ~/sicherung
    ( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d postgres --schema=<laden-schema> \
-     > ~/sicherung/<laden-schema>-vor-zugang-konto-$(date +%F).sql ) &&
+     > ~/sicherung/<laden-schema>-vor-zugang-konto-$(date +%F-%H%M%S).sql ) &&
    docker exec -i <db-container> psql -U supabase_admin -d postgres \
      -v ON_ERROR_STOP=1 -v schema=<laden-schema> < db/zugang-konto.sql
    ```
@@ -5414,11 +5415,19 @@ Dazu `<db-container>` (Datenbank), `<name>` (Benutzer in Sales) und `<kennung>` 
 2. **Die Zeile des Betreibers verknüpfen, bevor die Stufe eingeschaltet wird** (nächster Abschnitt). Sonst legt Sales
    beim ersten Öffnen eine neue, leere Zeile für ihn an, ohne seine Post und seinen privaten Kalender. Passiert es
    doch, repariert das spätere Verknüpfen es: Das Konto wandert an die alte Zeile, die automatische wird abgeschaltet.
-3. **Bereich `sales` freigeben**, in der Verwaltung des Zugangsdienstes. Zuerst muss ihn die Organisation selbst
-   haben: Das stellt nur der Betreiber ein, oben bei den Bereichen der Organisation. Ein Admin kann einem Mitglied
-   nur Bereiche geben, die die Organisation hat, sonst lehnt der Dienst ab (`422`). Danach die Mitglieder ansehen:
-   Wer keine eigene Auswahl hat, bekommt alle Bereiche der Organisation, also auch Sales mit der Rolle `lesen`.
-   Was diese Rolle sieht, steht unter „Neue Personen“.
+3. **Bereich `sales` freigeben**, in der Verwaltung des Zugangsdienstes. Hinein kommen zwei Gruppen: die Mitglieder
+   der Marke und, solange die Mitarbeit der übergeordneten Organisation an ist (Vorgabe), auch **deren** Mitglieder.
+   Mitglieder bekommen in Sales `lesen`, Admins `freigeben`, auch die Admins der übergeordneten. Was `lesen` sieht,
+   steht unter „Neue Personen“. Darum in dieser Reihenfolge, die Bereiche einer Organisation ändert nur der Betreiber:
+   1. **Die übergeordnete Organisation** bekommt den Bereich `sales`. Hat ihn nur die Marke, kommt jedes Mitglied der
+      übergeordneten in Sales hinein, egal was bei ihm ausgewählt ist, und einschränken lässt es sich dort nicht: Der
+      Dienst lehnt `sales` in seiner Auswahl ab (`422`).
+   2. **Deren Mitgliederliste durchgehen.** Wer keine eigene Auswahl hat, hat alle Bereiche, also auch `sales`. Wer
+      Sales nicht sehen soll, bekommt eine Auswahl ohne `sales`. Sie gilt für alle Marken, in die er nur über die
+      übergeordnete Organisation kommt.
+   3. **Erst dann die Marke.** Vorher ihre eigene Mitgliederliste genauso durchgehen: Wer in der Marke direkt Mitglied
+      ist, für den zählt allein die Auswahl dort. Danach bekommt die Marke den Bereich `sales`.
+   4. Wer schon eine eigene Auswahl hatte und Sales benutzen soll, bekommt `sales` dort dazu.
 4. **Werte eintragen**, zuerst mit `VIBEMIND_ZUGANG_STUFE_SALES=melden`, dann den Container neu erzeugen. Ein
    `restart` genügt nicht, er liest die Werte nicht neu.
    ```bash
@@ -5427,12 +5436,21 @@ Dazu `<db-container>` (Datenbank), `<name>` (Benutzer in Sales) und `<kennung>` 
    sudo -n /usr/local/sbin/sperren-pruefen
    ```
 5. **Probe in der App.** Das ist der eigentliche Beweis, das Log allein ist keiner. Der Betreiber startet die App mit
-   `SALES_ANMELDUNG=an`, meldet sich an und wählt die Marke dieses Ladens. Dann im Reiter Sales „Abmelden“ drücken.
+   `VIBEMIND_ANMELDUNG=an` und `SALES_ANMELDUNG=an`, meldet sich an und wählt die Marke dieses Ladens. Fehlt der
+   Reiter Sales ganz, fehlt der Person in dieser Marke der Bereich `sales` (Schritt 3). Sonst dort „Abmelden“ drücken.
    Jetzt steht dort die Anmeldeseite, in `melden` auch dann, wenn alles stimmt. Den Reiter zu wechseln lädt sie
    nicht neu: in der Leiste darüber „⌂ Start“ drücken. Fehlt die Leiste, die App neu starten.
    - **Gelungen:** Sales öffnet sich ohne Anmeldeseite, im Menü fehlt „Abmelden“, und der Betreiber sieht unter
-     „Mails“ sein eigenes Postfach. Sieht er es nicht, ist seine Zeile nicht verknüpft (Schritt 2).
-   - **Nicht gelungen:** Die Anmeldeseite kommt wieder. Der Grund steht im Log (Schritt 6).
+     „Mails“ sein eigenes Postfach. Sieht er es nicht, ist seine Zeile nicht verknüpft (Schritt 2). Hat er in diesem
+     Laden gar kein Postfach, sagt das nichts. Dann das Verknüpfen aus Schritt 2 wiederholen: `OK` heißt verknüpft.
+   - **Nicht gelungen, das Log nennt eine Art** (Schritt 6): Die Anmeldeseite kommt wieder, der Grund steht dort.
+   - **Nicht gelungen, das Log ist leer:** Die App schickt diesem Laden nichts. Mögliche Gründe:
+     - `SALES_ANMELDUNG` steht nicht auf `an`, oder die App ist zu alt und kennt den Schalter noch nicht.
+     - Die Anmeldung der App selbst ist aus (`VIBEMIND_ANMELDUNG` steht nicht auf `an`).
+     - `SALES_UI_URL` ist eine `http`-Adresse zu einem anderen Rechner. Die App schickt die Anmeldung nur über `https`
+       oder an den eigenen Rechner und schreibt das in ihr eigenes Log („Anmeldung geht nur verschluesselt …“).
+     - `SALES_UI_URL` zeigt auf einen anderen Laden. Dann steht die Meldung im Log von dessen Container, meist
+       `andere_marke`; ist dort die Stufe `aus`, steht sie nirgends.
    - **Ohne Aussage:** Ist `UI_SESSION_SECRET` leer, steht Sales in `melden` jedem offen, und „Abmelden“ gibt es nie.
      Dann zeigt diese Probe nichts.
 6. **Erst danach das Log ansehen:**
@@ -5478,10 +5496,11 @@ docker exec sales-mcp python benutzer_verbinden.py --loesen <name>
     (Entwicklerwerkzeuge des Browsers, Netzwerk).
   - **Welche Organisation:** Die Liste nennt nur direkte Mitglieder. Wer in der Marke über die übergeordnete
     Organisation mitarbeitet, steht nicht in der Liste der Marke, sondern in der Liste der übergeordneten.
-  - **Betreiber:** Seine Kennung steht auch in den Einstellungen des Zugangsdienstes unter `ZUGANG_BETREIBER`
-    (`laufzeit/werte.env`; bei mehreren Betreibern durch Komma getrennt). Eine Abfrage dafür steht im Repo
-    vibemind-os in `spaces/zugang/deploy/ausrollen.md`, Stufe 4 Schritt 2. Sie nennt den zuerst angelegten Admin;
-    das ist nur dann der Betreiber, wenn er sich als Erster eingerichtet hat.
+  - **Betreiber:** Seine Kennung steht auch auf dem Mini-PC in den Einstellungen des Zugangsdienstes, Zeile
+    `ZUGANG_BETREIBER` in `~/zugang-build/spaces/zugang/laufzeit/werte.env` (mehrere Betreiber durch Komma getrennt).
+    Eine Abfrage dafür, ebenfalls auf dem Mini-PC, steht im Repo vibemind-os in `spaces/zugang/deploy/ausrollen.md`,
+    Stufe 4 Schritt 2. Sie nennt den zuerst angelegten Admin; das ist nur dann der Betreiber, wenn er sich als Erster
+    eingerichtet hat.
 - Ein Konto gehört höchstens zu einem Benutzer und umgekehrt. Hängt das Konto schon an einem anderen Benutzer mit
   eigenem Passwort oder der Benutzer an einem anderen Konto, ändert das Skript nichts und meldet es: erst lösen.
 - **Lösen sperrt niemanden.** Beim nächsten Öffnen der App bekommt die Person eine neue Zeile oder den Hinweis
@@ -5494,11 +5513,14 @@ Kommt jemand zum ersten Mal über die App und ist nicht verknüpft, legt Sales e
 die Mail (fehlt sie, `vibemind-` und acht Zeichen), Rolle `lesen`, kein Passwort.
 Ein Admin bekommt auch mit einer solchen Zeile `freigeben`.
 
-**Das bekommt jedes Mitglied mit dem Bereich `sales` von selbst, ohne dass in Sales jemand zustimmt.** Die Rolle
+**Das bekommt jedes Mitglied mit dem Bereich `sales` von selbst, ohne dass in Sales jemand zustimmt,** auch wer über
+die übergeordnete Organisation kommt. Die Rolle
 `lesen` sieht fast alles in diesem Laden: alle Kontakte, alle Entwürfe (auch für E-Mails) und die Chats aus WhatsApp
 und Telegram. Verborgen bleiben die Postfächer anderer, das Kontaktprofil und die Admin-Seiten; private Termine
 anderer erscheinen nur als „Privattermin“. Ändern kann sie nichts, außer die eigenen Kalender auf `/team/kalender` zu
-pflegen. Wer das nicht sehen soll, bekommt den Bereich `sales` nicht.
+pflegen. Wer das nicht sehen soll, bekommt den Bereich `sales` nicht: in der Organisation, in deren Mitgliederliste er
+steht. Bei Mitgliedern der übergeordneten Organisation wirkt das nur, wenn auch sie den Bereich `sales` hat
+(„Einschalten“, Schritt 3).
 
 **Google-Kalender** lässt sich aus dem Reiter der App nicht verbinden. Google öffnet sich im Browser, und auch der
 Rückweg landet dort, ohne die Anmeldung der App. Er braucht darum im selben Browser eine eigene Sales-Sitzung
