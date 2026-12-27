@@ -12,7 +12,7 @@ import timeGridPlugin from '@fullcalendar/timegrid';
 import { type Art, braucheBestaetigung, type Ereignis, FARBEN, zuAenderung, zuEvent } from './abbild';
 import { type Oberflaeche, schreiben } from './ablauf';
 import * as api from './api';
-import { ausgeschaltet, farbeFuer, filtern, umschalten } from './ebenen';
+import { ausgeschaltet, farbeFuer, FESTE_EBENEN, filtern, umschalten } from './ebenen';
 import { grundOptionen, naechsteVolleStunde } from './einstellungen';
 import { anlegenOeffnen, bearbeitenOeffnen, detailsOeffnen, konfliktFragen, type Kontext, zeitText } from './fenster';
 
@@ -97,8 +97,6 @@ interface Ebene {
   besitzer?: string;
   bereich?: string;
 }
-
-const FESTE_EBENEN = ['kunde', 'eigen', 'handy'];
 
 /** Farbe je Ebene: feste Arten behalten ihre Farbe, verbundene Kalender bekommen die Palette der Reihe nach. */
 function ebenenFarben(ebenen: Ebene[]): Map<string, string> {

@@ -8,6 +8,9 @@ export const PALETTE: readonly string[] = [
   '#4d7c5a', '#7c3aed', '#0e7490', '#be185d', '#475569', '#b91c1c', '#ca8a04', '#57534e',
 ];
 
+/** Die festen Ebenen: Kundentermine, eigene Termine, Laden-Kalender. Alle anderen sind verbundene Kalender. */
+export const FESTE_EBENEN: readonly string[] = ['kunde', 'eigen', 'handy'];
+
 const SCHLUESSEL = 'vk-ebenen-aus';
 
 export function farbeFuer(_ebeneId: string, index: number): string {
