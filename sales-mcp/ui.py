@@ -697,8 +697,8 @@ async def _anmeldung_im_thread(vorrat, fn, *werte):
     return await anyio.to_thread.run_sync(fn, *werte, limiter=vorrat)
 
 
-# Manche Router nehmen "/pfad\n" fuer "/pfad" (`$` im Muster), ein Vergleich
-# des Pfads nicht. Personen aus der App bekommen solche Pfade nie.
+# Kein Weg der Oberflaeche enthaelt Steuerzeichen: AnmeldeWache lehnt sie fuer
+# jede Anmeldung ab, bevor sie Pfade vergleicht.
 _STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 ABSAGE_LOG_S = 60
@@ -828,6 +828,9 @@ class AnmeldeWache:
             # Ohne Anmeldung kein WebSocket (auch im Uebergangszustand ohne
             # UI_SESSION_SECRET). Keine Pfad-Ausnahmen wie bei HTTP; `lesen`
             # und `kalender` bekommen nie einen WebSocket.
+            if _STEUERZEICHEN.search(scope["path"]):
+                await send({"type": "websocket.close", "code": 1008})
+                return
             # Schreibend, weil er lange lebt und veraendern kann.
             urteil, benutzer = await _vibemind_urteil(scope, schreibend=True)
             if urteil.art == "eigene":
@@ -836,8 +839,6 @@ class AnmeldeWache:
                 _anmelden(scope, benutzer, urteil)
             if (not benutzer
                     or benutzer["rolle"] in ("lesen", "kalender")
-                    or (urteil.art == "person"
-                        and _STEUERZEICHEN.search(scope["path"]))
                     # _pfad_erlaubt winkt Schrift- und Bildpfade fuer jede Rolle
                     # durch (HTTP-Ausnahme) - fuer WebSockets gibt es sie nicht.
                     or _schrift_pfad(scope["path"])
@@ -868,6 +869,11 @@ class AnmeldeWache:
             # Signierte Vorschau-Bilder, s. _SIGNIERTES_BILD.
             await self.app(scope, receive, send)
             return
+        # Die Dienstwege oben pruefen ihren Pfad selbst.
+        if _STEUERZEICHEN.search(scope["path"]):
+            await Response("Nicht gefunden", status_code=404,
+                           media_type="text/plain")(scope, receive, send)
+            return
         # Die Rueckkehr von Google ist ein GET, speichert aber das Konto.
         urteil, benutzer = await _vibemind_urteil(
             scope, schreibend=scope["method"] not in ("GET", "HEAD")
@@ -876,10 +882,6 @@ class AnmeldeWache:
             await _hinweis_seite(urteil)(scope, receive, send)
             return
         if benutzer:
-            if _STEUERZEICHEN.search(scope["path"]):
-                await Response("Nicht gefunden", status_code=404,
-                               media_type="text/plain")(scope, receive, send)
-                return
             ziel = _startseite_der_person(scope, benutzer["rolle"])
             if ziel:
                 await RedirectResponse(ziel, status_code=303)(
