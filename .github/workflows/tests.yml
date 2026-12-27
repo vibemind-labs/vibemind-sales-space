@@ -12,8 +12,9 @@
 #     db/freigabe-eingang.sql gehoeren nicht zum Schema-Loop (Ruling R1) und
 #     werden deshalb getrennt auf sales_test eingespielt — ein neues Skript
 #     dieser Art muss hier dazu, sonst fehlen seinen Tests die Tabellen.
-#     db/video-uebergabe.sql, db/abrechnung-bruecke.sql und
-#     db/angebot-versand.sql ebenso, jeweils zweimal (Wiederholbarkeit). abrechnung-bruecke.sql braucht die Rolle
+#     db/video-uebergabe.sql, db/abrechnung-bruecke.sql,
+#     db/angebot-versand.sql und db/zugang-konto.sql ebenso, jeweils zweimal
+#     (Wiederholbarkeit). abrechnung-bruecke.sql braucht die Rolle
 #     abrechnung_dienst (kommt sonst mit der Abrechnung): erst wird geprueft,
 #     dass es ohne sie scheitert, dann legt CI sie NOLOGIN an.
 #     db/compliance-test.sql legt die Verbotsliste der Testlaeufe an; die
@@ -21,6 +22,8 @@
 #     Die Suite laeuft im Image, aber auf dem eingehaengten Checkout: viele
 #     Vertragstests lesen Dateien ausserhalb von sales-mcp/ (db/, deploy/,
 #     config/, docs/, docker-compose.yml), die das Image nicht enthaelt.
+#     scripts/testdb-wegwerf.ps1 baut dieselbe Datenbank am PC auf: ein neues
+#     Skript gehoert auch dorthin (tests/test_vibemind_rollen.py vergleicht).
 #   * host-suite — die Pilot-/Packaging-Tests aus scripts/tests, die auf
 #     dem Wirt laufen (kein Docker, kein DB-Zugriff).
 name: tests
@@ -102,6 +105,11 @@ jobs:
             psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
               -v schema=sales_test -f db/angebot-versand.sql
           done
+          # Verknuepfung mit dem VibeMind-Konto: Spalte benutzer.zugang_konto. Zweimal, wie oben.
+          for lauf in 1 2; do
+            psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+              -v schema=sales_test -f db/zugang-konto.sql
+          done
       - name: Image bauen
         run: docker build -t sales-mcp-ci ./sales-mcp
       - name: Suite
@@ -112,6 +120,7 @@ jobs:
           -e SALES_DB_URL="postgresql://postgres:ci@localhost:5432/postgres"
           -e SALES_TEST_AUFTRAG_STANDIN=1
           -e SALES_TEST_ABRECHNUNG_BRUECKE=1
+          -e SALES_TEST_WEGWERF_DB=1
           sales-mcp-ci
           python -m pytest tests/ -q --tb=short -p no:cacheprovider
 
