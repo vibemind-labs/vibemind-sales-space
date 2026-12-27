@@ -5577,18 +5577,21 @@ Es gibt zwei Wege hinein, darum zwei Sperren. Im Zweifel beide setzen.
 
 ### Meldungen, die eine Person sehen kann
 
-| Titel | Bedeutung |
-|---|---|
-| Kein Sales für diese Marke | In der App ist eine andere Marke gewählt, oder der Kurzname hier ist falsch. |
-| Kein Zugang zu Sales | Kein Zugang zu dieser Organisation, oder ihr fehlt der Bereich `sales`. Das ändert ein Admin in der Verwaltung; hat die Organisation den Bereich selbst nicht, nur der Betreiber. |
-| Zugang gesperrt | Person oder Organisation ist in der Verwaltung gesperrt. |
-| Anmeldung fehlt | Die Anmeldung der App kam nicht an oder gilt nicht mehr. Reiter neu öffnen. |
-| Anmeldung gerade nicht prüfbar | Zugangsdienst oder Datenbank antwortet nicht, die Spalte fehlt, oder die Einstellungen sind unvollständig. |
-| Benutzer nicht zugeordnet | Der Name ist schon vergeben, oder die Zeile ist abgeschaltet (`aktiv = false`). Der Betreiber ordnet zu. |
-| Nur für den Betreiber | Eine der drei Seiten, die am Server handeln. |
-| Nur Lesen, Nicht für diese Anmeldung | Die Rolle erlaubt das nicht. |
+| Titel | Grund für die App | Bedeutung |
+|---|---|---|
+| Kein Sales für diese Marke | `andere-marke` | In der App ist eine andere Marke gewählt, oder der Kurzname hier ist falsch. |
+| Kein Zugang zu Sales | `kein-zugang` | Kein Zugang zu dieser Organisation, oder ihr fehlt der Bereich `sales`. Das ändert ein Admin in der Verwaltung; hat die Organisation den Bereich selbst nicht, nur der Betreiber. |
+| Zugang gesperrt | `gesperrt` | Person oder Organisation ist in der Verwaltung gesperrt. |
+| Anmeldung fehlt | `nicht-angemeldet` | Die Anmeldung der App kam nicht an oder gilt nicht mehr. Reiter neu öffnen. |
+| Anmeldung gerade nicht prüfbar | `nicht-pruefbar` | Zugangsdienst oder Datenbank antwortet nicht, die Spalte fehlt, oder die Einstellungen sind unvollständig. |
+| Benutzer nicht zugeordnet | `kein-zugang` | Der Name ist schon vergeben, oder die Zeile ist abgeschaltet (`aktiv = false`). Der Betreiber ordnet zu. |
+| Nur für den Betreiber | – | Eine der drei Seiten, die am Server handeln. |
+| Nur Lesen, Nicht für diese Anmeldung | – | Die Rolle erlaubt das nicht. |
 
 Die ersten sechs gibt es als Seite nur in `scharf`; in `melden` gilt stattdessen die eigene Anmeldung.
+
+Der Grund steht als Wort in der Kopfzeile `X-VibeMind-Grund`. Daran erkennt die App, welche Meldung es ist, und
+kann einen eigenen Text zeigen. Er sagt nie mehr als die Seite selbst.
 
 ### Zurück
 
@@ -5601,3 +5604,21 @@ belegen ihren Namen. Kommt die Spalte später wieder, muss jede Person neu verkn
 
 **Tests:** `sales-mcp/tests/test_vibemind_*.py`. Die Datenbank-Tests laufen gegen eine Wegwerf-Datenbank:
 `pwsh scripts/testdb-wegwerf.ps1` (Docker muss laufen, das Skript startet es nicht).
+
+### Kalender ohne Rahmen
+
+`/kalender?rahmen=ohne` zeigt nur das Kalenderblatt, ohne Menü, Überschrift und die Listen darunter. Die Adresse ist
+für die App gedacht, die den Kalender in einem eigenen Bereich zeigt. Es gilt nur genau diese Schreibweise, sonst kommt
+die normale Seite.
+
+- **Nur das Aussehen ist anders.** Anmeldung, Rollen und die Kopfzeilen zum Schutz sind dieselben wie bei `/kalender`.
+  Auch hier darf keine andere Seite den Kalender in einen Rahmen einbetten.
+- **Ohne Anmeldung** leitet Sales wie sonst auf `/login` um. Nur bei dieser Adresse steht an der Umleitung
+  `X-VibeMind-Grund: nicht-angemeldet`, damit die App nicht die Anmeldeseite in ihre Kalenderfläche lädt.
+- **Fällt die Datenbank beim Aufbau der Seite aus,** kommt auch hier die normale Fehlerseite mit Menü (503) und ohne
+  Grund in der Kopfzeile.
+
+**„Nur meine“ ist kein Schutz.** Der Umschalter „Alle“ und „Nur meine“ über dem Kalender blendet die Kalender der
+Kollegen nur im Browser aus. Der Browser hat ihre Termine trotzdem. Sollen Kollegen die Einzelheiten eines Kalenders
+nicht sehen, stellt sein Besitzer ihn auf `/team/kalender` auf „Privat“; andere sehen dann nur „Privattermin“. Die
+Wahl „Alle“ oder „Nur meine“ merkt sich jedes Gerät für sich.
