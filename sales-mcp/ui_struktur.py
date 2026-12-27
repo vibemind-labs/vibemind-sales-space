@@ -283,9 +283,11 @@ def routen(ui) -> list:
         unter = ohne_ueber_mir(laeden, ueber)
         baum = struktur.baum_bauen(unter)
         if not laeden:
+            # Ohne Anmeldung (Rolle "") steht alles offen, auch „Laden anlegen“.
+            darf = ui._pfad_erlaubt(ui._AKTIVE_ROLLE.get() or "freigeben", "/team/laden-anlegen")
+            verweis = ' <a href="/team/laden-anlegen">Laden anlegen</a>' if darf else ""
             rumpf = ('<p class="leer-hinweis">Noch keine Mitglieder. Sobald du einen '
-                     'Laden anlegst, erscheint er hier. '
-                     '<a href="/team/laden-anlegen">Laden anlegen</a></p>')
+                     f'Laden anlegst, erscheint er hier.{verweis}</p>')
         else:
             rumpf = ('<p class="meta">Deine Struktur: über dir dein höherer Knoten, '
                      'unter dir jede Reihe eine Ebene weiter, beliebig tief. Im Kreis '

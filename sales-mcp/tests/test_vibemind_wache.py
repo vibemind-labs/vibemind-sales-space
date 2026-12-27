@@ -19,6 +19,8 @@ from starlette.responses import JSONResponse  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocket, WebSocketDisconnect  # noqa: E402
 
+import marketing_mandant  # noqa: E402
+import marketing_pult  # noqa: E402
 import server  # noqa: E402
 import ui  # noqa: E402
 from test_vibemind_anmeldung import MARKE, Dienst, Konto, bauen, kopf  # noqa: E402
@@ -57,6 +59,7 @@ def keine_datenbank(monkeypatch):
 @pytest.fixture(autouse=True)
 def geheimnis(monkeypatch):
     monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
+    monkeypatch.setattr(ui, "_ABSAGE_GELOGGT", {})
 
 
 @pytest.fixture
@@ -130,6 +133,13 @@ def test_aus_alles_wie_heute(einschalten, monkeypatch):
     assert _anfrage("GET", "/login", APP).status_code == 200
 
 
+def test_aus_websocket_wie_heute(einschalten):
+    einschalten("aus", admin=True)
+    assert _websocket(APP) == 1008
+    assert _websocket(APP, _cookie()) == ["erika", "freigeben"]
+    assert _websocket(APP, _cookie("ludwig")) == 1008
+
+
 def test_vorgabe_ist_aus():
     assert os.environ.get("VIBEMIND_ZUGANG_STUFE_SALES") or ui.VIBEMIND_ANMELDUNG.stufe == "aus"
 
@@ -196,6 +206,36 @@ def test_melden_laesst_cookie_gelten(einschalten):
     assert (antwort.status_code, antwort.headers["location"]) == (303, "/login")
 
 
+def test_melden_nimmt_nichts_weg(einschalten, zeilen, monkeypatch):
+    """Eine gültige eigene Sitzung gewinnt, auch wenn die App weniger erlaubt. Dann entsteht auch keine Zeile."""
+    einschalten("melden")
+
+    def nie(_person):
+        raise AssertionError("Zeile zur Person gelesen")
+    with monkeypatch.context() as m:
+        m.setattr(ui, "benutzer_fuer", nie)
+        seite = _anfrage("GET", "/", APP, _cookie()).json()
+        assert (seite["name"], seite["rolle"], seite["abmelden"]) == ("erika", "freigeben", True)
+        assert _anfrage("POST", "/aktion/freigeben", APP, _cookie()).json()["name"] == "erika"
+        for pfad in WIRT_PFADE:
+            assert _anfrage("POST", pfad, APP, _cookie()).status_code == 200
+        assert _websocket(APP, _cookie()) == ["erika", "freigeben"]
+    del zeilen["erika"]     # abgeschaltet: das Cookie zählt nicht mehr
+    assert _anfrage("GET", "/", APP, _cookie()).json()["name"] == "app-p1"
+    assert _websocket(APP, _cookie()) == 1008
+
+
+def test_melden_ohne_ui_secret_bleibt_offen(einschalten, monkeypatch):
+    """Ohne UI_SESSION_SECRET darf jeder alles; auch das nimmt `melden` niemandem weg."""
+    monkeypatch.setattr(ui, "UI_SESSION_SECRET", "")
+    einschalten("melden", admin=True)
+    antwort = _anfrage("POST", "/aktion/freigeben", APP)
+    assert antwort.status_code == 200 and antwort.json()["name"] is None
+    assert _websocket() == 1008
+    # Mit leerem Schlüssel könnte jeder ein Cookie bauen: es zählt nicht.
+    assert _websocket(APP, _cookie()) == ["app-p1", "freigeben"]
+
+
 def test_handy_ohne_koepfe(einschalten):
     _, dienst = einschalten()
     antwort = _anfrage("GET", "/")
@@ -215,6 +255,37 @@ def test_login_seite_leitet_weiter(einschalten):
     for methode, pfad in (("POST", "/login"), ("GET", "/passwort-neu"), ("POST", "/passwort-vergessen")):
         antwort = _anfrage(methode, pfad, APP)
         assert antwort.status_code == 200 and antwort.json()["name"] is None, pfad
+
+
+def test_login_seite_bleibt_in_melden_erreichbar(einschalten):
+    einschalten("melden", admin=True)
+    for koepfe in ((APP,), (APP, _cookie())):
+        antwort = _anfrage("GET", "/login", *koepfe)
+        assert antwort.status_code == 200 and antwort.json()["name"] is None
+
+
+@pytest.mark.parametrize("stufe,pfad", [("scharf", "/"), ("scharf", "/login"), ("melden", "/")])
+def test_kalender_rolle_landet_auf_ihrer_startseite(einschalten, zeilen, stufe, pfad):
+    """Die App öffnet immer „/“; das darf diese Rolle nicht sehen."""
+    zeilen["app-p1"] = "kalender"
+    einschalten(stufe)
+    antwort = _anfrage("GET", pfad, APP)
+    assert (antwort.status_code, antwort.headers["location"]) == (303, "/team/kalender")
+    antwort = _anfrage("GET", antwort.headers["location"], APP)
+    assert (antwort.status_code, antwort.json()["rolle"]) == (200, "kalender")
+
+
+def test_startseite_leitet_nie_im_kreis(einschalten, zeilen, monkeypatch):
+    zeilen["app-p1"] = "kalender"
+    einschalten()
+    monkeypatch.setattr(ui, "_ROLLE_STARTSEITE", {})
+    assert _anfrage("GET", "/", APP).status_code == 403
+
+
+def test_kalender_rolle_mit_eigener_sitzung_wie_heute(einschalten, zeilen):
+    zeilen["ludwig"] = "kalender"
+    einschalten()
+    assert _anfrage("GET", "/", _cookie("ludwig")).status_code == 403
 
 
 def test_abmelden_knopf(einschalten):
@@ -256,10 +327,26 @@ def test_wirt_seiten_nur_betreiber(einschalten):
     alles = ({200}, set(WIRT_PFADE[:2]), True)
     einschalten(admin=True)
     assert sicht(APP) == ({403}, set(), False)
+    absage = _anfrage("GET", WIRT_PFADE[0], APP).text
+    assert "<h1>Nur für den Betreiber</h1>" in absage
+    assert "Diese Seite handelt am Server und ist dem Betreiber vorbehalten. Nichts wurde getan." in absage
     assert _anfrage("GET", "/marketing", APP).status_code == 200    # die übrigen Admin-Seiten bleiben
     assert sicht(_cookie()) == alles
     einschalten(betreiber=True)
     assert sicht(APP) == alles
+
+
+@pytest.mark.parametrize("stufe", ["melden", "scharf"])
+@pytest.mark.parametrize("zeichen", ["%0A", "%0D", "%00", "%7F", "%C2%85"])
+def test_steuerzeichen_im_pfad(einschalten, zeichen, stufe):
+    """Ältere Router nehmen „/pfad%0A“ für „/pfad“. Die Wache darf sich darum nicht auf den Vergleich verlassen."""
+    einschalten(stufe, admin=True)
+    for pfad in (*WIRT_PFADE, "/", "/login", "/team%0Ax"):
+        for methode in ("GET", "POST"):
+            antwort = _anfrage(methode, pfad + zeichen, APP)
+            assert (antwort.status_code, antwort.text) == (404, "Nicht gefunden"), (methode, pfad)
+        assert _websocket(APP, pfad=pfad + zeichen) == 1008
+    assert _anfrage("GET", "/kontakte" + zeichen, _cookie()).status_code == 200    # eigene Sitzung wie heute
 
 
 def test_schreibend_wird_als_solches_gefragt(einschalten, monkeypatch):
@@ -271,6 +358,10 @@ def test_schreibend_wird_als_solches_gefragt(einschalten, monkeypatch):
     for methode in ("GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"):
         _anfrage(methode, "/", APP)
     assert gefragt == [(kopf("p1"), MARKE, s) for s in (False, False, True, True, True, True)]
+    gefragt.clear()
+    for pfad in ("/team/kalender/google/zurueck", "/team/kalender/google/auswahl"):
+        _anfrage("GET", pfad, APP)
+    assert [s for _, _, s in gefragt] == [True, False]    # die Rückkehr von Google speichert etwas
 
 
 @pytest.mark.parametrize("geheim", ["test-geheimnis", ""])
@@ -284,6 +375,24 @@ def test_dienstwege_unberuehrt(einschalten, monkeypatch, methode, pfad, geheim):
     monkeypatch.setattr(ui.VIBEMIND_ANMELDUNG, "pruefen", nie)
     antwort = _anfrage(methode, pfad, {"authorization": "Bearer dienst-schluessel"})
     assert antwort.status_code == 200 and antwort.json()["name"] is None
+
+
+def test_loeschen_im_marketing_nennt_im_log_keinen_namen(einschalten, monkeypatch, caplog):
+    """Der Name einer selbst angelegten Zeile ist die Mail der Person."""
+    einschalten(admin=True)
+
+    async def firma(_request):
+        return "firma", []
+    geloescht = []
+    monkeypatch.setattr(ui, "benutzer_fuer", lambda _p: {"name": "neu@beispiel.test", "rolle": "freigeben"})
+    monkeypatch.setattr(marketing_mandant, "firma", firma)
+    monkeypatch.setattr(marketing_pult, "inhalt_loeschen", lambda iid, m, wer: geloescht.append(wer) or {})
+    antwort = TestClient(ui.app).post(
+        "/marketing/entwuerfe/loeschen-bestaetigen", headers={"host": HOST, **APP}, follow_redirects=False,
+        data={"csrf": ui.CSRF_TOKEN, "bestaetigt": "ja", "iid": "11111111-1111-1111-1111-111111111111"})
+    assert (antwort.status_code, geloescht) == (303, ["neu@beispiel.test"])
+    assert "11111111-1111-1111-1111-111111111111 gelöscht" in caplog.text
+    assert "beispiel.test" not in caplog.text
 
 
 # --- WebSocket ----------------------------------------------------------------------------------
@@ -329,10 +438,10 @@ def test_websocket_melden_faellt_auf_die_eigene_sitzung_zurueck(einschalten):
 # --- Zeile fehlt oder Datenbank antwortet nicht --------------------------------------------------
 
 FEHLER = [
-    (KeinBenutzer(), "kein_benutzer", 403, "Benutzer nicht zugeordnet", KeinBenutzer.text),
-    (psycopg.errors.UndefinedColumn("geheimer Text"), "datenbank", 503, "Anmeldung gerade nicht prüfbar",
+    (KeinBenutzer(), "art=kein_benutzer", 403, "Benutzer nicht zugeordnet", KeinBenutzer.text),
+    (psycopg.errors.UndefinedColumn("geheimer Text"), "art=datenbank sqlstate=42703", 503, "Anmeldung gerade nicht prüfbar",
      "Die Datenbank antwortet nicht. Nichts wurde getan. Versuche es gleich noch einmal."),
-    (psycopg_pool.PoolTimeout("geheimer Text"), "datenbank", 503, "Anmeldung gerade nicht prüfbar",
+    (psycopg_pool.PoolTimeout("geheimer Text"), "art=datenbank sqlstate=-", 503, "Anmeldung gerade nicht prüfbar",
      "Die Datenbank antwortet nicht. Nichts wurde getan. Versuche es gleich noch einmal."),
 ]
 
@@ -345,17 +454,37 @@ def fehler(request, einschalten, monkeypatch):
     return request.param
 
 
+def _absagen(caplog):
+    return [z.getMessage() for z in caplog.records if z.name == "sales-ui"]
+
+
 def test_spalte_fehlt(einschalten, fehler, caplog):
     _, art, status, titel, text = fehler
     einschalten(admin=True)
     antwort = _anfrage("GET", "/", APP, _cookie())
     _hinweis(antwort, status, titel)
     assert text in antwort.text
-    assert [z.getMessage() for z in caplog.records if z.name == "sales-ui"] == [
-        f"vibemind-anmeldung art={art}"]
+    assert _absagen(caplog) == [f"vibemind-anmeldung {art}"]
     for geheim in ("geheimer Text", "p1", "beispiel.test", APP["authorization"]):
         assert geheim not in caplog.text and geheim not in antwort.text
     assert _websocket(APP, _cookie()) == 1008
+
+
+def test_absagen_stehen_je_art_hoechstens_einmal_je_minute_im_log(einschalten, monkeypatch, caplog):
+    einschalten()
+
+    def anfragen(fehler):
+        def werfen(_person):
+            raise fehler
+        monkeypatch.setattr(ui, "benutzer_fuer", werfen)
+        _anfrage("GET", "/", APP)
+    for vergangen in (0, 50, 10):       # Sekunden seit der Runde davor
+        for art in ui._ABSAGE_GELOGGT:
+            ui._ABSAGE_GELOGGT[art] -= vergangen
+        anfragen(KeinBenutzer())
+        anfragen(psycopg.OperationalError("geheimer Text"))
+    beide = ["vibemind-anmeldung art=kein_benutzer", "vibemind-anmeldung art=datenbank sqlstate=-"]
+    assert _absagen(caplog) == beide * 2
 
 
 def test_melden_nimmt_bei_fehler_die_eigene_sitzung(einschalten, fehler):
@@ -468,4 +597,32 @@ def test_haengende_pruefung_haelt_eigene_sitzung_nicht_auf(einschalten, monkeypa
         finally:
             los.set()
         assert {a[0] for a in await asyncio.gather(*haengend)} == {200}
+    asyncio.run(lauf())
+
+
+def test_haengende_pruefungen_halten_die_zeile_nicht_auf(einschalten, monkeypatch):
+    """Wessen Prüfung durch ist, der wartet nicht auf die Prüfungen anderer."""
+    einschalten(admin=True)
+    voll, los = threading.Event(), threading.Event()
+    echt = ui.VIBEMIND_ANMELDUNG.pruefen
+
+    def pruefen(authorization, marke, schreibend):
+        assert (los if schreibend else voll).wait(30)
+        return echt(authorization, marke, schreibend)
+    monkeypatch.setattr(ui.VIBEMIND_ANMELDUNG, "pruefen", pruefen)
+
+    async def lauf():
+        wache = ui.AnmeldeWache(_probe)
+        erste = asyncio.create_task(_asgi(wache, "/", APP))
+        await asyncio.sleep(0.05)
+        haengend = [asyncio.create_task(_asgi(wache, "/", APP, methode="POST")) for _ in range(40)]
+        try:
+            await asyncio.sleep(0.2)
+            voll.set()
+            assert (await asyncio.wait_for(erste, 5))[0] == 200
+            assert not any(t.done() for t in haengend)
+        finally:
+            voll.set()
+            los.set()
+        await asyncio.gather(*haengend)
     asyncio.run(lauf())

@@ -648,6 +648,11 @@ _WIRT_ERLAUBT = contextvars.ContextVar("wirt_erlaubt", default=True)
 _UEBER_VIBEMIND = contextvars.ContextVar("ueber_vibemind", default=False)
 
 
+def _wirt_gesperrt(pfad: str) -> bool:
+    return not _WIRT_ERLAUBT.get() and any(
+        pfad == p or pfad.startswith(p + "/") for p in _WIRT_PFADE)
+
+
 def _pfad_erlaubt(rolle: str, pfad: str) -> bool:
     """Darf diese Rolle diesen Pfad sehen? `kalender` ist eingeschraenkt,
     jeder Pfad in `_ADMIN_BASIS_PFADE` zusaetzlich auf `freigeben` im
@@ -670,8 +675,7 @@ def _pfad_erlaubt(rolle: str, pfad: str) -> bool:
         # Newsletter-Editor (29.09.2026): die Signatur ist die Berechtigung,
         # nicht die Rolle - s. _SIGNIERTES_BILD.
         return True
-    if not _WIRT_ERLAUBT.get() and any(
-            pfad == p or pfad.startswith(p + "/") for p in _WIRT_PFADE):
+    if _wirt_gesperrt(pfad):
         return False
     if any(pfad == p or pfad.startswith(p + "/") for p in _ADMIN_BASIS_PFADE):
         return rolle == "freigeben" and server.SCHEMA in ("sales", "sales_test")
@@ -681,20 +685,49 @@ def _pfad_erlaubt(rolle: str, pfad: str) -> bool:
                for p in _KALENDER_ROLLE_PFADE)
 
 
-# Eigener Vorrat an Threads: eine Pruefung kann mehrere Sekunden haengen und
-# darf den Seiten keine Threads wegnehmen (run_in_threadpool hat 40 fuer alle).
-_ANMELDUNG_THREADS = anyio.CapacityLimiter(16)
+# Eigene Vorraete an Threads: eine Pruefung kann mehrere Sekunden haengen und
+# darf weder den Seiten Threads wegnehmen (run_in_threadpool hat 40 fuer alle)
+# noch dem Lesen der Zeile zu einer schon geprueften Person. Dort sind es so
+# viele wie Verbindungen im Pool.
+_PRUEFEN_THREADS = anyio.CapacityLimiter(16)
+_ZEILE_THREADS = anyio.CapacityLimiter(4)
 
 
-async def _anmeldung_im_thread(fn, *werte):
-    return await anyio.to_thread.run_sync(fn, *werte,
-                                          limiter=_ANMELDUNG_THREADS)
+async def _anmeldung_im_thread(vorrat, fn, *werte):
+    return await anyio.to_thread.run_sync(fn, *werte, limiter=vorrat)
+
+
+# Manche Router nehmen "/pfad\n" fuer "/pfad" (`$` im Muster), ein Vergleich
+# des Pfads nicht. Personen aus der App bekommen solche Pfade nie.
+_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+ABSAGE_LOG_S = 60
+_ABSAGE_GELOGGT: dict[str, float] = {}      # Art -> Zeit der letzten Zeile
+
+
+def _absage_loggen(art: str, zusatz: str = "") -> None:
+    """Je Art hoechstens eine Zeile je Minute. Nie ein Text der Datenbank."""
+    jetzt = time.monotonic()
+    if jetzt - _ABSAGE_GELOGGT.get(art, float("-inf")) >= ABSAGE_LOG_S:
+        _ABSAGE_GELOGGT[art] = jetzt
+        LOG.warning("vibemind-anmeldung art=%s%s", art, zusatz)
+
+
+def _eigene_sitzung(scope) -> dict | None:
+    """Der Benutzer der eigenen Sitzung (Cookie), frisch aus der Tabelle."""
+    if not UI_SESSION_SECRET:
+        return None     # mit leerem Schluessel baute sich jeder ein Cookie
+    name = _sitzung_pruefen(_cookie_wert(scope, SITZUNG_COOKIE))
+    return _benutzer_lesen(name) if name else None
 
 
 async def _vibemind_urteil(scope, schreibend: bool) -> tuple[Urteil, dict | None]:
     """Was die Anmeldung aus der App fuer diese Anfrage ergibt, und bei
     `person` ihr Benutzer {"name", "rolle"}. Ohne Einstellung und ohne die
     beiden Koepfe ist es `eigene`, ohne Umweg ueber einen Thread.
+
+    `melden` nimmt nie etwas weg: `eigene` gilt auch, wenn es eine gueltige
+    eigene Sitzung gibt oder die Seiten ohne UI_SESSION_SECRET offen stehen.
 
     Person und Urteil nie loggen: ihr repr traegt die Konto-Kennung."""
     kopf = Headers(scope=scope)
@@ -704,22 +737,27 @@ async def _vibemind_urteil(scope, schreibend: bool) -> tuple[Urteil, dict | None
             or (authorization is None and marke is None)):
         return Urteil("eigene"), None
     urteil = await _anmeldung_im_thread(
-        VIBEMIND_ANMELDUNG.pruefen, authorization, marke, schreibend)
+        _PRUEFEN_THREADS, VIBEMIND_ANMELDUNG.pruefen,
+        authorization, marke, schreibend)
     if urteil.art != "person":
         return urteil, None
+    melden = VIBEMIND_ANMELDUNG.stufe == "melden"
+    offen = scope["type"] == "http" and not UI_SESSION_SECRET
+    if melden and (offen or _eigene_sitzung(scope)):
+        return Urteil("eigene"), None
     try:
-        return urteil, await _anmeldung_im_thread(benutzer_fuer, urteil.person)
+        return urteil, await _anmeldung_im_thread(
+            _ZEILE_THREADS, benutzer_fuer, urteil.person)
     except KeinBenutzer as e:
-        art = "kein_benutzer"
+        _absage_loggen("kein_benutzer")
         absage = Urteil("abgelehnt", None, 403, e.titel, e.text)
-    except psycopg.Error:
+    except psycopg.Error as e:
         # Auch die fehlende Spalte (db/zugang-konto.sql nicht eingespielt).
-        art = "datenbank"
+        _absage_loggen("datenbank", f" sqlstate={e.sqlstate or '-'}")
         absage = Urteil("abgelehnt", None, 503, "Anmeldung gerade nicht prüfbar",
                         "Die Datenbank antwortet nicht. Nichts wurde getan. "
                         "Versuche es gleich noch einmal.")
-    LOG.warning("vibemind-anmeldung art=%s", art)
-    if VIBEMIND_ANMELDUNG.stufe == "melden":
+    if melden:
         return Urteil("eigene"), None
     return absage, None
 
@@ -750,6 +788,20 @@ def _anmelden(scope, benutzer: dict, urteil: Urteil) -> None:
         _UEBER_VIBEMIND.set(True)
 
 
+def _startseite_der_person(scope, rolle: str) -> str | None:
+    """Wohin eine Person aus der App von hier weitergeleitet wird, sonst None.
+    Die App oeffnet immer "/"; wer das nicht sehen darf, bekommt seine eigene
+    Startseite. Die Anmeldeseite braucht in `scharf` niemand aus der App, in
+    `melden` bleibt sie erreichbar."""
+    pfad = scope["path"]
+    if scope["method"] != "GET" or not (
+            pfad == "/"
+            or pfad == "/login" and VIBEMIND_ANMELDUNG.stufe == "scharf"):
+        return None
+    ziel = "/" if _pfad_erlaubt(rolle, "/") else _startseite(rolle)
+    return ziel if ziel != pfad else None
+
+
 class AnmeldeWache:
     """Ohne gueltige Sitzung keine Seite und kein POST — ausser /login.
 
@@ -778,13 +830,14 @@ class AnmeldeWache:
             # und `kalender` bekommen nie einen WebSocket.
             # Schreibend, weil er lange lebt und veraendern kann.
             urteil, benutzer = await _vibemind_urteil(scope, schreibend=True)
-            if urteil.art == "eigene" and UI_SESSION_SECRET:
-                name = _sitzung_pruefen(_cookie_wert(scope, SITZUNG_COOKIE))
-                benutzer = _benutzer_lesen(name) if name else None
+            if urteil.art == "eigene":
+                benutzer = _eigene_sitzung(scope)
             if benutzer:
                 _anmelden(scope, benutzer, urteil)
             if (not benutzer
                     or benutzer["rolle"] in ("lesen", "kalender")
+                    or (urteil.art == "person"
+                        and _STEUERZEICHEN.search(scope["path"]))
                     # _pfad_erlaubt winkt Schrift- und Bildpfade fuer jede Rolle
                     # durch (HTTP-Ausnahme) - fuer WebSockets gibt es sie nicht.
                     or _schrift_pfad(scope["path"])
@@ -815,14 +868,23 @@ class AnmeldeWache:
             # Signierte Vorschau-Bilder, s. _SIGNIERTES_BILD.
             await self.app(scope, receive, send)
             return
+        # Die Rueckkehr von Google ist ein GET, speichert aber das Konto.
         urteil, benutzer = await _vibemind_urteil(
-            scope, schreibend=scope["method"] not in ("GET", "HEAD"))
+            scope, schreibend=scope["method"] not in ("GET", "HEAD")
+            or scope["path"] == google_kalender.RUECKSPRUNG_PFAD)
         if urteil.art == "abgelehnt":
             await _hinweis_seite(urteil)(scope, receive, send)
             return
-        if benutzer and scope["path"] == "/login" and scope["method"] == "GET":
-            await RedirectResponse("/", status_code=303)(scope, receive, send)
-            return
+        if benutzer:
+            if _STEUERZEICHEN.search(scope["path"]):
+                await Response("Nicht gefunden", status_code=404,
+                               media_type="text/plain")(scope, receive, send)
+                return
+            ziel = _startseite_der_person(scope, benutzer["rolle"])
+            if ziel:
+                await RedirectResponse(ziel, status_code=303)(
+                    scope, receive, send)
+                return
         if not benutzer and not UI_SESSION_SECRET:
             await self.app(scope, receive, send)
             return
@@ -835,8 +897,7 @@ class AnmeldeWache:
             await self.app(scope, receive, send)
             return
         if not benutzer:
-            name = _sitzung_pruefen(_cookie_wert(scope, SITZUNG_COOKIE))
-            benutzer = _benutzer_lesen(name) if name else None
+            benutzer = _eigene_sitzung(scope)
         if not benutzer:
             if scope["method"] in ("GET", "HEAD"):
                 antwort = RedirectResponse("/login", status_code=303)
@@ -848,6 +909,13 @@ class AnmeldeWache:
             await antwort(scope, receive, send)
             return
         _anmelden(scope, benutzer, urteil)
+        if _wirt_gesperrt(scope["path"]):
+            antwort = _fehlerseite(
+                403, "Nur für den Betreiber",
+                "Diese Seite handelt am Server und ist dem Betreiber "
+                "vorbehalten. Nichts wurde getan.")
+            await antwort(scope, receive, send)
+            return
         if not _pfad_erlaubt(benutzer["rolle"], scope["path"]):
             antwort = _fehlerseite(
                 403, "Nicht für diese Anmeldung",

@@ -783,7 +783,7 @@ def routen(ui) -> list:
                     else:
                         fehl.append((iid, f.grund or "abgelehnt"))
                     continue
-                ui.LOG.warning("Marketing: Entwurf %s gelöscht von %s", iid, wer)
+                ui.LOG.warning("Marketing: Entwurf %s gelöscht", iid)
                 weg.append(str(r.get("titel") or iid))
             return weg, fehl
         weg, fehl = await run_in_threadpool(lauf)

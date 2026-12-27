@@ -68,3 +68,38 @@ def test_mitglied_sieht_und_aendert_nicht(monkeypatch, entwurf):
     assert seite.status_code == 200 and "Hallo!" in seite.text and 'action="/logout"' not in seite.text
     assert _freigeben(monkeypatch, entwurf).status_code == 403
     assert _stand(entwurf) == ("pending", None)
+
+
+def test_kalender_rolle_kommt_von_der_startseite_auf_ihre_seite(monkeypatch):
+    _zeile("ludwig", "kalender", konto=KONTO)
+    antwort = _anfrage(monkeypatch, "GET", "/")
+    assert (antwort.status_code, antwort.headers["location"]) == (303, "/team/kalender")
+    seite = _anfrage(monkeypatch, "GET", "/team/kalender")
+    assert seite.status_code == 200 and 'href="/kontakte"' not in seite.text
+
+
+def test_wirt_seiten_nur_fuer_den_betreiber(monkeypatch):
+    """Menü, Verweis im leeren Struktur-Graphen und Knopf auf /whatsapp."""
+    _zeile("erika", "lesen", konto=KONTO)
+    with server.pool.connection() as conn:
+        conn.execute("truncate sales_test.admin_auftraege cascade")
+    for betreiber in (False, True):
+        rechte = {"admin": True, "betreiber": betreiber}
+        struktur = _anfrage(monkeypatch, "GET", "/team/struktur", **rechte)
+        assert struktur.status_code == 200 and "Noch keine Mitglieder" in struktur.text
+        assert ("/team/laden-anlegen" in struktur.text) is betreiber
+        assert ("Laden anlegen</a></p>" in struktur.text) is betreiber
+        assert ("/team/tailscale-einladen" in struktur.text) is betreiber
+        whatsapp = _anfrage(monkeypatch, "GET", "/whatsapp", **rechte)
+        assert whatsapp.status_code == 200
+        assert ("/whatsapp/besitzer-verbinden" in whatsapp.text) is betreiber
+        for pfad in ("/team/laden-anlegen", "/team/tailscale-einladen"):
+            assert _anfrage(monkeypatch, "GET", pfad, **rechte).status_code == (200 if betreiber else 403)
+
+
+def test_verweis_im_leeren_graphen_ohne_anmeldung_wie_heute(monkeypatch):
+    monkeypatch.setattr(ui, "UI_SESSION_SECRET", "")
+    with server.pool.connection() as conn:
+        conn.execute("truncate sales_test.admin_auftraege cascade")
+    seite = TestClient(ui.app).get("/team/struktur", headers={"host": "127.0.0.1:8791"})
+    assert '<a href="/team/laden-anlegen">Laden anlegen</a></p>' in seite.text
