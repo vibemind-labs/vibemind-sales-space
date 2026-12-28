@@ -37,6 +37,7 @@ from spaces.zugang.einlass import (
 
 KOPF_HINWEIS = "X-VibeMind-Hinweis"
 KOPF_GRUND = "X-VibeMind-Grund"        # sagt nie mehr als die Seite selbst
+KOPF_SEITE = "X-VibeMind-Seite"        # nur Aussehen: Sales hat die Seite selbst gezeichnet, ohne Menue
 LESEN_MERKEN_S = 5
 ROLLEN_MAX = 500        # so viele Personen stehen höchstens im Gedächtnis der Rollen
 BEREICH = "sales"

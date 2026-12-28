@@ -156,7 +156,7 @@ def test_verlauf_verlinkt_beleg(sammelkontakt):
     _beleg(sammelkontakt, boese, "javascript:alert(1)")
     antwort = _get("/freigaben/verlauf/bluesky")
     assert antwort.status_code == 200
-    assert ('<a href="https://bsky.app/profile/x/post/1" rel="noopener">'
+    assert ('<a href="https://bsky.app/profile/x/post/1" target="_blank" rel="noopener noreferrer">'
             'Beitrag ansehen</a>') in antwort.text
     assert "javascript:alert(1)" not in antwort.text
     assert antwort.text.count("Beitrag ansehen") == 1

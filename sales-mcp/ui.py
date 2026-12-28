@@ -246,7 +246,7 @@ import ui_struktur
 import verlinken
 import vertraege
 from spaces.zugang.einlass import KOPF_ORGANISATION
-from vibemind_anmeldung import KOPF_GRUND, KOPF_HINWEIS, Anmeldung, Urteil
+from vibemind_anmeldung import KOPF_GRUND, KOPF_HINWEIS, KOPF_SEITE, Anmeldung, Urteil
 from vibemind_benutzer import KeinBenutzer, benutzer_fuer
 
 import server
@@ -543,6 +543,12 @@ _OHNE_RAHMEN = contextvars.ContextVar("ohne_rahmen", default=False)
 _KLASSE_OHNE_RAHMEN = ' class="ohne-rahmen"'     # am <body>, daran erkennt die App die Seite
 
 
+def _seiten_koepfe() -> dict[str, str]:
+    """Kopf jeder Seite, die Sales mit der Marke selbst zeichnet, auch einer mit 5xx: so
+    haelt die App sie nicht fuer die Fehlerseite eines Proxys. Sagt nichts ueber Rechte."""
+    return {KOPF_SEITE: "ohne-rahmen"} if _OHNE_RAHMEN.get() else {}
+
+
 class HostWache:
     """Nur die erlaubten Host-Header werden bedient; jede Antwort bekommt die
     Schutz-Koepfe. Pure-ASGI, damit die Pruefung VOR jeder Route laeuft."""
@@ -793,7 +799,7 @@ def _hinweis_seite(urteil: Urteil) -> HTMLResponse:
         f'<p><a href="{ziel}">Erneut versuchen</a></p></main></div></body></html>',
         status_code=urteil.status,
         headers={KOPF_HINWEIS: "1", KOPF_GRUND: urteil.grund,
-                 "Cache-Control": "no-store"})
+                 "Cache-Control": "no-store", **_seiten_koepfe()})
 
 
 def _ohne_rahmen(scope) -> bool:
@@ -2761,7 +2767,7 @@ def _seite(titel: str, rumpf: str, status: int = 200,
         f'{f"<h1>{_e(titel)}</h1>" if titel_zeigen else ""}'
         f'{_umzug_hinweis(_AKTIVER_PFAD.get())}{rumpf}'
         f"</main></div>"
-        f"</body></html>", status_code=status)
+        f"</body></html>", status_code=status, headers=_seiten_koepfe())
 
 
 def _fehlerseite(status: int, titel: str, text: str) -> HTMLResponse:
@@ -4574,7 +4580,7 @@ def _verlauf_zeile_entwurf(z) -> str:
     # Nur https-Links: die URL kommt von einem fremden Dienst, ein
     # javascript:-Wert wuerde sonst zum klickbaren Skript.
     url = str(z.get("beleg_url") or "")
-    link = (f' · <a href="{_e(url)}" rel="noopener">Beitrag ansehen</a>'
+    link = (f' · <a href="{_e(url)}" target="_blank" rel="noopener noreferrer">Beitrag ansehen</a>'
             if url.startswith("https://") else "")
     return (f'<div class="eintrag"><span class="wann">{_e(_zeit(z["wann"]))}'
             f'</span><span class="was">{_entwurf_titel_html(z)}'

@@ -214,14 +214,66 @@ def test_fremder_host_ohne_rahmen(tabellen):
     _ohne_menue(antwort)
 
 
+SEITE = "x-vibemind-seite"
+
+
+def test_eigene_seiten_tragen_den_kopf(tabellen, als):
+    """Daran erkennt die App vor dem Laden, dass die Seite von Sales stammt und nicht von einem Proxy."""
+    ich = als()
+    tabellen.entwuerfe = [entwurf(1, "approved")]
+    aufrufe = [lambda *k: _get("/freigaben", ich, *k),
+               lambda *k: _get("/login", *k),
+               lambda *k: _post("/aktion/verwerfen", {"draft_id": _uuid(1)}, ich, *k),
+               lambda *k: _post("/aktion/freigeben", {"draft_id": "kaputt"}, ich, *k),
+               lambda *k: _post("/aktion/freigeben", {}, *k),
+               lambda *k: _get("/freigaben", {"host": "fremd.example.test"}, *k)]
+    for aufruf, status in zip(aufrufe, (200, 200, 409, 400, 403, 421), strict=True):
+        ohne, mit = aufruf(APP), aufruf()
+        assert ohne.status_code == mit.status_code == status
+        assert ohne.headers[SEITE] == "ohne-rahmen" and RAHMENLOS in ohne.text
+        assert SEITE not in mit.headers and RAHMENLOS not in mit.text
+
+
+@pytest.mark.parametrize("fehler, status, text", [
+    (marketing_pult.PultFehler("nicht_erreichbar", "Zeitlimit"), 504, "Ergebnis unklar"),
+    (marketing_pult.PultFehler("nicht_verbunden", "x"), 503, "Marketing nicht verbunden")])
+def test_entscheidung_mit_5xx_traegt_den_kopf(pulte, als, fehler, status, text):
+    pulte.fehler = {"marketing": fehler}
+    antwort = _post(f"/freigaben/newsletter/{_uuid(1)}/freigeben", {"fassung": "1", "bestaetigt": "ja"}, als(), APP)
+    assert antwort.status_code == status and text in antwort.text
+    assert antwort.headers[SEITE] == "ohne-rahmen"
+
+
+def test_datenbank_weg_traegt_den_kopf(tabellen, als):
+    ich = als()
+    tabellen.kaputt = {"from drafts": psycopg.OperationalError("x")}
+    antwort = _get("/freigaben", ich, APP)
+    assert (antwort.status_code, antwort.headers[SEITE]) == (503, "ohne-rahmen")
+
+
+def test_was_keine_eigene_seite_ist_traegt_den_kopf_nicht(tabellen, als, monkeypatch):
+    ich = als()
+    umleitung = _get("/freigaben", APP)
+    fehlt = _get("/gibt-es-nicht", ich, APP)
+    assert (umleitung.status_code, fehlt.status_code) == (303, 404)
+    monkeypatch.setattr(ui, "_entwuerfe_offen", lambda: 1 / 0)
+    kaputt = TestClient(ui.app, raise_server_exceptions=False).get("/freigaben", headers={**HOST, **ich, **APP})
+    assert kaputt.status_code == 500
+    for antwort in (umleitung, fehlt, kaputt, _get("/freigaben/offen.json", ich, APP),
+                    _get("/kalender?rahmen=ohne", ich)):        # der Kalender hat seinen eigenen Weg
+        assert SEITE not in antwort.headers
+
+
 def test_absage_an_die_app_ohne_rahmen():
     urteil = ui.Urteil("abgelehnt", None, 403, "Zugang gesperrt", "Text", "gesperrt")
     voll = ui._hinweis_seite(urteil).body.decode()
+    assert SEITE not in ui._hinweis_seite(urteil).headers
     assert "</head><body><div" in voll and '<a href="/">Erneut versuchen</a>' in voll
     marke = ui._OHNE_RAHMEN.set(True)
     try:
         ohne = ui._hinweis_seite(urteil).body.decode()
         assert RAHMENLOS in ohne and '<a href="/freigaben">Erneut versuchen</a>' in ohne
+        assert ui._hinweis_seite(urteil).headers[SEITE] == "ohne-rahmen"
     finally:
         ui._OHNE_RAHMEN.reset(marke)
 
@@ -435,6 +487,28 @@ def test_kasten_stufe_2_nur_mit_rahmen(tabellen, als):
     assert "<h3>Stufe 2</h3>" in mit and "Eintrag 1" in mit
     assert RAHMENLOS in ohne and "Eintrag 1" in ohne
     assert "Stufe 2" not in ohne and 'class="stufe2"' not in ohne
+
+
+def _nach_aussen(antwort):
+    """Die öffnenden Marken aller Links, die Sales verlassen."""
+    return re.findall(r'<a [^>]*href="https?://[^>]*>', antwort.text)
+
+
+def test_links_nach_aussen_oeffnen_ein_neues_fenster(pulte, tabellen, als, monkeypatch):
+    """Ohne neues Fenster tut ein solcher Link im Blatt der App nichts."""
+    weg = "https://beitrag.example.test/1"
+    zeile = ui._verlauf_zeile_entwurf({**entwurf(1, "sent"), "wann": None, "beleg_url": weg})
+    assert f'<a href="{weg}" target="_blank" rel="noopener noreferrer">Beitrag ansehen</a>' in zeile
+    monkeypatch.setattr(server, "post_markierungen",
+                        lambda i: [{"name": "Testfirma", "art": "firma", "profil": "https://profil.example.test/1"}])
+    tabellen.entwuerfe = [entwurf(1, channel="linkedin", recipient="eigenes-profil")]
+    tabellen.eingang = [eintrag(1, link="https://kurs.example.test/1"),
+                        eintrag(2, "debugger_pr", "debugger-claw", link="https://pr.example.test/1")]
+    pulte.bewerbungen = [bewerbung(1, anzeige_url="https://anzeige.example.test/1")]
+    ich = als()
+    for reiter in ("marketing&art=linkedin", "kurse", "technik", "bewerbungen"):
+        links = _nach_aussen(_get(f"/freigaben?tab={reiter}", ich, APP))
+        assert links and all('target="_blank"' in a and "noopener" in a for a in links), (reiter, links)
 
 
 # --- Die Liste als JSON ------------------------------------------------------
