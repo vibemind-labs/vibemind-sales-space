@@ -7,7 +7,7 @@ diese Karte aufgeklappt steht (`auf`, s. ui.inbox).
 
 Gelesen wird mit den Abfragen und Rechten der Seite. Faellt eine Quelle aus, kommen
 die uebrigen Eintraege mit `unvollstaendig: true`: eine leere Liste darf nie heissen,
-dass nicht nachgesehen wurde. `ui` wird hereingereicht, nie importiert."""
+dass nicht nachgesehen wurde. Dasselbe gilt, wenn eine Quelle ihre Obergrenze erreicht. `ui` wird hereingereicht, nie importiert."""
 from __future__ import annotations
 
 import asyncio
@@ -116,17 +116,19 @@ async def _bewerbungen(ui) -> list[dict]:
             for k in await ui_freigabe_bewerbung.offene_lesen()]
 
 
-async def _quelle(name: str, lesen) -> list[dict] | None:
-    """Die Eintraege einer Quelle; None, wenn sie gerade nicht lesbar ist."""
+async def _quelle(name: str, lesen, hoechstens: int | None = None) -> tuple[list[dict], bool]:
+    """Die Eintraege einer Quelle und ob es sicher alle sind: nicht, wenn sie gerade nicht
+    lesbar ist oder so viele liefert, wie dort `hoechstens` gelesen werden."""
     try:
-        return await lesen()
+        eintraege = await lesen()
+        return eintraege, hoechstens is None or len(eintraege) < hoechstens
     except Exception as f:  # noqa: BLE001 - eine Quelle darf die uebrigen nie mitreissen
         # Nur die Art: Fehlertexte der Datenbank koennen Fremddaten tragen.
         LOG.warning("Freigaben-Liste: %s nicht lesbar (%s)", name, type(f).__name__)
-        return None
+        return [], False
 
 
-async def _datenbank(ui) -> list[list[dict] | None]:
+async def _datenbank(ui) -> list[tuple[list[dict], bool]]:
     """Nacheinander: der Vorrat hat nur vier Verbindungen fuer alle Seiten."""
     return [await _quelle(fn.__name__.strip("_"), partial(run_in_threadpool, fn, ui))
             for fn in (_entwuerfe, _mails, _eingang)]
@@ -136,14 +138,14 @@ def routen(ui) -> list:
     @ui._gesichert_seite
     async def offen(request):
         datenbank, *pulte = await asyncio.gather(
-            _datenbank(ui), _quelle("marketing", partial(_marketing, ui)),
+            _datenbank(ui), _quelle("marketing", partial(_marketing, ui), ui_freigabe_newsletter.OFFEN_MAX),
             _quelle("bewerbungen", partial(_bewerbungen, ui)))
         quellen = [*datenbank, *pulte]
         # Aelteste zuerst, ohne Zeit ans Ende.
-        eintraege = sorted((e for q in quellen for e in q or []),
+        eintraege = sorted((e for liste, _ in quellen for e in liste),
                            key=lambda e: (e["seit"] is None, e["seit"] or "", e["kennung"]))
         return JSONResponse({"eintraege": eintraege[:EINTRAEGE_MAX], "gesamt": len(eintraege),
-                             "unvollstaendig": None in quellen},
+                             "unvollstaendig": not all(alle for _, alle in quellen)},
                             headers={"Cache-Control": "no-store"})
 
     return [Route(PFAD, offen)]

@@ -169,6 +169,45 @@ def test_warnseite_und_fehlerseite_ohne_rahmen(tabellen, als):
     _ohne_menue(fehler)
 
 
+def _wege(antwort):
+    """Wohin die Verweise einer Seite führen."""
+    return re.findall(r'<a [^>]*href="([^"]*)"', antwort.text)
+
+
+@pytest.mark.parametrize("mehr, ziel", [
+    ({}, "/freigaben?tab=nachrichten&amp;art=whatsapp"),
+    ({"channel": "linkedin", "recipient": "eigenes-profil"}, "/freigaben?tab=marketing&amp;art=linkedin")])
+def test_abbrechen_bleibt_ohne_rahmen_in_den_freigaben(tabellen, als, mehr, ziel):
+    """`/` spränge in der App aus dem Blatt heraus."""
+    ich = als()
+    tabellen.entwuerfe = [entwurf(1, "approved", **mehr)]
+    ohne = _post("/aktion/verwerfen", {"draft_id": _uuid(1)}, ich, APP)
+    mit = _post("/aktion/verwerfen", {"draft_id": _uuid(1)}, ich)
+    assert ohne.status_code == mit.status_code == 409
+    assert f'<a href="{ziel}">Abbrechen, nichts tun</a>' in ohne.text and _wege(ohne) == [ziel]
+    assert '<a href="/">Abbrechen, nichts tun</a>' in mit.text
+
+
+@pytest.mark.parametrize("pfad, daten, status", [
+    ("/aktion/freigeben", {"draft_id": "kaputt"}, 400),
+    ("/aktion/freigeben", {"draft_id": _uuid(1)}, 409),              # steht nicht auf pending
+    ("/aktion/ablehnen", {"draft_id": _uuid(1)}, 409),
+    ("/aktion/verwerfen", {"draft_id": _uuid(7)}, 404),
+    ("/aktion/verwerfen", {"draft_id": _uuid(2)}, 409),              # offen: Ablehnen ist der Weg
+    ("/aktion/verwerfen", {"draft_id": _uuid(3)}, 409),              # vielleicht schon zugestellt
+    ("/aktion/eingang-label", {"csrf": "falsch"}, 403),
+    ("/freigaben/post-anweisung", {"csrf": "falsch"}, 403),
+    ("/freigaben/agent-schritt", {"csrf": "falsch"}, 403),
+    ("/posteingang/aufraeumen", {"entscheidung": "anders"}, 422)])
+def test_fehlerseiten_fuehren_in_die_freigaben_zurueck(tabellen, als, pfad, daten, status):
+    tabellen.entwuerfe = [entwurf(1, "approved"), entwurf(2),
+                          entwurf(3, "failed", error=server._CLAIM_MARKE_PRAEFIX + "x")]
+    antwort = _post(pfad, daten, als(), APP)
+    assert antwort.status_code == status
+    _ohne_menue(antwort)
+    assert _wege(antwort) == ["/freigaben"]
+
+
 def test_fremder_host_ohne_rahmen(tabellen):
     antwort = _get("/freigaben", {"host": "fremd.example.test"}, APP)
     assert antwort.status_code == 421
@@ -177,10 +216,12 @@ def test_fremder_host_ohne_rahmen(tabellen):
 
 def test_absage_an_die_app_ohne_rahmen():
     urteil = ui.Urteil("abgelehnt", None, 403, "Zugang gesperrt", "Text", "gesperrt")
-    assert "</head><body><div" in ui._hinweis_seite(urteil).body.decode()
+    voll = ui._hinweis_seite(urteil).body.decode()
+    assert "</head><body><div" in voll and '<a href="/">Erneut versuchen</a>' in voll
     marke = ui._OHNE_RAHMEN.set(True)
     try:
-        assert RAHMENLOS in ui._hinweis_seite(urteil).body.decode()
+        ohne = ui._hinweis_seite(urteil).body.decode()
+        assert RAHMENLOS in ohne and '<a href="/freigaben">Erneut versuchen</a>' in ohne
     finally:
         ui._OHNE_RAHMEN.reset(marke)
 
@@ -565,6 +606,22 @@ def test_pulte_mit_kurzem_zeitlimit_und_gleichzeitig(pulte, als, monkeypatch):
     monkeypatch.setattr(bewerbung_pult, "anfrage", warten(pulte.anfrage_bewerbung))
     assert _liste(als())["unvollstaendig"] is False
     assert len(pulte.zeitlimits) == 2 and max(pulte.zeitlimits) <= 3
+
+
+@pytest.mark.parametrize("anzahl, unvollstaendig", [(99, False), (100, True)])
+def test_volle_marketing_liste_ist_unvollstaendig(pulte, als, anzahl, unvollstaendig):
+    """Mehr als 100 liest Sales dort nicht: bei genau 100 kann etwas fehlen."""
+    pulte.marketing = [inhalt(n) for n in range(anzahl)]
+    daten = _liste(als())
+    assert (len(daten["eintraege"]), daten["gesamt"], daten["unvollstaendig"]) == (50, anzahl, unvollstaendig)
+
+
+def test_quellen_ohne_grenze_bleiben_vollstaendig(pulte, tabellen, als):
+    """Bewerbungen und gescheiterte Entwürfe werden ohne Obergrenze gelesen."""
+    pulte.bewerbungen = [bewerbung(n) for n in range(100)]
+    tabellen.entwuerfe = [entwurf(n, "failed") for n in range(100)]
+    daten = _liste(als())
+    assert (daten["gesamt"], daten["unvollstaendig"]) == (200, False)
 
 
 def test_mehr_als_fuenfzig(tabellen, als):

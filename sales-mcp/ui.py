@@ -780,6 +780,8 @@ def _hinweis_seite(urteil: Urteil) -> HTMLResponse:
     Menue, keine Zaehler, kein Zugriff auf die Datenbank. Am Kopf erkennt die
     App, dass sie den Text zeigen soll statt ihrer eigenen Fehlerkarte, und
     am Grund, welche Absage es ist."""
+    # Ohne Rahmen zeigt die App nur die Freigaben: "/" fuehrte dort hinaus.
+    ziel = "/freigaben" if _OHNE_RAHMEN.get() else "/"
     return HTMLResponse(
         f'<!doctype html><html lang="de"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -788,7 +790,7 @@ def _hinweis_seite(urteil: Urteil) -> HTMLResponse:
         f'</head><body{_KLASSE_OHNE_RAHMEN if _OHNE_RAHMEN.get() else ""}>'
         f'<div class="rahmen"><main><h1>{_e(urteil.titel)}</h1>'
         f'<p class="fehler">{_e(urteil.text)}</p>'
-        f'<p><a href="/">Erneut versuchen</a></p></main></div></body></html>',
+        f'<p><a href="{ziel}">Erneut versuchen</a></p></main></div></body></html>',
         status_code=urteil.status,
         headers={KOPF_HINWEIS: "1", KOPF_GRUND: urteil.grund,
                  "Cache-Control": "no-store"})
@@ -4978,6 +4980,8 @@ def _verwerfen_warnseite(z) -> HTMLResponse:
     anfang = text[:VERWERFEN_TEXT_MAX] + ("…" if len(text) > VERWERFEN_TEXT_MAX else "")
     anhang = (f'<p>Am Entwurf hängt der Anhang <b>{_e(z["media_ref"])}</b>.</p>'
               if z.get("media_ref") else "")
+    # Ohne Rahmen zeigt die App nur die Freigaben: "/" fuehrte dort hinaus.
+    zurueck = _freigaben_ziel(z["id"]) if _OHNE_RAHMEN.get() else "/"
     return _seite(
         "Verwerfen bestätigen",
         f'<div class="warnung">Dieser Entwurf ist <b>freigegeben</b> und '
@@ -5001,7 +5005,7 @@ def _verwerfen_warnseite(z) -> HTMLResponse:
         f'<input type="hidden" name="csrf" value="{CSRF_TOKEN}">'
         f'<button class="gefahr">Ja — Entwurf an {_e(z["recipient"])} '
         f'verwerfen</button></form></div>'
-        f'<p class="abbrechen"><a href="/">Abbrechen, nichts tun</a></p>',
+        f'<p class="abbrechen"><a href="{_e(zurueck)}">Abbrechen, nichts tun</a></p>',
         status=409)
 
 
