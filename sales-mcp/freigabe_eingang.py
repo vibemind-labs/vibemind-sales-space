@@ -173,10 +173,10 @@ def offene(herkunft: str | None = None) -> list[dict]:
 
 
 def offene_kurz(arten: list[str], hoechstens: int) -> list[dict]:
-    """Wie `offene`, nur diese Arten, die aeltesten und ohne `details` (Liste der App);
+    """Wie `offene`, nur diese Arten, die neuesten und ohne `details` (Liste der App);
     `gesamt` an jeder Zeile zaehlt alle, auch die hinter der Grenze."""
     return server._q(f"select id, kennung, art, titel, erstellt_am, count(*) over () as gesamt {_OFFEN}"
-                     "and art = any(%s) order by erstellt_am, id limit %s", (arten, hoechstens))
+                     "and art = any(%s) order by erstellt_am desc, id desc limit %s", (arten, hoechstens))
 
 
 def zum_aufraeumen() -> list[dict]:

@@ -5638,7 +5638,7 @@ diesem Blatt.
   Fehlt er bei 5xx, kam die Antwort von einem Proxy, oder Sales ist bei der Anfrage abgestürzt. Ohne Anmeldung steht
   dann auch hier `X-VibeMind-Grund: nicht-angemeldet` an der Antwort.
 - **Die Liste:** `GET /freigaben/offen.json`, mit derselben Anmeldung und denselben Rechten wie die Seite. Sie nennt
-  Art, Name oder Titel und Zeit, nie den Text einer Nachricht. Es kommen die 50 ältesten, `gesamt` zählt alle, auch
+  Art, Name oder Titel und Zeit, nie den Text einer Nachricht. Es kommen die 50 neuesten, die jüngste zuerst; `gesamt` zählt alle, auch
   gescheiterte Entwürfe, die auf der Seite hinter der Grenze von 20 stehen.
 - **`unvollstaendig: true`** heißt: mindestens eine Quelle war nicht lesbar (Datenbank, Marketing-Pult oder
   Bewerbungs-Zentrale). Welche, steht im Protokoll von `sales-ui` („Freigaben-Liste: … nicht lesbar“). Marketing und

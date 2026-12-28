@@ -4249,14 +4249,12 @@ def _freigabe_leiste(eintraege, aktiv, name: str, unter: bool = False) -> str:
             f'{"".join(teile)}</nav>')
 
 
-def _entwuerfe_lesen(spalten: str, status: tuple[str, ...], hoechstens: int | None = None,
-                     aelteste: bool = False) -> list[dict]:
-    """Entwuerfe, die auf eine Entscheidung warten: die eine Stelle fuer Bedingung und
-    Reihenfolge, fuer /freigaben (juengste zuerst) und die Liste der App (aelteste zuerst)."""
-    folge = "asc" if aelteste else "desc"
+def _entwuerfe_lesen(spalten: str, status: tuple[str, ...], hoechstens: int | None = None) -> list[dict]:
+    """Entwuerfe, die auf eine Entscheidung warten, die juengsten zuerst: die eine Stelle fuer
+    Bedingung und Reihenfolge, fuer /freigaben und die Liste der App."""
     return server._q(
         f"select {spalten} from drafts d left join leads l on l.id = d.lead_id "
-        f"where d.status = any(%s) order by d.created_at {folge}, d.id {folge} limit %s",
+        "where d.status = any(%s) order by d.created_at desc, d.id desc limit %s",
         (list(status), hoechstens))
 
 
@@ -4276,10 +4274,10 @@ def _entwuerfe_gescheitert(hoechstens: int | None) -> list[dict]:
 
 
 def _entwuerfe_kurz(hoechstens: int) -> list[dict]:
-    """Offene und gescheiterte fuer die Liste der App, die aeltesten zuerst und ohne Texte;
+    """Offene und gescheiterte fuer die Liste der App, die juengsten zuerst und ohne Texte;
     `gesamt` an jeder Zeile zaehlt alle, auch die hinter der Grenze."""
     return _entwuerfe_lesen("d.id, d.status, d.channel, d.recipient, d.newsletter, d.created_at, l.name, "
-                            "count(*) over () as gesamt", ("pending", "failed"), hoechstens, aelteste=True)
+                            "count(*) over () as gesamt", ("pending", "failed"), hoechstens)
 
 
 def _mails_sichtbar() -> bool:

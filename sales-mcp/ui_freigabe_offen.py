@@ -7,7 +7,7 @@ diese Karte aufgeklappt steht (`auf`, s. ui.inbox).
 
 Bedingung, Reihenfolge und Rechte sind die der Seite (ui._entwuerfe_lesen, freigabe_eingang,
 `sichtbar` der Abschnitte), gelesen wird aber nur, was in der Liste steht: Rowboat fragt jede
-Minute. Eine Quelle liefert ihre aeltesten Eintraege und die Zahl aller. Faellt eine Quelle aus, kommen
+Minute. Eine Quelle liefert ihre neuesten Eintraege und die Zahl aller. Faellt eine Quelle aus, kommen
 die uebrigen Eintraege mit `unvollstaendig: true`: eine leere Liste darf nie heissen,
 dass nicht nachgesehen wurde. Dasselbe gilt, wenn eine Quelle ihre Obergrenze erreicht. `ui` wird hereingereicht, nie importiert."""
 from __future__ import annotations
@@ -156,9 +156,9 @@ def routen(ui) -> list:
             _datenbank(ui), _quelle("marketing", partial(_marketing, ui), ui_freigabe_newsletter.OFFEN_MAX),
             _quelle("bewerbungen", partial(_bewerbungen, ui)))
         quellen = [*datenbank, *pulte]
-        # Aelteste zuerst, ohne Zeit ans Ende.
+        # Neueste zuerst, ohne Zeit ans Ende.
         eintraege = sorted((e for liste, *_ in quellen for e in liste),
-                           key=lambda e: (e["seit"] is None, e["seit"] or "", e["kennung"]))
+                           key=lambda e: (e["seit"] or "", e["kennung"]), reverse=True)
         return JSONResponse({"eintraege": eintraege[:EINTRAEGE_MAX],
                              "gesamt": sum(gesamt for _, gesamt, _ in quellen),
                              "unvollstaendig": not all(sicher for *_, sicher in quellen)},

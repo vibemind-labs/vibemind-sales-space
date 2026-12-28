@@ -47,9 +47,9 @@ class Tabellen:
         self.abfragen = []          # (SQL, Werte), wie sie kamen
 
     @staticmethod
-    def _aelteste(zeilen, zeit, hoechstens):
-        """Wie `order by … asc limit` mit `count(*) over ()`: die Zählung sieht alle Zeilen."""
-        folge = sorted(zeilen, key=lambda z: (z[zeit], str(z["id"])))
+    def _neueste(zeilen, zeit, hoechstens):
+        """Wie `order by … desc limit` mit `count(*) over ()`: die Zählung sieht alle Zeilen."""
+        folge = sorted(zeilen, key=lambda z: (z[zeit], str(z["id"])), reverse=True)
         return [{**z, "gesamt": len(folge)} for z in folge[:hoechstens]]
 
     def __call__(self, sql, params=()):
@@ -62,7 +62,7 @@ class Tabellen:
                 return [z for z in self.entwuerfe if z["id"] == params[0]]
             if "d.status = any(%s)" in sql:
                 treffer = [z for z in self.entwuerfe if z["status"] in params[0]]
-                return (self._aelteste(treffer, "created_at", params[1]) if "count(*) over ()" in sql
+                return (self._neueste(treffer, "created_at", params[1]) if "count(*) over ()" in sql
                         else treffer[:params[1]])
             status = re.search(r"status = '(\w+)'", sql)[1]
             return [z for z in self.entwuerfe if z["status"] == status][:params[0] if params else None]
@@ -73,7 +73,7 @@ class Tabellen:
         if sql.startswith("select * from freigabe_eintraege where status = 'offen'"):
             return self.eingang
         if "from freigabe_eintraege where status = 'offen' and art = any(%s)" in sql:
-            return self._aelteste([z for z in self.eingang if z["art"] in params[0]], "erstellt_am", params[1])
+            return self._neueste([z for z in self.eingang if z["art"] in params[0]], "erstellt_am", params[1])
         return []
 
 
@@ -596,19 +596,19 @@ def jede_quelle(pulte, tabellen):
     pulte.bewerbungen = [bewerbung(1)]
 
 
-def test_jede_quelle_ein_eintrag_aelteste_zuerst(jede_quelle, als):
+def test_jede_quelle_ein_eintrag_neueste_zuerst(jede_quelle, als):
     daten = _liste(als())
     assert _kurz(daten) == [
-        ("Newsletter", "Testkontakt 4", False), ("Beitrag", "LinkedIn (eigenes Profil)", False),
-        ("E-Mail", "Testkontakt 2", True), ("WhatsApp", "Testkontakt 1", False),
-        ("E-Mail", "Mails aufräumen (2)", False), ("Kursfreigabe", "Eintrag 1", False),
-        ("Debugger-PR", "Eintrag 2", False), ("Rückfrage", "Eintrag 3", False),
-        ("Mail mit Anweisung", "Eintrag 4", False), ("Agenten-Schritt", "Eintrag 5", False),
-        ("Bewerbung", "Testfirma 1 – Rolle", False), ("Newsletter", "Rundbrief 1", False)]
+        ("Newsletter", "Rundbrief 1", False), ("Bewerbung", "Testfirma 1 – Rolle", False),
+        ("Agenten-Schritt", "Eintrag 5", False), ("Mail mit Anweisung", "Eintrag 4", False),
+        ("Rückfrage", "Eintrag 3", False), ("Debugger-PR", "Eintrag 2", False),
+        ("Kursfreigabe", "Eintrag 1", False), ("E-Mail", "Mails aufräumen (2)", False),
+        ("WhatsApp", "Testkontakt 1", False), ("E-Mail", "Testkontakt 2", True),
+        ("Beitrag", "LinkedIn (eigenes Profil)", False), ("Newsletter", "Testkontakt 4", False)]
     assert (daten["gesamt"], daten["unvollstaendig"]) == (12, False)
-    assert daten["eintraege"][4]["kennung"] == "mails"
-    assert daten["eintraege"][4]["seit"] == "2026-12-24T08:01:00+00:00"
-    assert daten["eintraege"][-1]["seit"] == "2026-12-27T08:00:00+00:00"
+    assert daten["eintraege"][7]["kennung"] == "mails"
+    assert daten["eintraege"][7]["seit"] == "2026-12-24T08:01:00+00:00"
+    assert daten["eintraege"][0]["seit"] == "2026-12-27T08:00:00+00:00"
 
 
 def test_jedes_ziel_fuehrt_zu_seiner_karte(jede_quelle, als):
@@ -815,9 +815,9 @@ def test_mehr_als_fuenfzig(tabellen, als):
                              for n in range(30)])
     daten = _liste(als())
     assert (len(daten["eintraege"]), daten["gesamt"], daten["unvollstaendig"]) == (50, 70, False)
-    assert [e["gescheitert"] for e in daten["eintraege"]] == [True] * 30 + [False] * 20
+    assert [e["gescheitert"] for e in daten["eintraege"]] == [False] * 40 + [True] * 10
     zeiten = [e["seit"] for e in daten["eintraege"]]
-    assert zeiten == sorted(zeiten)
+    assert zeiten == sorted(zeiten, reverse=True)
 
 
 @pytest.mark.parametrize("kennung", ["bw/47 11", "bw-ä", "x" * 80, "", None, 4711, "bw-1\n"])
@@ -904,17 +904,17 @@ def test_db_seite_und_liste_sind_sich_einig(datenbank, als):
     assert sorted(e["kennung"] for e in daten["eintraege"]) == kennungen
     assert daten["gesamt"] == zahl == len(kennungen) == 16
     zeiten = [e["seit"] for e in daten["eintraege"]]
-    assert zeiten == sorted(zeiten)
+    assert zeiten == sorted(zeiten, reverse=True)
 
 
-def test_db_liste_zeigt_die_aeltesten_und_zaehlt_alle(datenbank, als):
+def test_db_liste_zeigt_die_neuesten_und_zaehlt_alle(datenbank, als):
     for n in range(60):
         server._q("insert into drafts (channel, recipient, body, status, created_at) values ('whatsapp', "
                   "'+491701234567', 'x', %s, now() - make_interval(hours => %s)) returning id",
                   ("failed" if n % 2 else "pending", n + 1))
     daten = _liste(als())
     assert (len(daten["eintraege"]), daten["gesamt"]) == (50, 60)
-    alle = server._q("select id from drafts order by created_at limit 50")
+    alle = server._q("select id from drafts order by created_at desc limit 50")
     assert [e["kennung"] for e in daten["eintraege"]] == [f"entwurf-{z['id']}" for z in alle]
 
 
