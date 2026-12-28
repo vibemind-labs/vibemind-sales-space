@@ -534,6 +534,14 @@ def _mit_koepfen(send):
     return send_mit_koepfen
 
 
+# Endet der User-Agent so, zeigt die App die Seite in einer eigenen Flaeche: jede
+# Seite kommt dann ohne Menue und Handy-Leiste. Aendert nur das Aussehen, nie
+# Rechte. HostWache setzt den Wert fuer JEDE Anfrage neu.
+AGENT_OHNE_RAHMEN = " VibeMind-Ohne-Rahmen"
+_OHNE_RAHMEN = contextvars.ContextVar("ohne_rahmen", default=False)
+_KLASSE_OHNE_RAHMEN = ' class="ohne-rahmen"'     # am <body>, daran erkennt die App die Seite
+
+
 class HostWache:
     """Nur die erlaubten Host-Header werden bedient; jede Antwort bekommt die
     Schutz-Koepfe. Pure-ASGI, damit die Pruefung VOR jeder Route laeuft."""
@@ -562,7 +570,11 @@ class HostWache:
         # Die Schutz-Koepfe gelten fuer BEIDE Pfade — auch die 421-Fehlerseite
         # bei fremdem Host darf nicht rahmbar sein.
         send = _mit_koepfen(send)
-        host = Headers(scope=scope).get("host", "")
+        kopf = Headers(scope=scope)
+        # Je Anfrage neu, auch auf False (s. AnmeldeWache). Hier und nicht erst
+        # in der AnmeldeWache, damit es auch fuer die Fehlerseite unten gilt.
+        _OHNE_RAHMEN.set(kopf.get("user-agent", "").endswith(AGENT_OHNE_RAHMEN))
+        host = kopf.get("host", "")
         if host not in ERLAUBTE_HOSTS:
             antwort = _fehlerseite(
                 421, "Falscher Host",
@@ -772,7 +784,8 @@ def _hinweis_seite(urteil: Urteil) -> HTMLResponse:
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<meta name="color-scheme" content="light dark">'
         f"<title>{_e(urteil.titel)} — sales-ui</title><style>{_STIL}</style>"
-        f'</head><body><div class="rahmen"><main><h1>{_e(urteil.titel)}</h1>'
+        f'</head><body{_KLASSE_OHNE_RAHMEN if _OHNE_RAHMEN.get() else ""}>'
+        f'<div class="rahmen"><main><h1>{_e(urteil.titel)}</h1>'
         f'<p class="fehler">{_e(urteil.text)}</p>'
         f'<p><a href="/">Erneut versuchen</a></p></main></div></body></html>',
         status_code=urteil.status,
@@ -913,15 +926,15 @@ class AnmeldeWache:
         if not benutzer:
             if scope["method"] in ("GET", "HEAD"):
                 antwort = RedirectResponse("/login", status_code=303)
-                if _ohne_rahmen(scope):
-                    # Daran erkennt die App, dass sie die Anmeldeseite nicht
-                    # in ihre Kalenderflaeche laden soll.
-                    antwort.headers[KOPF_GRUND] = "nicht-angemeldet"
             else:
                 antwort = _fehlerseite(
                     403, "Nicht angemeldet",
                     "Diese Aktion braucht eine Anmeldung. Nichts wurde "
                     "getan — erst anmelden, dann erneut.")
+            if _ohne_rahmen(scope) or _OHNE_RAHMEN.get():
+                # Daran erkennt die App, dass sie die Anmeldeseite nicht in
+                # ihre eigene Flaeche laden soll.
+                antwort.headers[KOPF_GRUND] = "nicht-angemeldet"
             await antwort(scope, receive, send)
             return
         _anmelden(scope, benutzer, urteil)
@@ -2711,7 +2724,9 @@ def _seite(titel: str, rumpf: str, status: int = 200,
     Kopfkarte der Kontaktseite); `<title>` bleibt. `refresh=(5, url)` lädt
     nach 5 s die Adresse `url` (mit Sprunganker, Plan Marken-Chat E11);
     eine Zahl allein lädt dieselbe Seite neu. `rahmen=False` lässt Menü und
-    Handy-Leiste weg; an der Klasse am `<body>` erkennt die App die Seite."""
+    Handy-Leiste weg; an der Klasse am `<body>` erkennt die App die Seite.
+    Dasselbe gilt fuer jede Seite, wenn die Anfrage es verlangt (`_OHNE_RAHMEN`)."""
+    rahmen = rahmen and not _OHNE_RAHMEN.get()
     if isinstance(refresh, tuple):
         sekunden, ziel = refresh
         auffrischen = (f'<meta http-equiv="refresh" '
@@ -2724,7 +2739,7 @@ def _seite(titel: str, rumpf: str, status: int = 200,
     offen = not UI_SESSION_SECRET and not _UEBER_VIBEMIND.get()
     menue_erlaubt = offen or _ANGEMELDET.get()
     nav = _seitenleiste(_abmelden_formular()) if menue_erlaubt and rahmen else ""
-    klasse = "" if rahmen else ' class="ohne-rahmen"'
+    klasse = "" if rahmen else _KLASSE_OHNE_RAHMEN
     return HTMLResponse(
         f'<!doctype html><html lang="de"><head><meta charset="utf-8">'
         # Ohne diese Zeile legt Safari eine 980px breite Desktop-Leinwand an
