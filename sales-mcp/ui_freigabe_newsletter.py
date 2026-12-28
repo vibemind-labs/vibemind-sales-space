@@ -103,7 +103,16 @@ def _dicts(liste) -> list[dict]:
 async def _lesen(pfad: str) -> list[dict]:
     antwort = await run_in_threadpool(partial(marketing_pult.anfrage, "GET", pfad,
                                               zeitlimit=LESE_ZEITLIMIT_S))
-    return _dicts(antwort.get("freigaben") if isinstance(antwort, dict) else None)
+    liste = antwort.get("freigaben") if isinstance(antwort, dict) else None
+    if not isinstance(liste, list):
+        # Eine kaputte Antwort ist nicht "nichts eingereicht".
+        raise marketing_pult.PultFehler("unbekannt", "Antwort ohne Liste")
+    return _dicts(liste)
+
+
+async def offene_lesen() -> list[dict]:
+    """Die eingereichten Inhalte; wirft, wenn sie gerade nicht lesbar sind."""
+    return await _speicher.lesen(partial(_lesen, _EINGEREICHT))
 
 
 def _etiketten(ui, f: dict) -> str:
@@ -251,8 +260,7 @@ async def _abschnitt(ui, request=None) -> str:
     if _speicher.frisch_fehler():
         return hinweis_weg.format(k=kopf)          # kuerzlich gescheitert: sofort
     try:
-        offen = await _lesen(_EINGEREICHT)
-        _speicher.merken(len(offen))
+        offen = await offene_lesen()
         verlauf = await _lesen(_ENTSCHIEDEN)
     except marketing_pult.PultFehler as f:
         _speicher.merken(0, f.art)

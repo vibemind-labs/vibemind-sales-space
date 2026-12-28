@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+
+from pult_http import PultFehler
 
 ALTER_S = 60
 
@@ -46,6 +48,19 @@ class PultCache:
         scheiterte - sonst None (gelungen, veraltet oder nie gelesen)."""
         with self._lock:
             return self._fehler if self._frisch() else None
+
+    async def lesen(self, holen: Callable[[], Awaitable[list]]) -> list:
+        """Die Liste von `holen`, ihr Ausgang wird gemerkt. Scheitert das Lesen, kommt die
+        Ausnahme heraus; ist der letzte Fehlschlag noch frisch, sofort und ohne Netz."""
+        if (art := self.frisch_fehler()):
+            raise PultFehler(art, "kuerzlich gescheitert")
+        try:
+            liste = await holen()
+        except Exception as f:
+            self.merken(0, f.art if isinstance(f, PultFehler) else "fehler")
+            raise
+        self.merken(len(liste))
+        return liste
 
     def anzahl(self, laden: Callable[[], object]) -> int:
         """Die gemerkte Zahl, ohne Netz. Ist sie veraltet (oder fehlt), startet `laden`

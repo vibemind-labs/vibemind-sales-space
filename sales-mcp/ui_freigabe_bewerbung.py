@@ -332,6 +332,11 @@ async def _lesen(pfad: str) -> list[dict]:
                                                   zeitlimit=LESE_ZEITLIMIT_S)))
 
 
+async def offene_lesen() -> list[dict]:
+    """Die wartenden Bewerbungen; wirft, wenn sie gerade nicht lesbar sind."""
+    return await _speicher.lesen(partial(_lesen, _OFFEN))
+
+
 def _von(akteur) -> str:
     """`von` fuer die Zentrale: nur [A-Za-z0-9_.@-], hoechstens 60 Zeichen."""
     return _NICHT_VON.sub("_", str(akteur or ""))[:60] or "sales-ui"
@@ -929,15 +934,16 @@ def _portal_kurzstand(ui, k: dict) -> tuple[str, str] | None:
 
 
 def kennung(k: dict) -> str:
-    """`id` der Karte auf /freigaben; ohne Kennung als Text traegt die Karte keine."""
-    return f'karte-{k.get("application_id")}'
+    """`id` der Karte auf /freigaben; "", wenn die Bewerbung keine Kennung als Text traegt."""
+    kid = k.get("application_id")
+    return f"karte-{kid}" if isinstance(kid, str) and kid else ""
 
 
 def _kopf(ui, k: dict, etikett: str, stand: tuple[str, str] | None, *, offen: bool = False) -> str:
     """Die Kopfzeile einer Karte bis einschliesslich `</summary>`: Etikett, "Firma – Rolle", kurzer Stand.
     Die Karte ist zugeklappt, `offen` klappt sie auf. Ohne Kennung als Text gibt es kein `id`."""
     e = ui._e
-    marke = f' id="{e(kennung(k))}"' if isinstance(k.get("application_id"), str) else ""
+    marke = f' id="{e(kennung(k))}"' if kennung(k) else ""
     titel = f'{e(k.get("firma"))} – {e(k.get("rolle"))}'
     zeile = f'<span class="stand{" warn" if stand[0] == "warn" else ""}">{e(stand[1])}</span>' if stand else ""
     return (f'<details class="karte"{marke}{" open" if offen else ""}><summary>{etikett}'
@@ -1407,8 +1413,7 @@ async def _abschnitt(ui, request=None) -> str:
     if (art := _speicher.frisch_fehler()):
         return await weg(art)                   # kuerzlich gescheitert: die Liste sofort, der Not-Aus frisch
     try:
-        offen = await _lesen(_OFFEN)
-        _speicher.merken(len(offen))
+        offen = await offene_lesen()
         verlauf = await _lesen(_ENTSCHIEDEN)
         # Der Not-Aus vor den Karten: eine "bereit"-Karte muss wissen, ob er an ist.
         not_aus, not_aus_an = await _not_aus_lesen(ui)
@@ -1421,7 +1426,8 @@ async def _abschnitt(ui, request=None) -> str:
         auf = ui._auf(request)                  # dieselbe Wahl von aussen, ohne Meldung
         karten = "".join(
             _karte(ui, k, not_aus_an,
-                   offen=(an := bool(gewaehlt) and k.get("application_id") == gewaehlt) or kennung(k) == auf,
+                   offen=(an := bool(gewaehlt) and k.get("application_id") == gewaehlt)
+                   or bool(auf) and kennung(k) == auf,
                    meldung=hinweis if an else "")
             for k in offen)
         portal_kopf = _portal_kopf(ui, offen)

@@ -2484,8 +2484,7 @@ def test_freigaben_sind_aufklappbar():
     lead = _lead()
     _entwurf(lead, text="Ein Entwurf, der aufklappbar sein soll.")
     seite = _get("/freigaben").text
-    assert "<details class=\"karte\">" in seite
-    assert "<summary>" in seite
+    assert re.search(r'<details class="karte" id="entwurf-[0-9a-f-]{36}"><summary>', seite)
     # Der Text steht drin — aber die Karte ist zu, bis jemand klickt.
     assert "Ein Entwurf, der aufklappbar sein soll." in seite
 

@@ -5614,7 +5614,8 @@ dastehen, sonst kommt die normale Seite. `datum`, `ansicht` und `neu` gehen dane
 
 - **Nur das Aussehen ist anders.** Anmeldung, Rollen und die Kopfzeilen zum Schutz sind dieselben wie bei `/kalender`.
   Auch hier darf keine andere Seite den Kalender in einen Rahmen einbetten.
-- **Ohne Anmeldung** leitet Sales wie sonst auf `/login` um. Nur bei dieser Adresse steht an der Umleitung
+- **Ohne Anmeldung** leitet Sales wie sonst auf `/login` um. Nur bei dieser Adresse (und bei „Freigaben in
+  der App“, unten) steht an der Umleitung
   `X-VibeMind-Grund: nicht-angemeldet`, damit die App nicht die Anmeldeseite in ihre Kalenderfläche lädt.
 - **Fällt die Datenbank aus,** scheitert bei eingeschalteter Anmeldung schon die Prüfung davor: über die App in
   `scharf` kommt 503 mit `nicht-pruefbar`, mit eigener Sales-Sitzung ein 500 ohne Grund. Steht Sales offen oder fällt
@@ -5625,3 +5626,20 @@ dastehen, sonst kommt die normale Seite. `datum`, `ansicht` und `neu` gehen dane
 Kollegen nur im Browser aus. Der Browser hat ihre Termine trotzdem. Sollen Kollegen die Einzelheiten eines Kalenders
 nicht sehen, stellt sein Besitzer ihn auf `/team/kalender` auf „Privat“; andere sehen dann nur „Privattermin“. Die
 Wahl „Alle“ oder „Nur meine“ merkt sich jedes Gerät für sich.
+
+### Freigaben in der App
+
+Die App zeigt in Rowboat, was unter `/freigaben` wartet, und öffnet dort das Blatt von Sales. Entschieden wird nur auf
+diesem Blatt.
+
+- **Ohne Rahmen:** Endet der User-Agent auf ` VibeMind-Ohne-Rahmen`, kommt jede Seite ohne Menü und Handy-Leiste, auch
+  Warn- und Fehlerseiten. Das ändert nur das Aussehen, keine Rechte. Ohne Anmeldung steht dann auch hier
+  `X-VibeMind-Grund: nicht-angemeldet` an der Antwort.
+- **Die Liste:** `GET /freigaben/offen.json`, mit derselben Anmeldung und denselben Rechten wie die Seite. Sie nennt
+  Art, Name oder Titel und Zeit, nie den Text einer Nachricht. Es kommen die 50 ältesten, `gesamt` zählt alle, auch
+  gescheiterte Entwürfe, die auf der Seite hinter der Grenze von 20 stehen.
+- **`unvollstaendig: true`** heißt: mindestens eine Quelle war nicht lesbar (Datenbank, Marketing-Pult oder
+  Bewerbungs-Zentrale). Welche, steht im Protokoll von `sales-ui` („Freigaben-Liste: … nicht lesbar“). Bei Marketing
+  und Bewerbungen gilt ein Fehlschlag wie auf der Seite 60 Sekunden.
+- **Eine Karte öffnen:** `auf=<Kennung>` in der Adresse klappt genau diese Karte auf. Gibt es sie nicht mehr, steht da
+  „Diese Freigabe ist schon erledigt.“

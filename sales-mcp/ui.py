@@ -222,6 +222,7 @@ import ui_angebote
 import ui_freigabe_bewerbung
 import ui_freigabe_eingang
 import ui_freigabe_newsletter
+import ui_freigabe_offen
 import ui_portal_fenster
 import ui_empfehlungen
 import ui_newsletter_einwilligung
@@ -10786,6 +10787,7 @@ app = Starlette(routes=[
     # kein `{...}`-Segment sie je abfangen kann.
     Route("/favicon.ico", favicon),
     Route("/freigaben", inbox),
+    *ui_freigabe_offen.routen(sys.modules[__name__]),
     Route("/freigaben/verlauf/{art}", freigaben_verlauf),
     Route("/monitoring/verlauf", monitoring_verlauf),
     Route("/aktion/freigeben", aktion_freigeben, methods=["POST"]),

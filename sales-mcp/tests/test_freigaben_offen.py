@@ -4,16 +4,19 @@ Die meisten Tests laufen ohne Datenbank (`tabellen` ersetzt server._q). Die mit
 `test_db_` brauchen das Schema sales_test wie die Nachbardateien."""
 import os
 import re
+import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 os.environ["SALES_DB_SCHEMA"] = "sales_test"
 os.environ.setdefault("SALES_DB_URL", "postgresql://x:y@127.0.0.1:1/x")
 
+import psycopg  # noqa: E402
 import pytest  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 import bewerbung_pult  # noqa: E402
+import freigabe_eingang as fe  # noqa: E402
 import marketing_pult  # noqa: E402
 import server  # noqa: E402
 import ui  # noqa: E402
@@ -137,7 +140,7 @@ def entwurf(nr=1, status="pending", **mehr):
             "newsletter": None, "media_ref": None, "alter_h": 1.0, "lead_id": None, "thema": None,
             "postfach": None, "name": f"Testkontakt {nr}", "consent_status": "opt_in",
             "error": "Zeitlimit" if status == "failed" else None, "approved_by": "anna",
-            "approved_at": None, "zu_alt": False, **mehr}
+            "approved_at": None, "zu_alt": False, "created_at": datetime(2026, 12, 28, tzinfo=timezone.utc), **mehr}
 
 
 # --- Seiten ohne Rahmen ------------------------------------------------------
@@ -380,3 +383,259 @@ def mail(nr=1):
 def test_angesprungene_karte_hat_einen_rand():
     regel = re.search(r"\.karte:target \{([^}]*)\}", ui._STIL)[1]
     assert "var(--akzent)" in regel and "#" not in regel
+
+
+# --- Die Liste als JSON ------------------------------------------------------
+
+OFFEN = "/freigaben/offen.json"
+FELDER = {"kennung", "art", "titel", "seit", "gescheitert", "ziel"}
+
+
+def _liste(*koepfe):
+    antwort = _get(OFFEN, *koepfe)
+    assert antwort.status_code == 200
+    assert antwort.headers["cache-control"] == "no-store"
+    assert antwort.headers["content-type"] == "application/json"
+    daten = antwort.json()
+    assert set(daten) == {"eintraege", "gesamt", "unvollstaendig"}
+    for e in daten["eintraege"]:
+        assert set(e) == FELDER and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", e["kennung"])
+    return daten
+
+
+def _kurz(daten):
+    return [(e["art"], e["titel"], e["gescheitert"]) for e in daten["eintraege"]]
+
+
+def _am(tag, stunde=8):
+    return datetime(2026, 12, tag, stunde, tzinfo=timezone.utc)
+
+
+def test_leere_liste(pulte, als):
+    assert _liste(als()) == {"eintraege": [], "gesamt": 0, "unvollstaendig": False}
+
+
+def test_entwurf_wie_vereinbart(tabellen, als):
+    tabellen.entwuerfe = [entwurf(1, created_at=_am(28, 10))]
+    k = f"entwurf-{_uuid(1)}"
+    assert _liste(als()) == {"eintraege": [
+        {"kennung": k, "art": "WhatsApp", "titel": "Testkontakt 1", "seit": "2026-12-28T10:00:00+00:00",
+         "gescheitert": False, "ziel": f"/freigaben?tab=nachrichten&art=whatsapp&auf={k}#{k}"}],
+        "gesamt": 1, "unvollstaendig": False}
+
+
+@pytest.fixture
+def jede_quelle(pulte, tabellen):
+    tabellen.entwuerfe = [
+        entwurf(1, created_at=_am(20)), entwurf(2, "failed", channel="email", created_at=_am(19)),
+        entwurf(3, channel="linkedin", recipient="eigenes-profil", created_at=_am(18)),
+        entwurf(4, channel="email", newsletter=_uuid(9), created_at=_am(17)),
+        entwurf(5, "approved", created_at=_am(1))]
+    tabellen.mails = [mail(1), mail(2)]
+    tabellen.eingang = [
+        eintrag(1), eintrag(2, "debugger_pr", "debugger-claw"), eintrag(3, "selbstbild_rueckfrage", "selbstbild"),
+        eintrag(4, "post_anweisung", "post"), eintrag(5, "agent_schritt", "openfang"),
+        eintrag(6, "entwurf", "sales"), eintrag(7, "marketing_video", "marketing-video")]
+    pulte.marketing = [inhalt(1)]
+    pulte.bewerbungen = [bewerbung(1)]
+
+
+def test_jede_quelle_ein_eintrag_aelteste_zuerst(jede_quelle, als):
+    daten = _liste(als())
+    assert _kurz(daten) == [
+        ("Newsletter", "Testkontakt 4", False), ("Beitrag", "LinkedIn (eigenes Profil)", False),
+        ("E-Mail", "Testkontakt 2", True), ("WhatsApp", "Testkontakt 1", False),
+        ("E-Mail", "Mails aufräumen (2)", False), ("Kursfreigabe", "Eintrag 1", False),
+        ("Debugger-PR", "Eintrag 2", False), ("Rückfrage", "Eintrag 3", False),
+        ("Mail mit Anweisung", "Eintrag 4", False), ("Agenten-Schritt", "Eintrag 5", False),
+        ("Bewerbung", "Testfirma 1 – Rolle", False), ("Newsletter", "Rundbrief 1", False)]
+    assert (daten["gesamt"], daten["unvollstaendig"]) == (12, False)
+    assert daten["eintraege"][4]["kennung"] == "mails"
+    assert daten["eintraege"][4]["seit"] == "2026-12-24T08:01:00+00:00"
+    assert daten["eintraege"][-1]["seit"] == "2026-12-27T08:00:00+00:00"
+
+
+def test_jedes_ziel_fuehrt_zu_seiner_karte(jede_quelle, als):
+    """Die Kennung ist die id der Karte auf genau der Seite, auf die das Ziel zeigt."""
+    ich = als()
+    for e in _liste(ich)["eintraege"]:
+        adresse, _, anker = e["ziel"].partition("#")
+        antwort = _get(adresse, ich, APP)
+        assert anker == e["kennung"]
+        assert f'id="{anker}"' in antwort.text and ERLEDIGT not in antwort.text, e
+        assert not [k for k, offen in _karten(antwort).items() if offen and k != anker]
+
+
+def test_kein_nachrichtentext_in_der_antwort(pulte, tabellen, als):
+    tabellen.entwuerfe = [entwurf(1, channel="email", subject="Geheimer Betreff"), entwurf(2, "failed")]
+    tabellen.mails = [mail()]
+    tabellen.eingang = [eintrag(1, "agent_schritt", "openfang", details={"zusammenfassung": "Geheimer Schritt"})]
+    pulte.marketing = [inhalt(1, rueckmeldungen=[{"text": "Geheime Notiz", "erledigt": True}])]
+    pulte.bewerbungen = [bewerbung(1)]
+    ich = als()
+    assert _liste(ich)["gesamt"] == 6
+    text = _get(OFFEN, ich).text
+    assert "Geheim" not in text and "+49" not in text and "@example.test" not in text
+
+
+@pytest.mark.parametrize("name, rolle, fehlen", [
+    ("anna", "freigeben", set()),
+    # Agenten-Schritte sieht auf /freigaben auch, wer hier Admin ist.
+    ("ben", "freigeben", {"mails", "post_anweisung"}),
+    ("ben", "lesen", {"mails", "post_anweisung", "agent_schritt", "pulte"}),
+    ("anna", "lesen", {"mails", "post_anweisung", "agent_schritt", "pulte"})])
+def test_rechte_wie_auf_der_seite(jede_quelle, als, name, rolle, fehlen):
+    daten = _liste(als(name, rolle))
+    arten = {e["art"] for e in daten["eintraege"]}
+    assert ("mails" in {e["kennung"] for e in daten["eintraege"]}) == ("mails" not in fehlen)
+    assert ("Mail mit Anweisung" in arten) == ("post_anweisung" not in fehlen)
+    assert ("Agenten-Schritt" in arten) == ("agent_schritt" not in fehlen)
+    assert ("Bewerbung" in arten) == ("pulte" not in fehlen)
+    assert ("Rundbrief 1" in {e["titel"] for e in daten["eintraege"]}) == ("pulte" not in fehlen)
+    assert {"WhatsApp", "Kursfreigabe", "Debugger-PR", "Rückfrage"} <= arten
+    assert daten["unvollstaendig"] is False          # was man nicht sehen darf, fehlt nicht
+
+
+def test_ohne_zugang_kein_inhalt(tabellen, als):
+    tabellen.entwuerfe = [entwurf(1)]
+    schmal = _get(OFFEN, als("ben", "kalender"))
+    ohne = _get(OFFEN, APP)
+    assert schmal.status_code == 403 and "Testkontakt" not in schmal.text
+    assert (ohne.status_code, ohne.headers["location"], ohne.text) == (303, "/login", "")
+    assert ohne.headers["x-vibemind-grund"] == "nicht-angemeldet"
+
+
+PULT_WEG = marketing_pult.PultFehler("nicht_erreichbar", "Zeitlimit")
+
+
+@pytest.mark.parametrize("kaputt, bleibt", [
+    ({"from drafts": psycopg.errors.InsufficientPrivilege("x")}, {"mails", "eingang", "pult", "karte"}),
+    ({"from postfach_mails": psycopg.OperationalError("x")}, {"entwurf", "eingang", "pult", "karte"}),
+    ({"from freigabe_eintraege": psycopg.OperationalError("x")}, {"entwurf", "mails", "pult", "karte"}),
+    ({"marketing": PULT_WEG}, {"entwurf", "mails", "eingang", "karte"}),
+    ({"bewerbungen": PULT_WEG}, {"entwurf", "mails", "eingang", "pult"}),
+    ({"bewerbungen": RuntimeError("x")}, {"entwurf", "mails", "eingang", "pult"})])
+def test_eine_quelle_faellt_aus(pulte, tabellen, als, kaputt, bleibt):
+    tabellen.entwuerfe, tabellen.mails, tabellen.eingang = [entwurf(1)], [mail()], [eintrag(1)]
+    pulte.marketing, pulte.bewerbungen = [inhalt(1)], [bewerbung(1)]
+    tabellen.kaputt = pulte.fehler = kaputt
+    ich = als()
+    for _ in range(2):                               # auch solange der Fehlschlag nur gemerkt ist
+        daten = _liste(ich)
+        assert daten["unvollstaendig"] is True
+        assert {e["kennung"].split("-")[0].replace("fg", "eingang") for e in daten["eintraege"]} == bleibt
+        assert daten["gesamt"] == 4
+
+
+def test_fehlende_tabellen_des_eingangs_sind_kein_fehler(tabellen, als):
+    """Ein Laden ohne Freigabe-Eingang hat dort nichts, was fehlen könnte."""
+    tabellen.kaputt = {"from freigabe_eintraege": psycopg.errors.UndefinedTable("x")}
+    assert _liste(als())["unvollstaendig"] is False
+
+
+@pytest.mark.parametrize("wer", ["marketing", "bewerbungen"])
+def test_antwort_ohne_liste_ist_unvollstaendig(pulte, als, wer):
+    setattr(pulte, wer, {"meldung": "Wartung"})
+    ich = als()
+    assert _liste(ich) == {"eintraege": [], "gesamt": 0, "unvollstaendig": True}
+    adresse = PULT if wer == "marketing" else "/freigaben?tab=bewerbungen"
+    assert ERLEDIGT not in _get(f"{adresse}&auf=karte-1", ich).text
+
+
+def test_pulte_mit_kurzem_zeitlimit_und_gleichzeitig(pulte, als, monkeypatch):
+    treffen = threading.Barrier(2, timeout=5)        # bricht, wenn nacheinander gelesen wird
+
+    def warten(antwort):
+        def anfrage(*a, **kw):
+            treffen.wait()
+            return antwort(*a, **kw)
+        return anfrage
+    monkeypatch.setattr(marketing_pult, "anfrage", warten(pulte.anfrage_marketing))
+    monkeypatch.setattr(bewerbung_pult, "anfrage", warten(pulte.anfrage_bewerbung))
+    assert _liste(als())["unvollstaendig"] is False
+    assert len(pulte.zeitlimits) == 2 and max(pulte.zeitlimits) <= 3
+
+
+def test_mehr_als_fuenfzig(tabellen, als):
+    tabellen.entwuerfe = ([entwurf(n, created_at=_am(20) + timedelta(minutes=n)) for n in range(40)]
+                          + [entwurf(100 + n, "failed", created_at=_am(19) + timedelta(minutes=n))
+                             for n in range(30)])
+    daten = _liste(als())
+    assert (len(daten["eintraege"]), daten["gesamt"], daten["unvollstaendig"]) == (50, 70, False)
+    assert [e["gescheitert"] for e in daten["eintraege"]] == [True] * 30 + [False] * 20
+    zeiten = [e["seit"] for e in daten["eintraege"]]
+    assert zeiten == sorted(zeiten)
+
+
+@pytest.mark.parametrize("kennung", ["bw/47 11", "bw-ä", "x" * 80, "", None, 4711, "bw-1\n"])
+def test_kennung_ausserhalb_der_regel_zaehlt_trotzdem(pulte, als, kennung):
+    pulte.bewerbungen = [bewerbung(1, application_id=kennung), bewerbung(2)]
+    ich = als()
+    daten = _liste(ich)
+    fremd = next(e for e in daten["eintraege"] if e["titel"].startswith("Testfirma 1"))
+    assert daten["gesamt"] == 2 and fremd["ziel"] == "/freigaben?tab=bewerbungen"
+    assert fremd["kennung"].startswith("x-")
+    assert _liste(ich) == daten                      # stabil von Abruf zu Abruf
+    assert not any(_karten(_get("/freigaben?tab=bewerbungen", ich)).values())
+
+
+@pytest.mark.parametrize("seit, soll", [
+    ("2026-12-26T08:00:00", "2026-12-26T08:00:00+00:00"), ("2026-12-26T10:00:00+02:00", "2026-12-26T08:00:00+00:00"),
+    ("gestern", None), (None, None), (5, None), ("0001-01-01T00:00:00+14:00", None)])
+def test_seit_ist_ein_zeitpunkt_oder_leer(pulte, als, seit, soll):
+    pulte.bewerbungen = [bewerbung(1, seit=seit), bewerbung(2)]
+    daten = _liste(als())
+    assert [e["seit"] for e in daten["eintraege"] if e["titel"].startswith("Testfirma 1")] == [soll]
+    if soll is None:
+        assert daten["eintraege"][-1]["seit"] is None                    # ohne Zeit ans Ende
+
+
+def test_titel_einzeilig_kurz_und_kodierbar(pulte, als):
+    pulte.marketing = [inhalt(1, titel="Zeile\n  zwei \ud800" + "x" * 300), inhalt(2, titel=None)]
+    titel = {e["kennung"][-1]: e["titel"] for e in _liste(als())["eintraege"]}
+    assert titel["1"].startswith("Zeile zwei ?x") and len(titel["1"]) == 120
+    assert titel["2"] == "(ohne Titel)"
+
+
+# --- Gegen die Testdatenbank (laeuft auf GitHub) -----------------------------
+
+@pytest.fixture
+def datenbank(monkeypatch):
+    assert server.SCHEMA == "sales_test"
+    with server.pool.connection() as conn:
+        conn.execute("truncate sales_test.activities, sales_test.drafts, sales_test.personas, "
+                     "sales_test.leads, sales_test.postfach_mails cascade")
+        conn.execute("truncate sales_test.freigabe_eintraege, sales_test.freigabe_schluessel cascade")
+    monkeypatch.setattr(marketing_pult, "eingerichtet", lambda: False)
+    monkeypatch.setattr(bewerbung_pult, "eingerichtet", lambda: False)
+    monkeypatch.setenv("POST_BESITZER", "anna")
+
+
+def test_db_liste_und_karte(datenbank, als):
+    lead = server._q("insert into leads (name, phone, source) values ('Testkontakt', '+491701234567', 'whatsapp') "
+                     "returning id")[0]["id"]
+    ids = {status: str(server._q(
+        "insert into drafts (lead_id, channel, recipient, body, status) "
+        "values (%s, 'whatsapp', '+491701234567', 'Geheimer Text', %s) returning id", (lead, status))[0]["id"])
+        for status in ("pending", "failed", "approved", "sent", "rejected")}
+    server._q("insert into postfach_mails (message_id, von, betreff, status) "
+              "values ('<1@example.test>', 'shop@example.test', 'Geheim', 'vorgeschlagen') returning 1")
+    kurs = fe.eintragen("werkstatt", "kursfreigabe", "kurs-1", "Testkurs")[0]
+    ich = als()
+    daten = _liste(ich)
+    assert {e["kennung"]: e["gescheitert"] for e in daten["eintraege"]} == {
+        f"entwurf-{ids['pending']}": False, f"entwurf-{ids['failed']}": True, "mails": False, kurs: False}
+    assert (daten["gesamt"], daten["unvollstaendig"]) == (4, False)
+    assert all(e["seit"] for e in daten["eintraege"]) and "Geheim" not in str(daten)
+    for e in daten["eintraege"]:
+        antwort = _get(e["ziel"].partition("#")[0], ich, APP)
+        assert f'id="{e["kennung"]}"' in antwort.text and ERLEDIGT not in antwort.text
+    server._q("update drafts set status = 'approved' where id = %s returning 1", (ids["pending"],))
+    assert ERLEDIGT in _get(f"{WHATSAPP}&auf=entwurf-{ids['pending']}", ich).text
+
+
+def test_db_gescheiterte_ohne_grenze(datenbank, als):
+    for _ in range(server.FEHLGESCHLAGEN_MAX + 1):
+        server._q("insert into drafts (channel, recipient, body, status) "
+                  "values ('whatsapp', '+491701234567', 'x', 'failed') returning id")
+    assert _liste(als())["gesamt"] == server.FEHLGESCHLAGEN_MAX + 1
