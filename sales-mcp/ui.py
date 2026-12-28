@@ -4249,23 +4249,37 @@ def _freigabe_leiste(eintraege, aktiv, name: str, unter: bool = False) -> str:
             f'{"".join(teile)}</nav>')
 
 
+def _entwuerfe_lesen(spalten: str, status: tuple[str, ...], hoechstens: int | None = None,
+                     aelteste: bool = False) -> list[dict]:
+    """Entwuerfe, die auf eine Entscheidung warten: die eine Stelle fuer Bedingung und
+    Reihenfolge, fuer /freigaben (juengste zuerst) und die Liste der App (aelteste zuerst)."""
+    folge = "asc" if aelteste else "desc"
+    return server._q(
+        f"select {spalten} from drafts d left join leads l on l.id = d.lead_id "
+        f"where d.status = any(%s) order by d.created_at {folge}, d.id {folge} limit %s",
+        (list(status), hoechstens))
+
+
 def _entwuerfe_offen() -> list[dict]:
-    return server._q(
-        "select d.id, d.channel, d.recipient, d.body, d.media_ref, d.subject, d.cc, d.newsletter, d.body_html, "
-        "       d.created_at, extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
-        "       d.lead_id, d.thema, d.postfach, l.name, l.consent_status "
-        "from drafts d left join leads l on l.id = d.lead_id "
-        "where d.status = 'pending' order by d.created_at desc")
+    return _entwuerfe_lesen(
+        "d.id, d.channel, d.recipient, d.body, d.media_ref, d.subject, d.cc, d.newsletter, d.body_html, "
+        "extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
+        "d.lead_id, d.thema, d.postfach, l.name, l.consent_status", ("pending",))
 
 
-def _entwuerfe_gescheitert(hoechstens: int | None = None) -> list[dict]:
-    """Die juengsten gescheiterten Entwuerfe; ohne `hoechstens` alle."""
-    return server._q(
-        "select d.id, d.channel, d.recipient, d.body, d.error, d.media_ref, d.newsletter, "
-        "       d.created_at, extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
-        "       l.name, l.consent_status "
-        "from drafts d left join leads l on l.id = d.lead_id "
-        "where d.status = 'failed' order by d.created_at desc limit %s", (hoechstens,))
+def _entwuerfe_gescheitert(hoechstens: int | None) -> list[dict]:
+    """Die juengsten gescheiterten Entwuerfe; None heisst alle."""
+    return _entwuerfe_lesen(
+        "d.id, d.channel, d.recipient, d.body, d.error, d.media_ref, d.newsletter, "
+        "extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
+        "l.name, l.consent_status", ("failed",), hoechstens)
+
+
+def _entwuerfe_kurz(hoechstens: int) -> list[dict]:
+    """Offene und gescheiterte fuer die Liste der App, die aeltesten zuerst und ohne Texte;
+    `gesamt` an jeder Zeile zaehlt alle, auch die hinter der Grenze."""
+    return _entwuerfe_lesen("d.id, d.status, d.channel, d.recipient, d.newsletter, d.created_at, l.name, "
+                            "count(*) over () as gesamt", ("pending", "failed"), hoechstens, aelteste=True)
 
 
 def _mails_sichtbar() -> bool:
@@ -4485,7 +4499,12 @@ async def inbox(request):
     if (auf and f'id="{auf}"' not in inhalt
             and auf not in map(_entwurf_kennung, [*pending, *gescheitert])
             and not (auswahl.get("pult") and auswahl["pult"].lesefehler())):
-        inhalt = f'<div class="hinweis">Diese Freigabe ist schon erledigt.</div>{inhalt}'
+        # Liefert die Gegenstelle nur die neuesten, kann die Karte ebenso gut noch warten.
+        grenze = getattr(auswahl.get("pult"), "OFFEN_MAX", None)
+        satz = ("Diese Freigabe ist schon erledigt." if grenze is None or zahl(auswahl) < grenze else
+                f"Diese Freigabe ist gerade nicht zu sehen: Es warten {grenze} oder mehr, gezeigt werden "
+                f"nur die neuesten {grenze}. Ob sie schon erledigt ist, lässt sich hier nicht sagen.")
+        inhalt = f'<div class="hinweis">{satz}</div>{inhalt}'
 
     # Erst jetzt zaehlen: das Lesen eben hat die Pult-Zahlen aufgefrischt.
     def stand(u) -> tuple[int, bool]:

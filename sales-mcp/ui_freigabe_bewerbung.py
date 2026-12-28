@@ -332,9 +332,9 @@ async def _lesen(pfad: str) -> list[dict]:
                                                   zeitlimit=LESE_ZEITLIMIT_S)))
 
 
-async def offene_lesen() -> list[dict]:
-    """Die wartenden Bewerbungen; wirft, wenn sie gerade nicht lesbar sind."""
-    return await _speicher.lesen(partial(_lesen, _OFFEN))
+async def offene_lesen(frist: float | None = None) -> list[dict]:
+    """Die wartenden Bewerbungen; wirft, wenn sie gerade nicht (oder nicht binnen `frist` s) lesbar sind."""
+    return await _speicher.lesen(partial(_lesen, _OFFEN), frist)
 
 
 def _von(akteur) -> str:

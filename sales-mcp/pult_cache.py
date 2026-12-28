@@ -11,6 +11,7 @@ Menue-Zaehler und der Ausgang der letzten Lesung, beides ALTER_S gueltig:
     die Art des Fehlschlags (z.B. PultFehler.art), damit der Hinweis stimmt."""
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -30,6 +31,7 @@ class PultCache:
         # Ein dict statt eines Attributs: die Tests setzen den Eintrag per
         # monkeypatch.setitem (tests/test_freigabe_newsletter.py).
         self.laeuft: dict = {"thread": None}
+        self._lesung: asyncio.Future | None = None      # die laufende Lesung mit Gesamtfrist
 
     def _frisch(self) -> bool:
         return self._stand is not None and time.monotonic() - self._stand < ALTER_S
@@ -49,13 +51,28 @@ class PultCache:
         with self._lock:
             return self._fehler if self._frisch() else None
 
-    async def lesen(self, holen: Callable[[], Awaitable[list]]) -> list:
-        """Die Liste von `holen`, ihr Ausgang wird gemerkt. Scheitert das Lesen, kommt die
-        Ausnahme heraus; ist der letzte Fehlschlag noch frisch, sofort und ohne Netz."""
+    async def _mit_frist(self, holen: Callable[[], Awaitable[list]], frist: float) -> list:
+        """Wartet hoechstens `frist` Sekunden. Der Thread darunter laesst sich nicht abbrechen;
+        darum gibt es je Speicher nur eine solche Lesung: solange sie laeuft, wartet jeder
+        weitere Aufruf auf dieselbe, statt noch einen Thread zu belegen."""
+        lesung = self._lesung
+        if lesung is None or lesung.done():
+            lesung = self._lesung = asyncio.ensure_future(holen())
+            # Auch ein Fehler, auf den niemand mehr wartet, gilt damit als abgeholt.
+            lesung.add_done_callback(lambda f: f.cancelled() or f.exception())
+        await asyncio.wait({lesung}, timeout=frist)
+        if not lesung.done():
+            raise PultFehler("nicht_erreichbar", "Gesamtfrist")
+        return lesung.result()
+
+    async def lesen(self, holen: Callable[[], Awaitable[list]], frist: float | None = None) -> list:
+        """Die Liste von `holen`, ihr Ausgang wird gemerkt. Scheitert das Lesen oder dauert es
+        laenger als `frist`, kommt die Ausnahme heraus; ist der letzte Fehlschlag noch frisch,
+        sofort und ohne Netz."""
         if (art := self.frisch_fehler()):
             raise PultFehler(art, "kuerzlich gescheitert")
         try:
-            liste = await holen()
+            liste = await (holen() if frist is None else self._mit_frist(holen, frist))
         except Exception as f:
             self.merken(0, f.art if isinstance(f, PultFehler) else "fehler")
             raise

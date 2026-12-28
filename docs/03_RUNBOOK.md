@@ -5641,8 +5641,10 @@ diesem Blatt.
   Art, Name oder Titel und Zeit, nie den Text einer Nachricht. Es kommen die 50 ältesten, `gesamt` zählt alle, auch
   gescheiterte Entwürfe, die auf der Seite hinter der Grenze von 20 stehen.
 - **`unvollstaendig: true`** heißt: mindestens eine Quelle war nicht lesbar (Datenbank, Marketing-Pult oder
-  Bewerbungs-Zentrale). Welche, steht im Protokoll von `sales-ui` („Freigaben-Liste: … nicht lesbar“). Bei Marketing
+  Bewerbungs-Zentrale). Welche, steht im Protokoll von `sales-ui` („Freigaben-Liste: … nicht lesbar“). Marketing und
+  Bewerbungen haben dafür je höchstens 6 Sekunden. Bei Marketing
   und Bewerbungen gilt ein Fehlschlag wie auf der Seite 60 Sekunden. Ohne Zeile im Protokoll hat das Marketing-Pult 100
   Freigaben geliefert; mehr liest Sales dort nicht, es können also welche fehlen.
 - **Eine Karte öffnen:** `auf=<Kennung>` in der Adresse klappt genau diese Karte auf. Gibt es sie nicht mehr, steht da
-  „Diese Freigabe ist schon erledigt.“
+  „Diese Freigabe ist schon erledigt.“ Warten im Marketing-Pult 100 oder mehr, steht stattdessen da, dass sie gerade
+  nicht zu sehen ist.

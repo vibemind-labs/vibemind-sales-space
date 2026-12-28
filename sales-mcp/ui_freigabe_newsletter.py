@@ -110,9 +110,9 @@ async def _lesen(pfad: str) -> list[dict]:
     return _dicts(liste)
 
 
-async def offene_lesen() -> list[dict]:
-    """Die eingereichten Inhalte; wirft, wenn sie gerade nicht lesbar sind."""
-    return await _speicher.lesen(partial(_lesen, _EINGEREICHT))
+async def offene_lesen(frist: float | None = None) -> list[dict]:
+    """Die eingereichten Inhalte; wirft, wenn sie gerade nicht (oder nicht binnen `frist` s) lesbar sind."""
+    return await _speicher.lesen(partial(_lesen, _EINGEREICHT), frist)
 
 
 def _etiketten(ui, f: dict) -> str:

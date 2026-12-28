@@ -2,6 +2,8 @@
 
 Die meisten Tests laufen ohne Datenbank (`tabellen` ersetzt server._q). Die mit
 `test_db_` brauchen das Schema sales_test wie die Nachbardateien."""
+import asyncio
+import json
 import os
 import re
 import threading
@@ -22,6 +24,7 @@ import server  # noqa: E402
 import ui  # noqa: E402
 import ui_freigabe_bewerbung  # noqa: E402
 import ui_freigabe_newsletter  # noqa: E402
+import ui_freigabe_offen  # noqa: E402
 
 HOST = {"host": "127.0.0.1:8791"}
 APP = {"user-agent": "Mozilla/5.0 Electron/33.3.1 VibeMind-Ohne-Rahmen"}
@@ -41,14 +44,26 @@ class Tabellen:
         self.mails = []             # Vorschläge zum Aufräumen
         self.eingang = []           # Zeilen aus freigabe_eintraege
         self.kaputt = {}            # Wort in der Abfrage -> Ausnahme
+        self.abfragen = []          # (SQL, Werte), wie sie kamen
+
+    @staticmethod
+    def _aelteste(zeilen, zeit, hoechstens):
+        """Wie `order by … asc limit` mit `count(*) over ()`: die Zählung sieht alle Zeilen."""
+        folge = sorted(zeilen, key=lambda z: (z[zeit], str(z["id"])))
+        return [{**z, "gesamt": len(folge)} for z in folge[:hoechstens]]
 
     def __call__(self, sql, params=()):
+        self.abfragen.append((sql, params))
         for wort, fehler in self.kaputt.items():
             if wort in sql:
                 raise fehler
         if "from drafts" in sql:
             if "d.id = %s" in sql or "where id = %s" in sql:
                 return [z for z in self.entwuerfe if z["id"] == params[0]]
+            if "d.status = any(%s)" in sql:
+                treffer = [z for z in self.entwuerfe if z["status"] in params[0]]
+                return (self._aelteste(treffer, "created_at", params[1]) if "count(*) over ()" in sql
+                        else treffer[:params[1]])
             status = re.search(r"status = '(\w+)'", sql)[1]
             return [z for z in self.entwuerfe if z["status"] == status][:params[0] if params else None]
         if "from postfach_mails where status = 'vorgeschlagen'" in sql:
@@ -57,6 +72,8 @@ class Tabellen:
             return self.mails
         if sql.startswith("select * from freigabe_eintraege where status = 'offen'"):
             return self.eingang
+        if "from freigabe_eintraege where status = 'offen' and art = any(%s)" in sql:
+            return self._aelteste([z for z in self.eingang if z["art"] in params[0]], "erstellt_am", params[1])
         return []
 
 
@@ -285,27 +302,28 @@ def test_ohne_die_marke_wie_vorher(tabellen, als, agent):
     assert "</head><body><div" in antwort.text and MENUE in antwort.text
 
 
+async def _direkt(pfad, koepfe):
+    """Ein GET ohne TestClient: mehrere laufen so im selben Event-Loop, wie im Betrieb."""
+    stuecke = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(nachricht):
+        stuecke.append(nachricht.get("body", b""))
+    await ui.app({"type": "http", "method": "GET", "path": pfad, "raw_path": pfad.encode(),
+                  "query_string": b"", "scheme": "http", "server": ("127.0.0.1", 8791),
+                  "client": ("127.0.0.1", 1), "root_path": "", "http_version": "1.1",
+                  "headers": [(k.encode(), v.encode()) for k, v in {**HOST, **koepfe}.items()]}, receive, send)
+    return b"".join(stuecke).decode()
+
+
 def test_marke_gilt_nur_fuer_ihre_anfrage(tabellen, als):
     """Zwei Anfragen im selben Kontext: die zweite erbt nichts."""
-    import asyncio
     ich = als()
 
-    async def anfrage(koepfe):
-        stuecke = []
-
-        async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
-
-        async def send(nachricht):
-            stuecke.append(nachricht.get("body", b""))
-        await ui.app({"type": "http", "method": "GET", "path": "/freigaben", "raw_path": b"/freigaben",
-                      "query_string": b"", "scheme": "http", "server": ("127.0.0.1", 8791),
-                      "client": ("127.0.0.1", 1), "root_path": "", "http_version": "1.1",
-                      "headers": [(k.encode(), v.encode()) for k, v in koepfe.items()]}, receive, send)
-        return b"".join(stuecke).decode()
-
     async def beide():
-        return await anfrage({**HOST, **ich, **APP}), await anfrage({**HOST, **ich})
+        return await _direkt("/freigaben", {**ich, **APP}), await _direkt("/freigaben", ich)
     mit, ohne = asyncio.run(beide())
     assert RAHMENLOS in mit
     assert RAHMENLOS not in ohne and MENUE in ohne
@@ -433,6 +451,18 @@ def test_auf_im_marketing_pult(pulte, als):
     assert ERLEDIGT not in antwort.text
     antwort = _get(f"{PULT}&auf=pult-{_uuid(3)}", ich)
     assert ERLEDIGT in antwort.text and set(_karten(antwort).values()) == {True}
+
+
+def test_auf_an_der_grenze_des_marketing_pults_heisst_nicht_erledigt(pulte, als):
+    """Die Marketing-API liefert nur die neuesten 100: eine ältere fehlt, obwohl sie wartet."""
+    ich, adresse = als(), f"{PULT}&auf=pult-{_uuid(500)}"
+    pulte.marketing = [inhalt(n) for n in range(100)]
+    text = _get(adresse, ich).text
+    assert ERLEDIGT not in text
+    assert "Diese Freigabe ist gerade nicht zu sehen" in text and "neuesten 100" in text
+    pulte.marketing = pulte.marketing[:99]
+    text = _get(adresse, ich).text
+    assert ERLEDIGT in text and "nicht zu sehen" not in text
 
 
 def test_auf_bei_den_bewerbungen(pulte, als):
@@ -698,6 +728,87 @@ def test_quellen_ohne_grenze_bleiben_vollstaendig(pulte, tabellen, als):
     assert (daten["gesamt"], daten["unvollstaendig"]) == (200, False)
 
 
+@pytest.mark.parametrize("wer, bleibt", [("marketing", {"entwurf", "karte"}), ("bewerbungen", {"entwurf", "pult"})])
+def test_troepfelnde_gegenstelle(pulte, tabellen, als, monkeypatch, wer, bleibt):
+    """Das Zeitlimit gilt je Socket-Operation. Die Gesamtfrist rettet die übrigen Einträge, und
+    solange die alte Lesung hängt, kommt keine neue dazu."""
+    tabellen.entwuerfe = [entwurf(1)]
+    pulte.marketing, pulte.bewerbungen = [inhalt(1)], [bewerbung(1)]
+    modul, speicher = ((marketing_pult, ui_freigabe_newsletter._speicher) if wer == "marketing"
+                       else (bewerbung_pult, ui_freigabe_bewerbung._speicher))
+    weiter, gestartet, echt = threading.Event(), [], modul.anfrage
+
+    def troepfelt(*a, **kw):
+        gestartet.append(a)
+        weiter.wait(20)
+        return echt(*a, **kw)
+    monkeypatch.setattr(modul, "anfrage", troepfelt)
+    monkeypatch.setattr(ui_freigabe_offen, "GESAMTFRIST_S", 0.3)
+    ich = als()
+
+    async def ablauf():
+        async def liste():
+            daten = json.loads(await _direkt(OFFEN, ich))
+            return {e["kennung"].split("-")[0] for e in daten["eintraege"]}, daten["unvollstaendig"]
+        try:
+            beginn = time.monotonic()
+            erste = await asyncio.gather(liste(), liste())
+            for _ in range(3):
+                speicher.leeren()                    # die 60 s Sperre ist vorbei, die Lesung hängt noch
+                erste.append(await liste())
+            assert time.monotonic() - beginn < 5
+            assert erste == [(bleibt, True)] * 5 and len(gestartet) == 1
+        finally:
+            weiter.set()
+        await asyncio.sleep(0.2)
+        speicher.leeren()
+        assert await liste() == ({"entwurf", "pult", "karte"}, False) and len(gestartet) == 2
+    asyncio.run(ablauf())
+
+
+def test_gesamtfrist_liegt_unter_dem_zeitlimit_der_app():
+    assert ui_freigabe_newsletter.LESE_ZEITLIMIT_S < ui_freigabe_offen.GESAMTFRIST_S == 6 < 15
+
+
+def test_liste_liest_schlank(jede_quelle, tabellen, als):
+    """Rowboat fragt jede Minute: keine Texte, nie mehr Zeilen als gezeigt werden."""
+    ich = als()
+    tabellen.abfragen.clear()
+    assert _liste(ich)["gesamt"] == 12
+    gelesen = [(s, w) for s, w in tabellen.abfragen if "from drafts" in s or "from freigabe_eintraege" in s]
+    assert len(gelesen) == 2
+    for sql, werte in gelesen:
+        assert "body" not in sql and "select *" not in sql and "details" not in sql
+        assert "limit %s" in sql and werte[-1] == 50
+
+
+def _von_der_seite(ich):
+    """Kennungen aller Karten auf /freigaben über alle Reiter und die Summe der Zahlen in der Leiste."""
+    def leiste(text, klasse):
+        nav = re.search(rf'<nav class="{klasse}".*?</nav>', text, re.S)
+        return re.findall(r'<a[^>]* href="([^"]*)"[^>]*>[^<]*<span class="zaehler[^"]*">(\d+)</span>',
+                          nav[0] if nav else "")
+    oben = leiste(_get("/freigaben", ich).text, "reiter")
+    kennungen = []
+    for reiter, _ in oben:
+        seite = _get(reiter.replace("&amp;", "&"), ich).text
+        for adresse in [a for a, _ in leiste(seite, "reiter unter")] or [reiter]:
+            text = _get(adresse.replace("&amp;", "&"), ich).text
+            kennungen += re.findall(r'id="((?:entwurf|pult|karte|fg)-[^"]+|mails)"', text)
+    # Erst jetzt zählen: die Pult-Zahlen stehen nach dem Lesen fest.
+    return sorted(kennungen), sum(int(n) for _, n in leiste(_get("/freigaben", ich).text, "reiter"))
+
+
+@pytest.mark.parametrize("name, rolle", [("anna", "freigeben"), ("ben", "freigeben"), ("ben", "lesen")])
+def test_seite_und_liste_sind_sich_einig(jede_quelle, tabellen, als, name, rolle):
+    tabellen.mails = [mail(1)]                       # die Seite zählt jede Mail, die Liste alle als eine
+    ich = als(name, rolle)
+    kennungen, zahl = _von_der_seite(ich)
+    daten = _liste(ich)
+    assert sorted(e["kennung"] for e in daten["eintraege"]) == kennungen
+    assert daten["gesamt"] == zahl == len(kennungen) > 4
+
+
 def test_mehr_als_fuenfzig(tabellen, als):
     tabellen.entwuerfe = ([entwurf(n, created_at=_am(20) + timedelta(minutes=n)) for n in range(40)]
                           + [entwurf(100 + n, "failed", created_at=_am(19) + timedelta(minutes=n))
@@ -774,6 +885,37 @@ def test_db_liste_und_karte(datenbank, als):
         assert f'id="{e["kennung"]}"' in antwort.text and ERLEDIGT not in antwort.text
     server._q("update drafts set status = 'approved' where id = %s returning 1", (ids["pending"],))
     assert ERLEDIGT in _get(f"{WHATSAPP}&auf=entwurf-{ids['pending']}", ich).text
+
+
+def test_db_seite_und_liste_sind_sich_einig(datenbank, als):
+    for kanal, an in (("whatsapp", "+491701234567"), ("email", "a@example.test"), ("linkedin", "eigenes-profil"),
+                      ("bluesky", "eigenes-profil")):
+        for status in ("pending", "pending", "failed", "approved", "sent", "rejected"):
+            server._q("insert into drafts (channel, recipient, body, status) values (%s, %s, 'x', %s) returning id",
+                      (kanal, an, status))
+    fe.eintragen("werkstatt", "kursfreigabe", "k-1", "Testkurs")
+    fe.eintragen("debugger-claw", "debugger_pr", "p-1", "Test-PR")
+    fe.eintragen("selbstbild", "selbstbild_rueckfrage", "r-1", "Testfrage")
+    server._q("insert into postfach_mails (message_id, von, betreff, status) "
+              "values ('<1@example.test>', 'shop@example.test', 'x', 'vorgeschlagen') returning 1")
+    ich = als()
+    kennungen, zahl = _von_der_seite(ich)
+    daten = _liste(ich)
+    assert sorted(e["kennung"] for e in daten["eintraege"]) == kennungen
+    assert daten["gesamt"] == zahl == len(kennungen) == 16
+    zeiten = [e["seit"] for e in daten["eintraege"]]
+    assert zeiten == sorted(zeiten)
+
+
+def test_db_liste_zeigt_die_aeltesten_und_zaehlt_alle(datenbank, als):
+    for n in range(60):
+        server._q("insert into drafts (channel, recipient, body, status, created_at) values ('whatsapp', "
+                  "'+491701234567', 'x', %s, now() - make_interval(hours => %s)) returning id",
+                  ("failed" if n % 2 else "pending", n + 1))
+    daten = _liste(als())
+    assert (len(daten["eintraege"]), daten["gesamt"]) == (50, 60)
+    alle = server._q("select id from drafts order by created_at limit 50")
+    assert [e["kennung"] for e in daten["eintraege"]] == [f"entwurf-{z['id']}" for z in alle]
 
 
 def test_db_gescheiterte_ohne_grenze(datenbank, als):
