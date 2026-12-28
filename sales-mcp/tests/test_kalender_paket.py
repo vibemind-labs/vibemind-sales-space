@@ -87,3 +87,10 @@ def test_verborgene_zeilen_bleiben_am_handy_verborgen():
 
 def test_paket_kennt_die_fassung_ohne_rahmen():
     assert ".ohne-rahmen main" in (ORDNER / "kalender.css").read_text(encoding="utf-8")
+
+
+def test_leere_leisten_bleiben_verborgen():
+    # display:flex der Leisten schlaegt [hidden]: ohne die Regel steht ein leerer heller Balken da.
+    css = (ORDNER / "kalender.css").read_text(encoding="utf-8").replace(" ", "")
+    for leiste in (r"\.vk-leiste", r"\.vk-ebenen"):
+        assert re.search(leiste + r"\[hidden\][^{]*\{display:none", css), leiste

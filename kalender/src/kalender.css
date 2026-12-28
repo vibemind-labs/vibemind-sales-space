@@ -44,6 +44,8 @@
 }
 .vk-leiste-laden { background: #f3f4f6; border-color: #d1d5db; color: #374151; }
 .vk-leiste a { color: inherit; font-weight: 600; }
+/* display: flex oben und bei .vk-ebenen schlüge sonst [hidden]: eine leere Leiste bliebe als heller Balken stehen. */
+.vk-leiste[hidden], .vk-ebenen[hidden] { display: none; }
 .vk-zu { margin-left: auto; background: none; border: 0; font-size: 18px; cursor: pointer; color: inherit; }
 
 /* Fenster */
