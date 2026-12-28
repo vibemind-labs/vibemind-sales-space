@@ -385,6 +385,17 @@ def test_angesprungene_karte_hat_einen_rand():
     assert "var(--akzent)" in regel and "#" not in regel
 
 
+def test_kasten_stufe_2_nur_mit_rahmen(tabellen, als):
+    """Der Kasten schaltet eine Sperre um, ist keine Freigabe; die App lässt ihn aus dem Blatt nicht zu."""
+    tabellen.eingang = [eintrag(1, "debugger_pr", "debugger-claw")]
+    ich = als()
+    technik = "/freigaben?tab=technik"
+    mit, ohne = _get(technik, ich).text, _get(technik, ich, APP).text
+    assert "<h3>Stufe 2</h3>" in mit and "Eintrag 1" in mit
+    assert RAHMENLOS in ohne and "Eintrag 1" in ohne
+    assert "Stufe 2" not in ohne and 'class="stufe2"' not in ohne
+
+
 # --- Die Liste als JSON ------------------------------------------------------
 
 OFFEN = "/freigaben/offen.json"

@@ -5633,7 +5633,8 @@ Die App zeigt in Rowboat, was unter `/freigaben` wartet, und öffnet dort das Bl
 diesem Blatt.
 
 - **Ohne Rahmen:** Endet der User-Agent auf ` VibeMind-Ohne-Rahmen`, kommt jede Seite ohne Menü und Handy-Leiste, auch
-  Warn- und Fehlerseiten. Das ändert nur das Aussehen, keine Rechte. Ohne Anmeldung steht dann auch hier
+  Warn- und Fehlerseiten. Unter „Technik“ fehlt dann der Kasten „Stufe 2“, denn er ist keine Freigabe. Das ändert nur
+  das Aussehen, keine Rechte. Ohne Anmeldung steht dann auch hier
   `X-VibeMind-Grund: nicht-angemeldet` an der Antwort.
 - **Die Liste:** `GET /freigaben/offen.json`, mit derselben Anmeldung und denselben Rechten wie die Seite. Sie nennt
   Art, Name oder Titel und Zeit, nie den Text einer Nachricht. Es kommen die 50 ältesten, `gesamt` zählt alle, auch

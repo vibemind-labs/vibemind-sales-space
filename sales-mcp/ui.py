@@ -4445,8 +4445,10 @@ async def inbox(request):
             if not ui_freigabe_eingang.sichtbar(modul, art):
                 continue  # Mails mit Anweisung an eine KI: nur der Besitzer der Post
             async def zeigen(art=art, titel=titel, wo=wo):
+                # Der Kasten "Stufe 2" ist keine Freigabe: im Blatt der App fehlt er.
                 return await ui_freigabe_eingang.abschnitt(
-                    modul, request, arten=(art,), titel=titel, stufe2=(wo == "technik"))
+                    modul, request, arten=(art,), titel=titel,
+                    stufe2=wo == "technik" and not _OHNE_RAHMEN.get())
             reiter.setdefault(wo, []).append(unter(unter_art, titel, eingang[art], zeigen))
 
     def zahl(u) -> int:
