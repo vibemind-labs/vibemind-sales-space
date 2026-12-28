@@ -43,6 +43,7 @@ _ENTSCHIEDEN = f"/freigaben?status=entschieden&limit={VERLAUF_MAX}"
 _speicher = pult_cache.PultCache("freigabe-zaehler")
 _cache_leeren = _speicher.leeren
 _laeuft = _speicher.laeuft
+lesefehler = _speicher.frisch_fehler       # Art des Fehlschlags, wenn die letzte Lesung scheiterte
 
 
 def sichtbar(ui) -> bool:
@@ -112,7 +113,12 @@ def _etiketten(ui, f: dict) -> str:
             f'<span class="badge">{e(art)}</span>')
 
 
-def _karte(ui, f: dict, fmt: str) -> str:
+def kennung(f: dict) -> str:
+    """`id` der Karte auf /freigaben."""
+    return f'pult-{f.get("id") or ""}'
+
+
+def _karte(ui, f: dict, fmt: str, offen: bool = True) -> str:
     e = ui._e
     iid = urllib.parse.quote(str(f.get("id") or ""), safe="")
     fassung = f.get("eingereichte_fassung")
@@ -144,7 +150,8 @@ def _karte(ui, f: dict, fmt: str) -> str:
         f'placeholder="Was fehlt?"></textarea>'
         f'<button>Zurückgeben</button></form>')
     return (
-        f'<details class="karte" open><summary>{_etiketten(ui, f)}<b>{e(f.get("titel"))}</b></summary>'
+        f'<details class="karte" id="{e(kennung(f))}"{" open" if offen else ""}>'
+        f'<summary>{_etiketten(ui, f)}<b>{e(f.get("titel"))}</b></summary>'
         f'{betreff}'
         f'<div class="meta">Fassung {nr} · eingereicht von {e(f.get("eingereicht_von"))} '
         f'vor {e(_vor(f.get("eingereicht_am")))}</div>'
@@ -261,7 +268,10 @@ async def _abschnitt(ui, request=None) -> str:
              _hinweis(ui, request)]
     if not offen:
         teile.append('<p class="meta">Nichts zur Freigabe eingereicht.</p>')
-    teile.extend(_karte(ui, f, fmt) for f in offen)
+    # Alle Karten sind offen, ausser eine ist gezielt gewaehlt (`auf`): dann nur sie.
+    auf = ui._auf(request)
+    gewaehlt = auf in map(kennung, offen)
+    teile.extend(_karte(ui, f, fmt, not gewaehlt or kennung(f) == auf) for f in offen)
     teile.append('<h3 class="verlauftitel">Verlauf Marketing</h3>')
     teile.append("".join(_verlauf_zeile(ui, f) for f in verlauf[:VERLAUF_MAX])
                  or '<p class="meta">Noch nichts im Verlauf.</p>')

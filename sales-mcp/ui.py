@@ -1403,6 +1403,7 @@ h2 { font-size: 1.1rem; margin-top: 2rem; }
 .karte { background: var(--flaeche); border: 1px solid var(--linie);
          border-radius: 6px; padding: .8rem 1rem; margin: .7rem 0; }
 .karte .text { white-space: pre-wrap; margin: .5rem 0; }
+.karte:target { outline: 2px solid var(--akzent); outline-offset: 2px; }
 
 /* --- Pipeline-Spalten (27.08.2026): nebeneinander, bei Enge scrollt der
        Container waagerecht — nie die ganze Seite. ------------------------- */
@@ -3119,7 +3120,22 @@ def _kontakt_historie_bereich(lead_id, alle: bool,
             + (f'<ul>{zeilen}</ul>{mehr}' if eintraege else '<p>Noch kein Kontakt erfasst.</p>'))
 
 
-def _entwurf_karte_offen(z) -> str:
+KENNUNG_KARTE = re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+
+def _auf(request) -> str:
+    """Die Karte, die /freigaben aufklappen soll (`auf`), sonst "". Was nicht
+    auf die Regel passt, gilt als nicht angegeben."""
+    wert = request.query_params.get("auf", "") if request is not None else ""
+    return wert if KENNUNG_KARTE.fullmatch(wert) else ""
+
+
+def _entwurf_kennung(z) -> str:
+    """`id` der Karte eines Entwurfs, offen wie gescheitert."""
+    return f'entwurf-{z["id"]}'
+
+
+def _entwurf_karte_offen(z, auf: str = "") -> str:
     """Eine Freigabe-Karte zum Aufklappen — mit Bearbeitungsfeld.
 
     `<details>` statt eigener Seite und statt JavaScript: der Betreiber
@@ -3132,13 +3148,15 @@ def _entwurf_karte_offen(z) -> str:
     einer Zeile, und ein ganzer Entwurf darin machte die Liste unlesbar.
 
     Der Text ist Modelltext an einen Menschen und wird ueberall escaped,
-    auch in der Vorschau und im Textfeld.
+    auch in der Vorschau und im Textfeld. `auf` ist die Kennung der Karte,
+    die aufgeklappt ankommt.
     """
+    kennung = _entwurf_kennung(z)
     text = z["body"] or ""
     text_normalisiert = " ".join(text.split())
     vorschau = _kurz(text_normalisiert, ENTWURF_VORSCHAU)
     return (
-        f'<details class="karte">'
+        f'<details class="karte" id="{_e(kennung)}"{" open" if auf == kennung else ""}>'
         f'<summary>{_badge(z["channel"])}'
         f'<b>{_e(_entwurf_titel(z)[0])}</b>'
         f'<span class="meta" title="{_e(text_normalisiert)}"> — {_e(vorschau)}'
@@ -4222,8 +4240,39 @@ def _freigabe_leiste(eintraege, aktiv, name: str, unter: bool = False) -> str:
             f'{"".join(teile)}</nav>')
 
 
+def _entwuerfe_offen() -> list[dict]:
+    return server._q(
+        "select d.id, d.channel, d.recipient, d.body, d.media_ref, d.subject, d.cc, d.newsletter, d.body_html, "
+        "       d.created_at, extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
+        "       d.lead_id, d.thema, d.postfach, l.name, l.consent_status "
+        "from drafts d left join leads l on l.id = d.lead_id "
+        "where d.status = 'pending' order by d.created_at desc")
+
+
+def _entwuerfe_gescheitert(hoechstens: int | None = None) -> list[dict]:
+    """Die juengsten gescheiterten Entwuerfe; ohne `hoechstens` alle."""
+    return server._q(
+        "select d.id, d.channel, d.recipient, d.body, d.error, d.media_ref, d.newsletter, "
+        "       d.created_at, extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
+        "       l.name, l.consent_status "
+        "from drafts d left join leads l on l.id = d.lead_id "
+        "where d.status = 'failed' order by d.created_at desc limit %s", (hoechstens,))
+
+
+def _mails_sichtbar() -> bool:
+    """Darf diese Anmeldung die Mails zum Aufraeumen sehen? s. `_mails_aufraeumen_abschnitt`."""
+    return (_AKTIVE_ROLLE.get() not in ("lesen", "kalender")
+            and post_struktur.mail_verlauf_erlaubt(_AKTIVER_BENUTZER.get()))
+
+
+def _mails_vorgeschlagen() -> dict:
+    """Wie viele Mails auf eine Entscheidung warten (`n`) und seit wann (`seit`)."""
+    return server._q("select count(*) as n, min(gesehen_am) as seit from postfach_mails "
+                     "where status = 'vorgeschlagen'")[0]
+
+
 def _entwurf_block(art: str, name: str, offen: list, kaputt: list, wartend: list,
-                   kanal_status: dict) -> str:
+                   kanal_status: dict, auf: str = "") -> str:
     """Offene Entwürfe einer Art: zu prüfen, fehlgeschlagen, freigegeben."""
     n_offen = len(offen)
     teile = [f'<section class="block"><h2>{_badge(art)} {_e(name)} '
@@ -4236,10 +4285,10 @@ def _entwurf_block(art: str, name: str, offen: list, kaputt: list, wartend: list
         # „Freigeben" und „Ablehnen" stehen in EINEM `.aktionen`-Kasten:
         # nebeneinander am Desktop, gestapelt ueber die volle Breite am
         # Handy. Beides ist nicht zurueckzunehmen.
-        teile.append(_entwurf_karte_offen(z))
+        teile.append(_entwurf_karte_offen(z, auf))
     for z in kaputt:
         teile.append(
-            f'<div class="karte">{_entwurf_kopf(z, "failed")}'
+            f'<div class="karte" id="{_e(_entwurf_kennung(z))}">{_entwurf_kopf(z, "failed")}'
             f'<div class="text">{_text_html(z["body"])}</div>'
             f'<div class="fehler">Fehler: {_e(z["error"])}</div>'
             f'<div class="aktionen">'
@@ -4303,19 +4352,10 @@ async def inbox(request):
     der gewählte Unter-Reiter; die Zahlen aller anderen stehen in den Leisten."""
     modul = sys.modules[__name__]
     abfrage = request.query_params
-    pending = server._q(
-        "select d.id, d.channel, d.recipient, d.body, d.media_ref, d.subject, d.cc, d.newsletter, d.body_html, "
-        "       extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
-        "       d.lead_id, d.thema, d.postfach, l.name, l.consent_status "
-        "from drafts d left join leads l on l.id = d.lead_id "
-        "where d.status = 'pending' order by d.created_at desc")
-    gescheitert = server._q(
-        "select d.id, d.channel, d.recipient, d.body, d.error, d.media_ref, d.newsletter, "
-        "       extract(epoch from (now() - d.created_at)) / 3600 as alter_h, "
-        "       l.name, l.consent_status "
-        "from drafts d left join leads l on l.id = d.lead_id "
-        "where d.status = 'failed' order by d.created_at desc limit %s",
-        (server.FEHLGESCHLAGEN_MAX,))
+    auf = _auf(request)
+    pending = _entwuerfe_offen()
+    # Mit `auf` alle: die angeklickte Karte darf nicht hinter der Grenze fehlen.
+    gescheitert = _entwuerfe_gescheitert(None if auf else server.FEHLGESCHLAGEN_MAX)
     freigegeben = server._q(
         "select d.id, d.channel, d.recipient, d.body, d.media_ref, d.newsletter, "
         "       d.approved_by, d.approved_at, l.name, l.consent_status, "
@@ -4343,12 +4383,14 @@ async def inbox(request):
 
         async def zeigen():
             return _entwurf_block(abzeichen or art, titel, offen.get(ort, []),
-                                  kaputt.get(ort, []), wartend.get(ort, []), kanal_status)
+                                  kaputt.get(ort, []), wartend.get(ort, []), kanal_status, auf)
         return {"art": art, "titel": titel, "zahl": zahl,
                 "leer": not (zahl or wartend.get(ort)), "zeigen": zeigen}
 
-    def unter(art, titel, zahl, zeigen):
-        return {"art": art, "titel": titel, "zahl": zahl, "leer": None, "zeigen": zeigen}
+    # `pult`: das Modul, dessen Gegenstelle ausfallen kann (`lesefehler`).
+    def unter(art, titel, zahl, zeigen, pult=None):
+        return {"art": art, "titel": titel, "zahl": zahl, "leer": None, "zeigen": zeigen,
+                "pult": pult}
 
     reiter = {}
     # Nachrichten: E-Mail, WhatsApp, LinkedIn - unbekannte Kanaele (falls je
@@ -4356,10 +4398,8 @@ async def inbox(request):
     nachrichten = [entwurf_unter("nachrichten", a, t) for a, t in _NACHRICHTEN_ARTEN]
     nachrichten += [entwurf_unter("nachrichten", a, a) for a in sorted(
         a for r, a in orte if r == "nachrichten" and a not in dict(_NACHRICHTEN_ARTEN))]
-    if (_AKTIVE_ROLLE.get() not in ("lesen", "kalender")
-            and post_struktur.mail_verlauf_erlaubt(_AKTIVER_BENUTZER.get())):
-        n_mails = int(server._q("select count(*) as n from postfach_mails "
-                                "where status = 'vorgeschlagen'")[0]["n"])
+    if _mails_sichtbar():
+        n_mails = int(_mails_vorgeschlagen()["n"])
 
         async def mails():
             return _mails_aufraeumen_abschnitt()
@@ -4381,7 +4421,8 @@ async def inbox(request):
         async def pult():
             return await ui_freigabe_newsletter.abschnitt(modul, request, verlauf=False)
         marketing.append(unter("pult", "Marketing-Pult",
-                               lambda: ui_freigabe_newsletter.anzahl_offen(modul), pult))
+                               lambda: ui_freigabe_newsletter.anzahl_offen(modul), pult,
+                               ui_freigabe_newsletter))
     # Video-Uebergaben aus Rowboat: seit dem Selbstlauf der Werkbank
     # (10.12.2026) kein Unter-Reiter mehr; ein Video wartet als Kanal-Entwurf.
     reiter["marketing"] = marketing
@@ -4393,7 +4434,7 @@ async def inbox(request):
                     + await ui_freigabe_bewerbung.versendet_abschnitt(modul))
         reiter["bewerbungen"] = [unter(None, "Bewerbungen",
                                        lambda: ui_freigabe_bewerbung.anzahl_offen(modul),
-                                       bewerbungen)]
+                                       bewerbungen, ui_freigabe_bewerbung)]
 
     # Kurse und Technik teilen sich den Freigabe-Eingang (Debugger-PRs,
     # Rueckfragen der Bots, Kursfreigaben); ohne seine Tabellen fehlen beide.
@@ -4428,6 +4469,12 @@ async def inbox(request):
                 (u["art"] for u in unterreiter if u["leer"] is False), arten[0]))
     auswahl = next(u for u in unterreiter if u["art"] == wahl)
     inhalt = await auswahl["zeigen"]()
+    # Fehlt die gesuchte Karte, ist sie entschieden - ausser sie steht als Entwurf
+    # in einem anderen Reiter oder ihre Liste war gerade nicht lesbar.
+    if (auf and f'id="{auf}"' not in inhalt
+            and auf not in map(_entwurf_kennung, [*pending, *gescheitert])
+            and not (auswahl.get("pult") and auswahl["pult"].lesefehler())):
+        inhalt = f'<div class="hinweis">Diese Freigabe ist schon erledigt.</div>{inhalt}'
 
     # Erst jetzt zaehlen: das Lesen eben hat die Pult-Zahlen aufgefrischt.
     def stand(u) -> tuple[int, bool]:
@@ -9455,15 +9502,16 @@ def _mails_aufraeumen_abschnitt() -> str:
     auch privater GMX/Gmail-Post): darum nur fuer die Rolle, die aufraeumt
     (freigeben), nie fuer lesen - und nur dem Container-Besitzer (Spec Z5: Mails
     sieht nur ihr Besitzer; dasselbe Tor wie aktion_mail_aufraeumen)."""
-    if _AKTIVE_ROLLE.get() in ("lesen", "kalender"):
-        return ""
-    if not post_struktur.mail_verlauf_erlaubt(_AKTIVER_BENUTZER.get()):
+    if not _mails_sichtbar():
         return ""
     vorschlaege = server._q(
         "select message_id, von, betreff, grund from postfach_mails "
         "where status = 'vorgeschlagen' order by gesehen_am desc limit 50")
     n = len(vorschlaege)
-    teile = [f'<section class="block" id="mails-ordnen"><h2>{_badge("email")} '
+    # Die App fuehrt alle Vorschlaege als eine Freigabe `mails`; ihre Marke gibt
+    # es nur, solange welche warten (`auf`, s. inbox).
+    marke = ' id="mails"' if n else ""
+    teile = [f'<section class="block" id="mails-ordnen"><h2{marke}>{_badge("email")} '
              f'Mails aufräumen <span class="zaehler{" offen" if n else ""}">{n}</span></h2>']
     if not vorschlaege:
         teile.append('<p class="meta">Kein Aufräum-Vorschlag.</p>')

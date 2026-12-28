@@ -280,6 +280,7 @@ LOG = logging.getLogger("sales-ui")
 _speicher = pult_cache.PultCache("bewerbung-zaehler")
 _cache_leeren = _speicher.leeren
 _laeuft = _speicher.laeuft
+lesefehler = _speicher.frisch_fehler       # Art des Fehlschlags, wenn die letzte Lesung scheiterte
 
 
 def _darf(ui) -> bool:
@@ -927,12 +928,16 @@ def _portal_kurzstand(ui, k: dict) -> tuple[str, str] | None:
     return None
 
 
+def kennung(k: dict) -> str:
+    """`id` der Karte auf /freigaben; ohne Kennung als Text traegt die Karte keine."""
+    return f'karte-{k.get("application_id")}'
+
+
 def _kopf(ui, k: dict, etikett: str, stand: tuple[str, str] | None, *, offen: bool = False) -> str:
     """Die Kopfzeile einer Karte bis einschliesslich `</summary>`: Etikett, "Firma – Rolle", kurzer Stand.
     Die Karte ist zugeklappt, `offen` klappt sie auf. Ohne Kennung als Text gibt es kein `id`."""
     e = ui._e
-    kennung = k.get("application_id")
-    marke = f' id="karte-{e(kennung)}"' if isinstance(kennung, str) else ""
+    marke = f' id="{e(kennung(k))}"' if isinstance(k.get("application_id"), str) else ""
     titel = f'{e(k.get("firma"))} – {e(k.get("rolle"))}'
     zeile = f'<span class="stand{" warn" if stand[0] == "warn" else ""}">{e(stand[1])}</span>' if stand else ""
     return (f'<details class="karte"{marke}{" open" if offen else ""}><summary>{etikett}'
@@ -1413,8 +1418,10 @@ async def _abschnitt(ui, request=None) -> str:
         gewaehlt = request.query_params.get("bw_karte", "") if request is not None else ""
         if not _KARTE.fullmatch(gewaehlt):
             gewaehlt = ""
+        auf = ui._auf(request)                  # dieselbe Wahl von aussen, ohne Meldung
         karten = "".join(
-            _karte(ui, k, not_aus_an, offen=(an := bool(gewaehlt) and k.get("application_id") == gewaehlt),
+            _karte(ui, k, not_aus_an,
+                   offen=(an := bool(gewaehlt) and k.get("application_id") == gewaehlt) or kennung(k) == auf,
                    meldung=hinweis if an else "")
             for k in offen)
         portal_kopf = _portal_kopf(ui, offen)

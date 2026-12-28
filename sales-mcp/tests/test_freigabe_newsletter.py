@@ -159,7 +159,7 @@ def test_abschnitt_zeigt_karten_mit_firmen_und_art_etikett(pult):
     assert f'src="/marketing/entwurf/{IID}/vorschau?fassung=3&amp;format=mail"' in s
     assert 'href="/freigaben?nl_format=handy#marketing"' in s
     assert f'href="/marketing/editor/{IID}">Im Editor ansehen' in s     # M6: der Editor (eingereicht: nur lesen)
-    assert "Betreff kuerzer" in s and '<details class="karte" open>' in s    # R11         # erledigte Rueckmeldung
+    assert "Betreff kuerzer" in s and f'<details class="karte" id="pult-{IID}" open>' in s    # R11         # erledigte Rueckmeldung
     assert "Noch offener Punkt" not in s                      # offene nicht unter "erledigt"
     assert "<script" not in s
     assert "frame-src 'self'" in r.headers["content-security-policy"]
