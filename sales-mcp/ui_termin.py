@@ -49,6 +49,8 @@ _SCHALTER_STATUS = ("geplant", "kein_link", "wartet_auf_einlass", "laeuft")
 MELDUNGEN = {
     "unbekannte_aktion": "Unbekannte Aktion.",
     "kein_bot_gesperrt": "„Kein Bot“ lässt sich nach dem Start nicht mehr ändern.",
+    "kein_bot_wert": "Unklar, ob „Kein Bot“ an oder aus sein soll – nichts geändert.",
+    "zusammenfassung_wert": "Unklar, ob eine Zusammenfassung gewünscht ist – nichts geändert.",
     "kein_vorschlag": "Diesen offenen Vorschlag gibt es nicht (mehr).",
     "ohne_kontakt": "Der Vorschlag gehört zu keinem Kontakt.",
     "gesperrt": "Dieser Kontakt ist inzwischen gesperrt – nichts übernommen.",
@@ -204,23 +206,32 @@ def _knopf(uid: str, aktion: str, text: str, klasse: str = "", extra: str = "") 
             f'<button type="submit"{attr}>{_e(text)}</button></form>')
 
 
+def _umschalter(uid: str, aktion: str, text: str, an: bool) -> str:
+    """Das Formular traegt den Zielzustand (idempotent: doppelt absenden oder ein
+    alter Tab schaltet nicht zurueck)."""
+    return _knopf(uid, aktion, text, extra=f'<input type="hidden" name="wert" '
+                                           f'value="{"aus" if an else "an"}">')
+
+
+def _zielwert(form) -> "bool | None":
+    """Was der Umschalter mitschickt; None = fehlt oder ungueltig, dann nichts aendern."""
+    return {"an": True, "aus": False}.get(str(form.get("wert") or ""))
+
+
 def _schalter(akte: dict) -> str:
     uid, teile = akte["uid"], []
     if akte["status"] in ("wartet_auf_einlass", "laeuft"):
         teile.append(_knopf(uid, "ohne_aufnahme", "Ohne Aufnahme", "gefahr"))
-        teile.append(_knopf(uid, "will_zusammenfassung",
-                            "Will Zusammenfassung: " + ("ja" if akte["will_zusammenfassung"]
-                                                         else "nein")))
+        an = bool(akte["will_zusammenfassung"])
+        teile.append(_umschalter(uid, "will_zusammenfassung",
+                                 "Will Zusammenfassung: " + ("ja" if an else "nein"), an))
     if akte["status"] in ("geplant", "kein_link"):
-        teile.append(_knopf(uid, "kein_bot", "Kein Bot: " + ("an" if akte["kein_bot"]
-                                                             else "aus")))
+        an = bool(akte["kein_bot"])
+        teile.append(_umschalter(uid, "kein_bot", "Kein Bot: " + ("an" if an else "aus"), an))
     if akte["status"] in _SCHALTER_STATUS:
-        # Das Formular traegt den Zielzustand (idempotent: doppelt absenden
-        # oder ein alter Tab schaltet nicht zurueck).
         an = bool(akte["bildschirm_auswerten"])
-        teile.append(_knopf(uid, "bildschirm", "Bildschirm auswerten: " + ("an" if an else "aus"),
-                            extra=f'<input type="hidden" name="wert" '
-                                  f'value="{"aus" if an else "an"}">'))
+        teile.append(_umschalter(uid, "bildschirm",
+                                 "Bildschirm auswerten: " + ("an" if an else "aus"), an))
     return f'<div class="termin-aktionen">{"".join(teile)}</div>' if teile else ""
 
 
@@ -598,12 +609,21 @@ def _aktion(uid: str, form) -> str:
         termin_akte.aufnahme_beenden(uid, "Kunde hat abgelehnt")
         return "aufnahme_beendet"
     elif aktion == "will_zusammenfassung":
-        server._q("update termin_akten set will_zusammenfassung = not will_zusammenfassung, "
-                  "geaendert_am = now() where uid = %s returning uid", (uid,))
+        ziel = _zielwert(form)
+        if ziel is None:
+            return "zusammenfassung_wert"
+        server._q("update termin_akten set will_zusammenfassung = %s, "
+                  "geaendert_am = now() where uid = %s returning uid", (ziel, uid))
     elif aktion == "kein_bot":
-        if not server._q("update termin_akten set kein_bot = not kein_bot, "
+        ziel = _zielwert(form)
+        if ziel is None:
+            # Nach dem Start hilft auch ein neuer Klick nicht: dann sagt das der Hinweis.
+            offen = server._q("select 1 from termin_akten where uid = %s "
+                              "and status in ('geplant', 'kein_link')", (uid,))
+            return "kein_bot_wert" if offen else "kein_bot_gesperrt"
+        if not server._q("update termin_akten set kein_bot = %s, "
                          "geaendert_am = now() where uid = %s "
-                         "and status in ('geplant', 'kein_link') returning uid", (uid,)):
+                         "and status in ('geplant', 'kein_link') returning uid", (ziel, uid)):
             return "kein_bot_gesperrt"
     elif aktion in ("vorschlag_uebernehmen", "vorschlag_verwerfen"):
         uebernehmen = aktion == "vorschlag_uebernehmen"
@@ -628,7 +648,7 @@ def _aktion(uid: str, form) -> str:
                 _zurueck(vid)
                 return fehler
     elif aktion == "bildschirm":
-        ziel = {"an": True, "aus": False}.get(str(form.get("wert") or ""))
+        ziel = _zielwert(form)
         if ziel is None:
             return "bildschirm_wert"
         z = server._q("select plattform from termin_akten where uid = %s", (uid,))

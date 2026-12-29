@@ -301,21 +301,45 @@ def test_ohne_aufnahme_vexa_weg_trotzdem_status(fake):
     assert _mit() is None and fake.aufrufe == []
 
 
-def test_will_zusammenfassung_schaltet_um():
-    _akte("u1", status="laeuft")
-    assert _zeile()["will_zusammenfassung"] is False
-    _post("u1", "will_zusammenfassung")
-    assert _zeile()["will_zusammenfassung"] is True
-    _post("u1", "will_zusammenfassung")
-    assert _zeile()["will_zusammenfassung"] is False
+@pytest.mark.parametrize("aktion, status", [("kein_bot", "geplant"), ("kein_bot", "kein_link"),
+                                            ("will_zusammenfassung", "laeuft")])
+def test_kein_bot_und_zusammenfassung_setzen_den_zielwert(aktion, status):
+    """Reisst die Verbindung ab, schickt der Browser den POST selbst noch einmal."""
+    _akte("u1", status=status)
+    for wert, soll in (("an", True), ("aus", False)):
+        for _ in range(2):
+            assert _hinweis(_post("u1", aktion, wert=wert)) == ""
+            assert _zeile()[aktion] is soll
 
 
-def test_kein_bot_vor_dem_termin_aenderbar():
-    _akte("u1", status="geplant")
-    _post("u1", "kein_bot")
-    assert _zeile()["kein_bot"] is True
-    _post("u1", "kein_bot")
-    assert _zeile()["kein_bot"] is False
+@pytest.mark.parametrize("vorher", [True, False])
+@pytest.mark.parametrize("wert", [None, "", "toggle", "AN"])
+@pytest.mark.parametrize("aktion, status", [("kein_bot", "geplant"), ("will_zusammenfassung", "laeuft")])
+def test_ohne_gueltigen_zielwert_aendert_sich_nichts(aktion, status, wert, vorher):
+    """So schickt ein Blatt ab, das noch von vor dem Zielwert offen steht."""
+    _akte("u1", status=status, **{aktion: vorher})
+    stand = _zeile()
+    a = _post("u1", aktion, **({} if wert is None else {"wert": wert}))
+    assert a.status_code == 303 and "nichts geändert" in _hinweis(a)
+    assert _zeile() == stand
+
+
+@pytest.mark.parametrize("aktion, status, text", [
+    ("kein_bot", "geplant", {False: "Kein Bot: aus", True: "Kein Bot: an"}),
+    ("will_zusammenfassung", "laeuft", {False: "Will Zusammenfassung: nein", True: "Will Zusammenfassung: ja"})])
+def test_knopf_traegt_den_anderen_zustand(aktion, status, text):
+    for jetzt, ziel in ((False, "an"), (True, "aus")):
+        _akte(f"u-{ziel}", status=status, **{aktion: jetzt})
+        assert (f'<input type="hidden" name="aktion" value="{aktion}">'
+                f'<input type="hidden" name="wert" value="{ziel}">'
+                f'<button type="submit">{text[jetzt]}</button>') in _get(_pfad(f"u-{ziel}")).text
+
+
+def test_kein_bot_mit_zielwert_nach_start_gesperrt():
+    for status in ("wartet_auf_einlass", "laeuft", "fertig"):
+        _akte(f"u-{status}", status=status)
+        assert "nicht mehr" in _hinweis(_post(f"u-{status}", "kein_bot", wert="an"))
+        assert _zeile(f"u-{status}")["kein_bot"] is False
 
 
 def test_kein_bot_nach_start_nicht_aenderbar():
