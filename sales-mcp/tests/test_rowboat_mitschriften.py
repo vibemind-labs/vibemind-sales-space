@@ -545,6 +545,18 @@ def test_loeschantrag_waehrend_des_laufs(kurs, monkeypatch):
     assert _lauf() == 1 and set(_zeilen()) == {b}
 
 
+def test_vermerk_waehrend_des_laufs_gilt_sofort(kurs, monkeypatch):
+    """Nur der Vermerk, etwa von Hand eingetragen: der Lernende bleibt derselbe."""
+    _, a, b = kurs
+
+    def pruefen(uid):
+        if uid == "a@x":
+            server._q("insert into rowboat_mitschriften_aus (mitschrift_id) values (%s) returning seit", (a,))
+        return False
+    monkeypatch.setattr(termin_akte, "hat_gesperrte", pruefen)
+    assert _lauf() == 1 and set(_zeilen()) == {b}
+
+
 def test_schreiben_wartet_auf_einen_laufenden_loeschantrag(kurs):
     """Der Antrag hat seine Zeilen schon entfernt, ist aber noch nicht bestaetigt."""
     lernend, a, b = kurs

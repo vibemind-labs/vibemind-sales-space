@@ -417,6 +417,19 @@ def test_blatt_unbekannt_ist_eine_eigene_seite(kurs):
         assert ohne.status_code == 404 and MARKE not in ohne.text and ui.KOPF_SEITE not in ohne.headers, frage
 
 
+def test_blatt_rechte(scharf, kurs):
+    adressen = [a for a in kurs[1] if "/blatt" in a]
+    lesen, kal = _anmelden("lena", "lesen"), _anmelden("kai", "kalender")
+    assert not ui._pfad_erlaubt("kalender", "/mitschriften/blatt")
+    assert len(adressen) == 2
+    for adresse in adressen:
+        a = _get(adresse, lesen)
+        assert a.status_code == 200 and a.content == kurs[1][adresse].read_bytes(), adresse
+        assert _get(adresse, kal).status_code == 403, adresse
+        ohne = _get(adresse)
+        assert ohne.status_code in (302, 303) and ohne.headers["location"].startswith("/login"), adresse
+
+
 def test_blatt_nach_dem_loeschen(kurs):
     adressen = [a for a in kurs[1] if "/blatt" in a]
     server._q("delete from termin_mitschriften")

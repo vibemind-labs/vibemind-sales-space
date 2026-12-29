@@ -88,12 +88,13 @@ def _schreiben(z: dict) -> int:
     ).encode()).hexdigest()
     if stand == z["stand"]:
         return 0
-    # Aus der Mitschrift statt nur mit Werten: inzwischen geloescht, neu in Auswertung oder mit anderem
-    # Lernenden -> nichts. `for share` wartet auf einen laufenden Loeschantrag, der ihn gerade loest.
+    # Aus der Mitschrift statt nur mit Werten: inzwischen geloescht, neu in Auswertung, vermerkt oder mit
+    # anderem Lernenden -> nichts. `for share` wartet auf einen laufenden Loeschantrag, der ihn gerade loest.
     return len(server._q(
         "insert into rowboat_mitschriften (mitschrift_id, titel, beginn, art, inhalt, handbuch, stand) "
         "select id, %s, %s, %s, %s::jsonb, %s, %s from termin_mitschriften "
         "where id = %s and auswertung_status = 'fertig' and kurs_lead_id is not distinct from %s::uuid "
+        "and not exists (select 1 from rowboat_mitschriften_aus x where x.mitschrift_id = termin_mitschriften.id) "
         "for share "
         "on conflict (mitschrift_id) do update set titel = excluded.titel, beginn = excluded.beginn, "
         "art = excluded.art, inhalt = excluded.inhalt, handbuch = excluded.handbuch, "

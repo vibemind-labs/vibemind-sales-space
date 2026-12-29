@@ -214,7 +214,8 @@ Checkliste für die Kopie der Auswertung in Rowboat (Runbook: Abschnitt „Mitsc
       `Mitschriften/<Rubrik>/`. Wer den Chat danach fragt, gibt den Inhalt der Notiz an dessen Modell.
 - [ ] **Wer löscht:** Wird die Mitschrift gelöscht (Aufnahme verwerfen, Löschantrag eines Teilnehmers), geht die Zeile
       sofort mit. Bei einer Sperre eines Teilnehmers oder des eingetragenen Lernenden entfernt sie der Taktgeber
-      `sales-termine`, höchstens rund zwei Minuten später. Die Notiz verschwindet beim nächsten Lauf von Rowboat.
+      `sales-termine`, in der Regel nach rund zwei Minuten, während einer laufenden Auswertung später.
+      Die Notiz verschwindet beim nächsten Lauf von Rowboat.
       Scheitert die Sperrprüfung, entsteht nichts Neues und Vorhandenes bleibt bis zur nächsten Prüfung.
 - [ ] **Löschantrag eines eingetragenen Lernenden, der nicht Teilnehmer war:** Die Mitschrift des Termins bleibt
       (Abschnitt „Kursmitschrift und Kurs-Handbuch“), ihre Zeile geht mit dem Antrag sofort, auch bei ausgeschaltetem
@@ -222,6 +223,8 @@ Checkliste für die Kopie der Auswertung in Rowboat (Runbook: Abschnitt „Mitsc
       Lernender gewählt ist: Die Tabelle `sales.rowboat_mitschriften_aus` merkt sich dafür nur Kennung der Mitschrift
       und Zeitpunkt, bis die Mitschrift selbst gelöscht wird. Eine Abwahl von Hand vermerkt nichts. Scheitert der
       Vermerk, meldet der Löschantrag einen Fehler, gilt als nicht vermerkt und ist zu wiederholen.
+- [ ] **Löschanträge aus der Zeit vor dieser Tabelle:** Für sie gibt es keinen Vermerk. Vor dem ersten Einschalten von
+      Hand nachtragen (Runbook, „Mitschriften in Rowboat“, Pflichtschritt „Frühere Löschanträge“).
 - [ ] **Gesperrter Lernender ohne Löschantrag:** Eine Sperre allein vermerkt nichts, sie wirkt über den Kontakt. Wird
       der Kontakt gelöscht, ohne dass ein Löschantrag vermerkt ist, stellt der Taktgeber die Mitschrift wieder bereit.
       Darum vor dem Löschen immer erst den Löschantrag vermerken.
