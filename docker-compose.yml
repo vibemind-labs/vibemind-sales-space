@@ -849,6 +849,9 @@ services:
       BETREIBER_NAME: ${BETREIBER_NAME:-}
       # Terminberichte (Mitschriften-Ablage, 14.11.2026): Ordner dieses Ladens, beschreibbar.
       MITSCHRIFTEN_PFAD: /mitschriften
+      # Fertige Mitschriften fuer Rowboat bereitstellen (rowboat_mitschriften.py): nur
+      # mit "an" und nur im Basis-Laden, vorher db/rowboat-mitschriften.sql einspielen.
+      ROWBOAT_MITSCHRIFTEN: ${ROWBOAT_MITSCHRIFTEN:-}
     volumes:
       # MITSCHRIFTEN JE LADEN (14.11.2026), wie die Medien: Vorgabe gehoert dem
       # Basis-Laden; update.sh weist andere Laeden ohne eigenen Ordner ab.

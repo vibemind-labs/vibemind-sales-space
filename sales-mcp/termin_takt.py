@@ -16,6 +16,9 @@ Alle `TERMIN_TAKT_S` Sekunden (Vorgabe 30) eine Runde, jeder Schritt mit eigenem
   7. Mitschriften-Ablage: eine fertige Mitschrift per KI einer Rubrik zuordnen
      (gleiche Pause wie 6), einen Bericht (neu) ablegen, hoechstens stuendlich
      Dateien und Buchungen abgleichen (`mitschrift_bericht.abgleichen`)
+  8. Kursmitschrift und Kurs-Handbuch
+  9. Fertige Mitschriften fuer Rowboat bereitstellen (`rowboat_mitschriften`,
+     nur mit ROWBOAT_MITSCHRIFTEN=an im Basis-Laden)
 
 Daneben laufen die Threads des schnellen Pausenwegs der Meeting-Steuerseite
 (`termin_pause.starten`: Pause/Weiter/Notbremse jede Sekunde, Live-Transkript
@@ -62,6 +65,7 @@ import mitschrift_bereinigen
 import mitschrift_bericht
 import mitschrift_einordnung
 import ollama
+import rowboat_mitschriften
 import server
 import termin_akte
 import termin_pause
@@ -1029,7 +1033,8 @@ def _kurs(jetzt: datetime) -> int:
 
 SCHRITTE = (("abgleich", _abgleichen), ("briefing", _briefing), ("bot", _bot),
             ("verfolgen", _verfolgen), ("nachloeschen", _nachloeschen),
-            ("auswerten", _auswerten), ("ablage", _ablage), ("kurs", _kurs))
+            ("auswerten", _auswerten), ("ablage", _ablage), ("kurs", _kurs),
+            ("rowboat", rowboat_mitschriften.abgleichen))
 
 
 # Stand von `ollama.auftraege()` zu Beginn der laufenden Runde (None ausserhalb einer Runde):

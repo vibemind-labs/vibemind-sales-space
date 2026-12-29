@@ -13,7 +13,8 @@
 #     werden deshalb getrennt auf sales_test eingespielt — ein neues Skript
 #     dieser Art muss hier dazu, sonst fehlen seinen Tests die Tabellen.
 #     db/video-uebergabe.sql, db/abrechnung-bruecke.sql,
-#     db/angebot-versand.sql und db/zugang-konto.sql ebenso, jeweils zweimal
+#     db/angebot-versand.sql, db/zugang-konto.sql und
+#     db/rowboat-mitschriften.sql ebenso, jeweils zweimal
 #     (Wiederholbarkeit). abrechnung-bruecke.sql braucht die Rolle
 #     abrechnung_dienst (kommt sonst mit der Abrechnung): erst wird geprueft,
 #     dass es ohne sie scheitert, dann legt CI sie NOLOGIN an.
@@ -109,6 +110,11 @@ jobs:
           for lauf in 1 2; do
             psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
               -v schema=sales_test -f db/zugang-konto.sql
+          done
+          # Fertige Mitschriften fuer Rowboat: Tabelle rowboat_mitschriften. Zweimal, wie oben.
+          for lauf in 1 2; do
+            psql "postgresql://postgres:ci@localhost:5432/postgres" -v ON_ERROR_STOP=1 \
+              -v schema=sales_test -f db/rowboat-mitschriften.sql
           done
       - name: Image bauen
         run: docker build -t sales-mcp-ci ./sales-mcp

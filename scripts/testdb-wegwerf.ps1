@@ -119,6 +119,7 @@ try {
     foreach ($mal in 1..2) { Invoke-SqlDatei 'abrechnung-bruecke.sql' @('schema=sales_test', $besitzer) }
     foreach ($mal in 1..2) { Invoke-SqlDatei 'angebot-versand.sql' @('schema=sales_test') }
     foreach ($mal in 1..2) { Invoke-SqlDatei 'zugang-konto.sql' @('schema=sales_test') }
+    foreach ($mal in 1..2) { Invoke-SqlDatei 'rowboat-mitschriften.sql' @('schema=sales_test') }
 
     & docker run --rm --name $lauf --network "container:$db" -v "${wurzel}:/repo:ro" -w /repo/sales-mcp `
         -e PYTHONDONTWRITEBYTECODE=1 -e SALES_DB_SCHEMA=sales_test -e SALES_TEST_WEGWERF_DB=1 `
