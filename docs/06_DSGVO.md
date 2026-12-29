@@ -202,6 +202,29 @@ Checkliste für die Bericht-Dateien (Runbook: Abschnitt Mitschriften-Ablage):
       gelöschter Bericht steckt wie die gelöschte Mitschrift in älteren Sicherungen, bis diese ablaufen.
 - [ ] **Logs:** nur gekürzte uid, Anzahlen und Fehlerart; keine Titel, Namen, Rubrik-Namen oder Pfade.
 
+## Mitschriften in Rowboat (gebaut 29.12.2026, Vorgabe aus)
+
+Checkliste für die Kopie der Auswertung in Rowboat (Runbook: Abschnitt „Mitschriften in Rowboat“). Sie entsteht nur mit
+`ROWBOAT_MITSCHRIFTEN=an` und nur im Basis-Laden:
+
+- [ ] **Was kopiert wird:** Titel, Beginn und Rubrik des Termins und aus der Auswertung Kurzfassung, Entscheidungen,
+      Zusagen, nächste Schritte, offene Fragen, Themen mit Zusammenfassung, Ideen und Beteiligte. **Nicht** kopiert
+      werden Transkript, Zitate, Bilder, Painpoints, Einwände und die Einschätzung der Stimmung.
+- [ ] **Wo:** erst in der Tabelle `sales.rowboat_mitschriften`, daraus holt Rowboat je Mitschrift eine Notiz unter
+      `Mitschriften/<Rubrik>/`. Wer den Chat danach fragt, gibt den Inhalt der Notiz an dessen Modell.
+- [ ] **Wer löscht:** Wird die Mitschrift gelöscht (Aufnahme verwerfen, Löschantrag eines Teilnehmers), geht die Zeile
+      sofort mit. Bei einer Sperre eines Teilnehmers oder des eingetragenen Lernenden entfernt sie der Taktgeber
+      `sales-termine`, höchstens rund zwei Minuten später. Die Notiz verschwindet beim nächsten Lauf von Rowboat.
+      Scheitert die Sperrprüfung, entsteht nichts Neues und Vorhandenes bleibt bis zur nächsten Prüfung.
+- [ ] **Löschantrag eines Lernenden, der nicht Teilnehmer war:** Der Vermerk leert `kurs_lead_id`, die Mitschrift des
+      Termins bleibt (Abschnitt „Kursmitschrift und Kurs-Handbuch“), und damit auch Zeile und Notiz. Nennt sie die
+      Person, die Aufnahme dieses Termins verwerfen; das nimmt beides mit.
+- [ ] **Eigener Handgriff beim Löschen auf Kundenwunsch:** Eigene Anmerkungen liegen in Rowboat unter
+      `Mitschriften/Anmerkungen/`. Kein Lauf ändert oder löscht sie, auch nicht, wenn die Mitschrift weg ist. Der
+      Betreiber sieht sie von Hand auf die Person durch und löscht, was sie betrifft.
+- [ ] **Sicherung:** Die Tabelle steckt in der Datenbank-Sicherung; Gelöschtes läuft dort wie die Mitschrift aus.
+- [ ] **Logs:** nur gekürzte uid, Anzahlen und Fehlerart.
+
 ## Werbe-Einwilligung (§ 7 UWG, seit 31.08.2026)
 
 Neben der DSGVO (Datenverarbeitung) gilt das UWG (Ansprache): elektronische

@@ -4307,6 +4307,65 @@ enthalten nur gekürzte uid, Anzahlen und die Art von Fehlern – keine Titel, N
   (im Schema des Ladens).
 - `Bericht uid=… fehlgeschlagen (<Fehlerart>)`: meist Rechte oder voller Datenträger; nach einer Stunde neuer Versuch.
 
+## Meeting-Mittelpunkt: Mitschriften in Rowboat (gebaut 29.12.2026, Vorgabe aus)
+
+Mit `ROWBOAT_MITSCHRIFTEN=an` stellt `sales-termine` fertige Mitschriften in der Tabelle `sales.rowboat_mitschriften`
+bereit (letzter Schritt `rowboat` im Takt, Modul `sales-mcp/rowboat_mitschriften.py`, höchstens alle zwei Minuten).
+Rowboat liest nur diese Tabelle und macht daraus Notizen. Nur im Basis-Laden: In jedem anderen Schema tut der Schritt
+nichts, und das Skript bricht ab. Was kopiert wird und wer es löscht: `docs/06_DSGVO.md`, „Mitschriften in Rowboat“.
+
+**Wann eine Zeile entsteht:** Die Auswertung ist fertig, die Rubrik gesetzt und niemand gesperrt (Teilnehmer oder
+eingetragener Lernender). `Unsortiert` zählt erst, wenn es von Hand gesetzt ist oder die Einordnung keine Versuche mehr
+hat.
+
+**Wann sie verschwindet:** bei einer Sperre, bei leerer Auswertung oder mit der Mitschrift. Eine laufende oder
+gescheiterte Neu-Auswertung lässt die letzte Fassung stehen, ebenso eine gescheiterte Sperrprüfung.
+
+**Einspielen** (eigenes Ja), als `supabase_admin`. Scheitert die Sicherung, läuft durch das `&&` auch die Änderung
+nicht. Ein zweiter Lauf ändert nichts:
+
+```bash
+mkdir -p ~/sicherung
+( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d postgres --schema=sales \
+  > ~/sicherung/sales-vor-rowboat-mitschriften-$(date +%F-%H%M%S).sql ) &&
+docker exec -i <db-container> psql -U supabase_admin -d postgres \
+  -v ON_ERROR_STOP=1 -v schema=sales < db/rowboat-mitschriften.sql
+```
+
+Das Leserecht für Rowboat vergibt dieses Skript nicht; es gehört zur Lese-Rolle von Rowboat.
+
+**Einschalten:** in der `.env` des Basis-Ladens `ROWBOAT_MITSCHRIFTEN=an` setzen, dann nur den Taktgeber neu erzeugen:
+`docker compose up -d --no-deps --force-recreate sales-termine`. Beim ersten Lauf kommen alle vorhandenen fertigen
+Mitschriften mit.
+
+**Prüfen:**
+
+- `docker logs --since 5m sales-termine | grep -iE "rowboat"`: `Runde: … rowboat=N` nennt die geänderten Zeilen. Danach
+  steht dort nichts mehr, solange sich nichts ändert.
+- Die Zahl der Zeilen passt zu den freigegebenen Mitschriften. Eine Differenz sind Gesperrte, noch nicht feststehendes
+  `Unsortiert` und Zeilen, die eine Neu-Auswertung überdauern:
+  ```sql
+  select (select count(*) from sales.rowboat_mitschriften) as bereit,
+         (select count(*) from sales.termin_mitschriften
+           where auswertung_status = 'fertig' and rubrik is not null) as fertig;
+  ```
+
+**Ausschalten:** `ROWBOAT_MITSCHRIFTEN=` leeren und `sales-termine` neu erzeugen. Dann prüft niemand mehr auf neue
+Sperren: Vorhandene Zeilen bleiben stehen, nur gelöschte Mitschriften nehmen ihre Zeile noch mit. Soll es länger aus
+bleiben, die Tabelle leeren (`delete from sales.rowboat_mitschriften;`); Rowboat entfernt die Notizen beim nächsten Lauf.
+Beim Wiedereinschalten füllt sie sich von selbst.
+
+**Bericht und Handbuch in der App:** `GET /mitschriften/blatt?kennung=<mitschrift_id>&seite=bericht|handbuch` liefert
+dieselbe Datei wie `/mitschriften/bericht` und `/mitschriften/handbuch`, mit derselben Anmeldung. Endet der User-Agent
+auf ` VibeMind-Ohne-Rahmen` und ist es kein Download, tragen Bericht, Kursmitschrift und Handbuch das Kennzeichen der
+eigenen Seiten (Klasse am `<body>`, Kopf `X-VibeMind-Seite`). Die gespeicherte Datei bleibt unverändert.
+
+**Wenn etwas hakt**
+
+- `Schritt rowboat fehlgeschlagen (UndefinedTable)`: Das Skript ist nicht eingespielt.
+- `Rowboat-Mitschrift uid=… nicht abgeglichen (<Fehlerart>)`: Prüfung oder Schreiben scheiterte nur für diese
+  Mitschrift. Ihre Zeile bleibt, wie sie ist; der nächste Lauf versucht es wieder.
+
 ## Video-Werkbank: Betrieb (seit 12.11.2026)
 
 Lange Erklärvideos (3 bis 5 Minuten) für den Laden. Der Betreiber bestellt im Chat ("Video zu Thema X") oder
