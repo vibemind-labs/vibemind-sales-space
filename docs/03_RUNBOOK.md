@@ -5853,3 +5853,34 @@ diesem Blatt.
 - **Eine Karte öffnen:** `auf=<Kennung>` in der Adresse klappt genau diese Karte auf. Gibt es sie nicht mehr, steht da
   „Diese Freigabe ist schon erledigt.“ Warten im Marketing-Pult 100 oder mehr, steht stattdessen da, dass sie gerade
   nicht zu sehen ist.
+
+### Termine in Rowboat
+
+Rowboats Seite „Meetings“ zeigt oben die kommenden Termine mit dem Stand des Mitschrift-Bots und öffnet Akte oder
+Steuerseite als Blatt aus Sales. Den Bot steuern nur die Knöpfe auf diesem Blatt.
+
+- **Schalter:** `ROWBOAT_MEETINGS` in der App. In Sales gibt es keinen; die Liste ist immer da, hinter derselben
+  Anmeldung wie `/termine`.
+- **Die Liste:** `GET /termine/kommende.json` nennt Kennung, Titel, Beginn, Ende, Stand und Ziel, sortiert nach Beginn.
+  Dabei sind Termine mit Akte, heute und die nächsten drei Tage, solange sie weder abgesagt noch zu Ende sind. Ist der
+  Bot im Raum oder wartet er auf Einlass, bleibt der Termin immer in der Liste, auch über das geplante Ende hinaus und
+  nach einer Absage. Es kommen höchstens 50, `gesamt` zählt alle; `unvollstaendig: true` heißt, dass welche fehlen.
+- **Gespeichert wird nichts.** Die App reicht die Liste nur durch. Rowboat bekommt weder Ziel noch Meeting-Link.
+- **Fällt die Datenbank aus,** kommt 5xx, nie eine leere Liste.
+
+| Stand | in Rowboat | heißt |
+|---|---|---|
+| `laeuft` | Aufnahme läuft | auch solange eine Pause, ein „Weiter“ oder die Notbremse noch nicht bestätigt ist |
+| `pausiert` | Aufnahme pausiert | der Bot hat die Pause bestätigt |
+| `wartet` | Bot wartet auf Einlass | jemand muss ihn ins Meeting lassen |
+| `kommt` | Bot kommt | geplant; er kommt etwa eine Minute vor Beginn |
+| `ohne-bot` | ohne Bot | „Kein Bot“ gewählt, oder ein Teilnehmer ist gesperrt |
+| `kein-link` | kein Meeting-Link | im Termin steht kein Link, dem der Bot folgen könnte |
+| `ohne-aufnahme` | ohne Aufnahme | der Bot war nicht da oder wurde weggeschickt; der Grund steht in der Akte |
+| `beendet` | Aufnahme beendet | die Mitschrift ist abgeholt, oder die Notbremse ist bestätigt |
+| `pruefen` | bitte nachsehen | siehe unten |
+
+**„Bitte nachsehen“** hat vier Gründe: Der Bot ist gescheitert (Grund in der Akte). Eine Pause, ein „Weiter“ oder die
+Notbremse wurde nicht rechtzeitig bestätigt (Steuerseite öffnen). Der Termin hat vor mehr als zwei Minuten begonnen,
+und der Bot ist nicht unterwegs (läuft `sales-termine`?). Oder die Sperrprüfung ist gescheitert; dann steht im
+Protokoll von `sales-ui` „Termine-Liste: Sperrpruefung … gescheitert“.
