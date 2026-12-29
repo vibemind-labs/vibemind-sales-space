@@ -4337,34 +4337,32 @@ docker exec -i <db-container> psql -U supabase_admin -d postgres \
 
 Das Leserecht für Rowboat vergibt dieses Skript nicht; es gehört zur Lese-Rolle von Rowboat.
 
-**Frühere Löschanträge** (Pflicht, wenn Skript und neuer Code laufen, vor dem Einschalten): Ein früherer Löschantrag
-eines Lernenden, der nicht Teilnehmer war, hat die Zuordnung gelöst, ohne einen Vermerk zu hinterlassen. Ohne diesen
-Schritt käme seine Mitschrift nach Rowboat. (a) und (b) lesen nur.
+**Frühere Löschanträge** (Pflicht, wenn Skript und neuer Code laufen, vor dem Einschalten): Der Löschantrag eines
+Lernenden, der nicht Teilnehmer war, löste früher die Zuordnung ohne Vermerk; seine Mitschrift käme sonst nach Rowboat.
 
-(a) Zahl der Kontakte mit Löschantrag:
+(a) Kontakte mit Löschantrag:
 
 ```sql
-select count(*) from sales.leads where jsonb_typeof(enrichment -> '_loeschantrag') = 'object';
+select id, left(enrichment -> '_loeschantrag' ->> 'am', 10) as antrag
+  from sales.leads where jsonb_typeof(enrichment -> '_loeschantrag') = 'object' order by 2;
 ```
 
-(b) Kurs-Mitschriften ohne Lernenden und ohne Vermerk:
+**Regel:** Zeigt (a) mindestens einen Kontakt, wurde je ein Kontakt nach einem Antrag gelöscht oder ist das unklar, dann
+(b) ganz durchsehen. Sonst ist der Schritt erledigt. Einträge in `compliance.sperrliste` mit der Quelle
+`sales:loeschantrag` weisen auf einen Antrag hin. Null Treffer beweisen nichts: Ein schon aktiver Eintrag behält seine
+alte Quelle.
+
+(b) Alle fertigen Mitschriften ohne Vermerk; offene oder gescheiterte Auswertungen vorher abschließen:
 
 ```sql
-select m.id as kennung, a.beginn, a.titel
+select m.id as kennung, a.beginn, m.rubrik, m.kurs_lead_id is not null as lernender
   from sales.termin_mitschriften m join sales.termin_akten a on a.uid = m.uid
- where lower(m.rubrik) = 'kurse' and m.kurs_lead_id is null
+ where m.auswertung_status = 'fertig'
    and not exists (select 1 from sales.rowboat_mitschriften_aus x where x.mitschrift_id = m.id)
  order by a.beginn;
 ```
 
-Zeigt (a) null und ist auch kein Kontakt nach einem Löschantrag schon ganz gelöscht worden, ist der Schritt erledigt.
-Ganz gelöschte Kontakte findet (a) nicht mehr. Ein Anhaltspunkt ist die Verbotsliste
-(`select count(*) from compliance.sperrliste where quelle = 'sales:loeschantrag';`), sie kennt aber nur Kontakte mit
-Adresse oder Nummer. Gab es solche Löschungen oder ist es unklar, die Liste aus (b) von Hand durchsehen.
-
-Welcher Lernende eingetragen war, steht nirgends mehr: Im Zweifel eintragen, dann fehlt nur die Notiz. (b) zeigt nicht,
-was nach dem Antrag aus „Kurse“ verschoben wurde oder einen neuen Lernenden bekam; dafür die Bedingung auf Rubrik oder
-Lernenden weglassen. Betroffene Kennungen eintragen (ein zweiter Lauf ändert nichts):
+Den Bericht jeweils in Sales ansehen, im Zweifel eintragen (dann fehlt nur die Notiz):
 
 ```sql
 insert into sales.rowboat_mitschriften_aus (mitschrift_id)
@@ -4372,6 +4370,8 @@ select id from sales.termin_mitschriften
  where id = any (array['<kennung>', '<kennung>']::uuid[])
 on conflict do nothing;
 ```
+
+Die gemeldete Zahl (`INSERT 0 N`) muss der Zahl der Kennungen entsprechen; eine vertippte fällt sonst still weg.
 
 **Einschalten** (erst nach „Frühere Löschanträge“): in der `.env` des Basis-Ladens `ROWBOAT_MITSCHRIFTEN=an` setzen, dann
 nur den Taktgeber neu erzeugen: `docker compose up -d --no-deps --force-recreate sales-termine`. Beim ersten Lauf kommen
