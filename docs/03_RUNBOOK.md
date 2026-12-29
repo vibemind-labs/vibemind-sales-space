@@ -5862,9 +5862,11 @@ Steuerseite als Blatt aus Sales. Den Bot steuern nur die Knöpfe auf diesem Blat
 - **Schalter:** `ROWBOAT_MEETINGS` in der App. In Sales gibt es keinen; die Liste ist immer da, hinter derselben
   Anmeldung wie `/termine`.
 - **Die Liste:** `GET /termine/kommende.json` nennt Kennung, Titel, Beginn, Ende, Stand und Ziel, sortiert nach Beginn.
-  Dabei sind Termine mit Akte, heute und die nächsten drei Tage, solange sie weder abgesagt noch zu Ende sind. Ist der
-  Bot im Raum oder wartet er auf Einlass, bleibt der Termin immer in der Liste, auch über das geplante Ende hinaus und
-  nach einer Absage. Es kommen höchstens 50, `gesamt` zählt alle; `unvollstaendig: true` heißt, dass welche fehlen.
+  Dabei sind Termine mit Akte, die bis zum Ende des dritten Tages nach heute beginnen, solange sie weder abgesagt noch
+  zu Ende sind; auch früher begonnene, etwa gestern oder vor einer Stunde. Ist der Bot im Raum oder wartet er auf
+  Einlass, bleibt der Termin immer in der Liste, auch über das geplante Ende hinaus und nach einer Absage. Es kommen
+  höchstens 50, `gesamt` zählt alle; `unvollstaendig: true` heißt, dass welche fehlen. Wer gerade aufgenommen wird, fehlt
+  nie.
 - **Gespeichert wird nichts.** Die App reicht die Liste nur durch. Rowboat bekommt weder Ziel noch Meeting-Link.
 - **Fällt die Datenbank aus,** kommt 5xx, nie eine leere Liste.
 
@@ -5882,5 +5884,6 @@ Steuerseite als Blatt aus Sales. Den Bot steuern nur die Knöpfe auf diesem Blat
 
 **„Bitte nachsehen“** hat vier Gründe: Der Bot ist gescheitert (Grund in der Akte). Eine Pause, ein „Weiter“ oder die
 Notbremse wurde nicht rechtzeitig bestätigt (Steuerseite öffnen). Der Termin hat vor mehr als zwei Minuten begonnen,
-und der Bot ist nicht unterwegs (läuft `sales-termine`?). Oder die Sperrprüfung ist gescheitert; dann steht im
-Protokoll von `sales-ui` „Termine-Liste: Sperrpruefung … gescheitert“.
+und der Bot ist nicht unterwegs (läuft `sales-termine`?). Oder die Sperrprüfung ist gescheitert oder war nach 6 Sekunden
+für alle Termine zusammen nicht fertig; dann steht im Protokoll von `sales-ui` „Termine-Liste: Sperrpruefung …
+gescheitert“, mit der Zahl der nicht mehr gefragten.

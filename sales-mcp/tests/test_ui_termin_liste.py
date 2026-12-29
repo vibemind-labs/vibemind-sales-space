@@ -5,6 +5,7 @@ nicht beteiligt."""
 import logging
 import os
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
@@ -195,17 +196,50 @@ def test_gescheiterte_sperrpruefung_trifft_nur_den_einen(leer, monkeypatch, capl
     assert not [w for w in ("geheim", "Vertraulich", "kaputt") if w in caplog.text]
 
 
-def test_ohne_verbindung_wartet_nur_die_erste_pruefung(leer, monkeypatch):
+def _warnung(caplog):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("Termine-Liste")]
+
+
+def test_ohne_verbindung_wartet_nur_die_erste_pruefung(leer, monkeypatch, caplog):
     """Jede weitere wartete sonst wieder die volle Frist auf eine freie Verbindung."""
     gefragt = []
 
     def pruefen(uid):
         gefragt.append(uid)
-        raise PoolTimeout("x")
+        raise PoolTimeout("geheim")
     monkeypatch.setattr(termin_akte, "hat_gesperrte", pruefen)
     for uid in "abc":
         _akte(uid)
-    assert [e["stand"] for e in _liste()["eintraege"]] == ["pruefen"] * 3 and len(gefragt) == 1
+    assert [e["stand"] for e in _liste()["eintraege"]] == ["pruefen"] * 3 and gefragt == ["a"]
+    assert _warnung(caplog) == ["Termine-Liste: Sperrpruefung 1-mal gescheitert (PoolTimeout), 2-mal nicht mehr gefragt"]
+
+
+def test_gesamtfrist_der_sperrpruefungen(leer, monkeypatch, caplog):
+    """Die zweite Frage haengt (Datenbank oder Verbindung): die Liste kommt trotzdem,
+    und nach der Frist wird niemand mehr gefragt."""
+    gefragt, weiter = [], threading.Event()
+
+    def pruefen(uid):
+        gefragt.append(uid)
+        if uid == "b":
+            weiter.wait(20)
+        return False
+    monkeypatch.setattr(termin_akte, "hat_gesperrte", pruefen)
+    monkeypatch.setattr(ui_termin_liste, "GESAMTFRIST_S", 0.2)
+    for uid in "abcd":
+        _akte(uid)
+    _akte("ohne", kein_bot=True)
+    try:
+        assert [e["stand"] for e in _liste()["eintraege"]] == [
+            "kommt", "pruefen", "pruefen", "pruefen", "ohne-bot"]
+        assert _warnung(caplog) == [
+            "Termine-Liste: Sperrpruefung 1-mal gescheitert (Gesamtfrist), 2-mal nicht mehr gefragt"]
+    finally:
+        weiter.set()
+        for t in threading.enumerate():
+            if t.name == ui_termin_liste.FADEN:
+                t.join(20)
+    assert gefragt == ["a", "b"]
 
 
 # --- Auswahl -------------------------------------------------------------------
@@ -248,6 +282,18 @@ def test_ab_51_terminen_fehlt_etwas(leer):
     daten = _liste()
     assert (len(daten["eintraege"]), daten["gesamt"], daten["unvollstaendig"]) == (50, 51, True)
     assert _uids() == [f"t{n:02}" for n in range(50)]
+
+
+def test_wer_aufgenommen_wird_faellt_nie_heraus(leer):
+    for n in range(50):
+        _akte(f"t{n:02}", beginn=JETZT + n * MINUTE)
+    spaet = {"beginn": JETZT + 5 * STUNDE}
+    _akte("laeuft", status="laeuft", **spaet)
+    daten = _liste()
+    assert (len(daten["eintraege"]), daten["gesamt"], daten["unvollstaendig"]) == (50, 51, True)
+    assert _uids() == [*(f"t{n:02}" for n in range(49)), "laeuft"]
+    _akte("wartet", status="wartet_auf_einlass", **spaet)
+    assert _uids() == [*(f"t{n:02}" for n in range(48)), "laeuft", "wartet"]
 
 
 # --- Form ------------------------------------------------------------------------

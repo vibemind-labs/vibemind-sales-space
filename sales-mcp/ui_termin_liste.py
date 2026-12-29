@@ -9,6 +9,7 @@ importiert."""
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from datetime import datetime, time, timedelta, timezone
 
@@ -31,6 +32,9 @@ TAGE = 4                                # heute und die naechsten drei
 IN_AUFNAHME = termin_akte.WUNSCH_STATUS
 # So lange nach dem Beginn darf der Bot noch fehlen, danach stimmt etwas nicht.
 BOT_FRIST = timedelta(minutes=2)
+# Fuer alle Sperrpruefungen zusammen: die App wartet 15 s auf die Antwort.
+GESAMTFRIST_S = 6
+FADEN = "termine-sperrpruefung"
 # Nie aendern: daran erkennt die App einen Termin wieder.
 NAMENSRAUM = uuid.UUID("baa3f9d2-192f-4edc-a90c-9a42467b3959")
 _STAND_ZUSTAND = {"pausiert": "pausiert", "notbremse": "beendet", "nicht_bestaetigt": "pruefen",
@@ -47,7 +51,12 @@ def kennung(uid: str) -> str:
 
 def stand_aus(zeile: dict, jetzt: datetime, gesperrt: bool) -> str:
     """Ein Wort fuer Rowboat. Eine noch nicht bestaetigte Pause heisst weiter
-    "laeuft": bis der Bot sie bestaetigt, nimmt er auf."""
+    "laeuft": bis der Bot sie bestaetigt, nimmt er auf.
+
+    "kommt" ist etwas grosszuegiger als der Taktgeber (termin_takt._bot): der verlangt auch
+    einen Link und leere Vexa-Kennungen. Hier bewusst nicht geprueft: Kennungen eines alten
+    Bots raeumt er noch weg, danach kann der Bot kommen. Kommt er nicht, steht zwei Minuten
+    nach Beginn "pruefen" da."""
     status = zeile["status"]
     if status in IN_AUFNAHME:
         return _STAND_ZUSTAND.get(zustand(zeile, jetzt), _STAND_STATUS[status])
@@ -61,31 +70,57 @@ def stand_aus(zeile: dict, jetzt: datetime, gesperrt: bool) -> str:
 def _zeilen(jetzt: datetime) -> list[dict]:
     zone = kalender_sicht._zone()
     grenze = datetime.combine(jetzt.astimezone(zone).date() + timedelta(days=TAGE), time(), zone)
-    return server._q(
+    # In Aufnahme zuerst, damit die Obergrenze nie einen davon abschneidet.
+    zeilen = server._q(
         f"select a.uid, a.titel, a.thema, a.beginn, a.ende, a.kein_bot, {ZUSTAND_SPALTEN}, "
         "count(*) over () as gesamt from termin_akten a "
         "where a.status = any(%s) or (a.abgesagt_am is null and a.ende > %s and a.beginn < %s) "
-        "order by a.beginn, a.uid limit %s",
-        (list(IN_AUFNAHME), jetzt, grenze, EINTRAEGE_MAX))
+        "order by (a.status = any(%s)) desc, a.beginn, a.uid limit %s",
+        (list(IN_AUFNAHME), jetzt, grenze, list(IN_AUFNAHME), EINTRAEGE_MAX))
+    return sorted(zeilen, key=lambda z: (z["beginn"], z["uid"]))
+
+
+def _gesperrte(uids: list[str]) -> dict[str, bool]:
+    """Die Antworten der Sperrpruefung, soweit sie binnen `GESAMTFRIST_S` kamen; eine
+    gescheiterte trifft nur ihren Termin. In einem eigenen Thread, denn schon die erste
+    Frage kann laenger auf eine freie Verbindung warten, und abbrechen laesst sie sich
+    nicht: er bringt nur sie zu Ende. Ohne freie Verbindung wird nicht weitergefragt."""
+    if not uids:
+        return {}
+    antworten: dict[str, bool | str] = {}       # str = warum es keine gibt
+    schluss = threading.Event()
+
+    def fragen():
+        for uid in uids:
+            if schluss.is_set():
+                return
+            antworten[uid] = "Gesamtfrist"      # gilt, falls die Antwort zu spaet kommt
+            try:
+                antworten[uid] = termin_akte.hat_gesperrte(uid)
+            except Exception as f:  # noqa: BLE001 - ein Termin darf die uebrigen nie mitreissen
+                antworten[uid] = type(f).__name__
+                if isinstance(f, PoolTimeout):
+                    return
+
+    faden = threading.Thread(target=fragen, name=FADEN, daemon=True)
+    faden.start()
+    faden.join(GESAMTFRIST_S)
+    schluss.set()
+    stand = dict(antworten)
+    fehler = [a for a in stand.values() if isinstance(a, str)]
+    ungefragt = len(uids) - len(stand)
+    if fehler or ungefragt:
+        LOG.warning("Termine-Liste: Sperrpruefung %d-mal gescheitert (%s), %d-mal nicht mehr gefragt",
+                    len(fehler), ", ".join(sorted(set(fehler))) or "-", ungefragt)
+    return {uid: a for uid, a in stand.items() if not isinstance(a, str)}
 
 
 def _staende(zeilen: list[dict], jetzt: datetime) -> list[str]:
-    """Scheitert die Sperrpruefung eines Termins, steht er auf "pruefen"; die uebrigen
-    bleiben. Ohne freie Verbindung wird nicht weitergefragt: jede Frage wartete von neuem."""
-    staende, fehler, ohne_verbindung = [], [], False
-    for z in zeilen:
-        gesperrt = False
-        if z["status"] == "geplant" and not z["kein_bot"]:
-            try:
-                gesperrt = None if ohne_verbindung else termin_akte.hat_gesperrte(z["uid"])
-            except Exception as f:  # noqa: BLE001 - ein Termin darf die uebrigen nie mitreissen
-                gesperrt, ohne_verbindung = None, isinstance(f, PoolTimeout)
-                fehler.append(type(f).__name__)
-        staende.append("pruefen" if gesperrt is None else stand_aus(z, jetzt, gesperrt))
-    if fehler:
-        LOG.warning("Termine-Liste: Sperrpruefung %d-mal gescheitert (%s)",
-                    len(fehler), ", ".join(sorted(set(fehler))))
-    return staende
+    """Ohne Antwort der Sperrpruefung steht ein Termin auf "pruefen"."""
+    fraglich = [z["uid"] for z in zeilen if z["status"] == "geplant" and not z["kein_bot"]]
+    gesperrt = _gesperrte(fraglich)
+    return ["pruefen" if z["uid"] in fraglich and z["uid"] not in gesperrt
+            else stand_aus(z, jetzt, gesperrt.get(z["uid"], False)) for z in zeilen]
 
 
 def liste(jetzt: datetime) -> dict:
