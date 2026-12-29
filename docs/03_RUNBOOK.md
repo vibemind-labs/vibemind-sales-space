@@ -4403,6 +4403,8 @@ Löschantrag die Notizen der betroffenen Termine in Rowboat unter `Mitschriften/
 2. Die Tabelle leeren: `delete from sales.rowboat_mitschriften;`. `sales.rowboat_mitschriften_aus` nie leeren.
 3. Einen Lauf abwarten (höchstens rund zehn Minuten) und nachsehen, dass unter `Mitschriften/` außer in `Anmerkungen/`
    keine Notizen mehr liegen. Bis dahin `sales-termine` nicht noch einmal erzeugen, sonst füllt er die Tabelle wieder.
+   Waren es mehr als 20 Notizen, hält danach der Wissens-Spiegel zum PC an: dort denselben Handgriff ausführen, den das
+   README des Notizen-Laufs nennt (Abschnitt „Mitschriften“).
 4. In der `.env` `ROWBOAT_MITSCHRIFTEN=` leeren. Der Taktgeber steht schon auf aus.
 
 Den Taktgeber dafür nicht anhalten: Solange er steht, kommt kein Bot in einen Termin, und Pause und Notbremse einer
