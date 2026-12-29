@@ -549,6 +549,14 @@ def _seiten_koepfe() -> dict[str, str]:
     return {KOPF_SEITE: "ohne-rahmen"} if _OHNE_RAHMEN.get() else {}
 
 
+def _datei_ohne_rahmen(inhalt: bytes) -> tuple[bytes, dict[str, str]]:
+    """Eine gespeicherte HTML-Datei zum Ausliefern und ihre Koepfe: fuer das Blatt der App mit
+    demselben Kennzeichen wie eine eigene Seite, sonst unveraendert."""
+    if not _OHNE_RAHMEN.get():
+        return inhalt, {}
+    return inhalt.replace(b"<body>", f"<body{_KLASSE_OHNE_RAHMEN}>".encode(), 1), _seiten_koepfe()
+
+
 class HostWache:
     """Nur die erlaubten Host-Header werden bedient; jede Antwort bekommt die
     Schutz-Koepfe. Pure-ASGI, damit die Pruefung VOR jeder Route laeuft."""

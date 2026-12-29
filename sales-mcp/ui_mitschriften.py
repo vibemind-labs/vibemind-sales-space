@@ -2,10 +2,11 @@
 
 `GET /mitschriften[?rubrik=]` zeigt die Reiter mit Anzahl und die Liste (neueste
 zuerst); `GET /mitschriften/bericht?uid=[&download=1]` liefert die HTML-Datei aus
-(nur angemeldet, mit eigener strenger CSP); `POST /mitschriften/verschieben`
-legt eine Mitschrift von Hand in eine (auch neue) Rubrik. Die uid steht als
-Query-/Formularwert (sie kann `@` oder `/` enthalten). Fremdtexte gehen ueber
-html.escape. Logs: nur gekuerzte uid und Fehlerart."""
+(nur angemeldet, mit eigener strenger CSP); `GET /mitschriften/blatt?kennung=&seite=`
+liefert Bericht oder Handbuch zur Kennung aus `rowboat_mitschriften` (fuer die App);
+`POST /mitschriften/verschieben` legt eine Mitschrift von Hand in eine (auch neue)
+Rubrik. Die uid steht als Query-/Formularwert (sie kann `@` oder `/` enthalten).
+Fremdtexte gehen ueber html.escape. Logs: nur gekuerzte uid und Fehlerart."""
 from __future__ import annotations
 
 import json
@@ -17,6 +18,7 @@ from urllib.parse import quote
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 
+import kurs_handbuch
 import kurs_mitschrift
 import mitschrift_bericht as mb
 import server
@@ -178,12 +180,7 @@ def routen(ui) -> list:
                         headers={"cache-control": "no-cache",
                                  "X-Content-Type-Options": "nosniff"})
 
-    @ui._gesichert_seite
-    async def bericht(request):
-        uid = str(request.query_params.get("uid") or "")
-        zeile = server._q("select bericht_pfad from termin_mitschriften where uid = %s",
-                          (uid,)) if uid else []
-        rel = zeile[0]["bericht_pfad"] if zeile else None
+    def _bericht_antwort(uid: str, rel: str | None, download: bool = False):
         ziel = mb.sicherer_pfad(rel) if rel else None
         inhalt = None
         if ziel is not None:
@@ -195,9 +192,35 @@ def routen(ui) -> list:
             return ui._fehlerseite(404, "Nicht gefunden",
                                    "Zu dieser Mitschrift gibt es keinen Bericht (mehr).")
         koepfe = {"Cache-Control": "private, no-store", "Content-Security-Policy": BERICHT_CSP}
-        if request.query_params.get("download"):
+        if download:
             koepfe["Content-Disposition"] = f'attachment; filename="{ziel.name}"'
+        else:
+            inhalt, kennzeichen = ui._datei_ohne_rahmen(inhalt)
+            koepfe.update(kennzeichen)
         return Response(inhalt, media_type="text/html; charset=utf-8", headers=koepfe)
+
+    @ui._gesichert_seite
+    async def bericht(request):
+        uid = str(request.query_params.get("uid") or "")
+        zeile = server._q("select bericht_pfad from termin_mitschriften where uid = %s",
+                          (uid,)) if uid else []
+        return _bericht_antwort(uid, zeile[0]["bericht_pfad"] if zeile else None,
+                                bool(request.query_params.get("download")))
+
+    @ui._gesichert_seite
+    async def blatt(request):
+        kennung = kurs_handbuch.gueltige_id(request.query_params.get("kennung"))
+        art = request.query_params.get("seite")
+        if art not in ("bericht", "handbuch"):
+            return ui._fehlerseite(404, "Nicht gefunden", "Diese Seite gibt es nicht.")
+        zeile = server._q("select uid, bericht_pfad, kurs_lead_id from termin_mitschriften "
+                          "where id = %s", (kennung,)) if kennung else []
+        if not zeile:
+            return ui._fehlerseite(404, "Nicht gefunden", "Diese Mitschrift gibt es nicht (mehr).")
+        z = zeile[0]
+        if art == "bericht":
+            return _bericht_antwort(z["uid"], z["bericht_pfad"])
+        return ui_kurs.handbuch_antwort(ui, str(z["kurs_lead_id"]) if z["kurs_lead_id"] else None)
 
     @ui._gesichert_seite
     async def verschieben(request):
@@ -234,6 +257,7 @@ def routen(ui) -> list:
 
     return [Route("/mitschriften", seite, methods=["GET"]),
             Route("/mitschriften/bericht", bericht, methods=["GET"]),
+            Route("/mitschriften/blatt", blatt, methods=["GET"]),
             Route("/mitschriften/verschieben", verschieben, methods=["POST"]),
             Route("/mitschriften/ziehen.js", skript, methods=["GET"]),
             *ui_kurs.routen(ui, _leiste)]

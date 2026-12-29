@@ -190,6 +190,34 @@ def _datei_lesen(rel: str | None, kennung: str):
         return None
 
 
+def _datei(ui, inhalt, medientyp, name, download):
+    koepfe = {"Cache-Control": "private, no-store", "Content-Security-Policy": DATEI_CSP,
+              "X-Content-Type-Options": "nosniff"}
+    if download:
+        koepfe["Content-Disposition"] = f'attachment; filename="{name}"'
+    elif medientyp.startswith("text/html"):
+        inhalt, kennzeichen = ui._datei_ohne_rahmen(inhalt)
+        koepfe.update(kennzeichen)
+    return Response(inhalt, media_type=medientyp, headers=koepfe)
+
+
+def _handbuch_zeile(lead: str | None) -> dict | None:
+    z = server._q("select pfad, pdf, stand_am from kurs_handbuch where lead_id = %s",
+                  (lead,)) if lead else []
+    return z[0] if z else None
+
+
+def handbuch_antwort(ui, lead: str | None, download: bool = False):
+    """Das abgelegte Handbuch eines Lernenden (gueltige Kennung oder None) oder die 404-Seite."""
+    z = _handbuch_zeile(lead)
+    inhalt = _datei_lesen(z["pfad"] if z else None, f"lead={(lead or '')[:8]}")
+    if inhalt is None:
+        return ui._fehlerseite(404, "Nicht gefunden",
+                               "Zu diesem Lernenden gibt es kein Handbuch (mehr).")
+    return _datei(ui, inhalt, "text/html; charset=utf-8",
+                  f"Kurs-Handbuch_{_iso_tag(z['stand_am'])}.html", download)
+
+
 def routen(ui, leiste) -> list:
     """`leiste(aktiv)` liefert die Reiterleiste der Mitschriften-Seite."""
 
@@ -207,13 +235,6 @@ def routen(ui, leiste) -> list:
 
     def _nicht_gefunden(text="Das gibt es nicht (mehr)."):
         return ui._fehlerseite(404, "Nicht gefunden", text)
-
-    def _datei(inhalt, medientyp, name, download):
-        koepfe = {"Cache-Control": "private, no-store", "Content-Security-Policy": DATEI_CSP,
-                  "X-Content-Type-Options": "nosniff"}
-        if download:
-            koepfe["Content-Disposition"] = f'attachment; filename="{name}"'
-        return Response(inhalt, media_type=medientyp, headers=koepfe)
 
     def _seite_kurs(titel, rumpf):
         antwort = ui._seite(titel, rumpf)
@@ -233,7 +254,7 @@ def routen(ui, leiste) -> list:
         if inhalt is None:
             return _nicht_gefunden("Zu dieser Mitschrift gibt es keine Kursmitschrift (mehr).")
         name = mb.sicherer_pfad(z[0]["rel"]).name
-        return _datei(inhalt, "text/html; charset=utf-8", name,
+        return _datei(ui, inhalt, "text/html; charset=utf-8", name,
                       bool(request.query_params.get("download")))
 
     @ui._gesichert_seite
@@ -245,7 +266,7 @@ def routen(ui, leiste) -> list:
         inhalt = _datei_lesen(z[0]["rel"] if z else None, f"uid={mb.uid8(uid)}")
         if inhalt is None:
             return _nicht_gefunden("Zu dieser Mitschrift gibt es kein PDF (mehr).")
-        return _datei(inhalt, "application/pdf",
+        return _datei(ui, inhalt, "application/pdf",
                       f"Kursmitschrift_{_iso_tag(z[0]['beginn'])}.pdf", True)
 
     @ui._gesichert_seite
@@ -326,29 +347,19 @@ def routen(ui, leiste) -> list:
         return _seite_kurs("Mitschriften", leiste("::handbuecher") + _handbuecher_rumpf(
             ui.CSRF_TOKEN if _schreiben() else None))
 
-    def _handbuch_zeile(request):
-        lead = kurs_handbuch.gueltige_id(request.query_params.get("lead"))
-        z = server._q("select pfad, pdf, stand_am from kurs_handbuch where lead_id = %s",
-                      (lead,)) if lead else []
-        return lead, (z[0] if z else None)
-
     @ui._gesichert_seite
     async def handbuch(request):
-        lead, z = _handbuch_zeile(request)
-        inhalt = _datei_lesen(z["pfad"] if z else None, f"lead={(lead or '')[:8]}")
-        if inhalt is None:
-            return _nicht_gefunden("Zu diesem Lernenden gibt es kein Handbuch (mehr).")
-        return _datei(inhalt, "text/html; charset=utf-8",
-                      f"Kurs-Handbuch_{_iso_tag(z['stand_am'])}.html",
-                      bool(request.query_params.get("download")))
+        return handbuch_antwort(ui, kurs_handbuch.gueltige_id(request.query_params.get("lead")),
+                                bool(request.query_params.get("download")))
 
     @ui._gesichert_seite
     async def handbuch_pdf(request):
-        lead, z = _handbuch_zeile(request)
+        lead = kurs_handbuch.gueltige_id(request.query_params.get("lead"))
+        z = _handbuch_zeile(lead)
         inhalt = _datei_lesen(z["pdf"] if z else None, f"lead={(lead or '')[:8]}")
         if inhalt is None:
             return _nicht_gefunden("Zu diesem Lernenden gibt es kein Handbuch-PDF (mehr).")
-        return _datei(inhalt, "application/pdf",
+        return _datei(ui, inhalt, "application/pdf",
                       f"Kurs-Handbuch_{_iso_tag(z['stand_am'])}.pdf", True)
 
     @ui._gesichert_seite

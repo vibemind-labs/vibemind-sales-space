@@ -13,6 +13,7 @@ os.environ["SALES_DB_SCHEMA"] = "sales_test"
 import mitschrift_bericht as mb  # noqa: E402
 import server  # noqa: E402
 import ui  # noqa: E402
+import ui_mitschriften  # noqa: E402
 
 CLIENT = TestClient(ui.app)
 HOST_OK = "127.0.0.1:8791"
@@ -335,3 +336,108 @@ def test_kurs_karte_fragt_vor_dem_herausziehen():
     assert 'data-uid="c@x"' in t and "data-kurs" not in t
     js = _get("/mitschriften/ziehen.js").text
     assert "data-kurs" in js and "window.confirm(" in js
+
+
+# ---------- Dateien im Blatt der App (ohne Rahmen) ----------
+
+APP = "Mozilla/5.0" + ui.AGENT_OHNE_RAHMEN
+MARKE = '<body class="ohne-rahmen">'
+RUMPF = "<!doctype html><html><head></head><body>\n<p>{}: &lt;body&gt; ä</p><body>\n</body></html>"
+
+
+def _app(pfad, agent=APP):
+    return CLIENT.get(pfad, headers={"host": HOST_OK, "user-agent": agent}, follow_redirects=False)
+
+
+@pytest.fixture
+def kurs(ablage):
+    """Kurs mit Bericht, Kursmitschrift und Handbuch -> {Adresse: Datei}, dazu die Kennung."""
+    _mit("a@x")
+    lead = str(server._q("insert into leads (name) values ('Lernende Probe') returning id")[0]["id"])
+    dateien = {"Kurse/k_kurs.html": "KURS", "Kurse/k_kurs-intern.html": "INTERN",
+               "_handbuecher/handbuch-x.html": "HANDBUCH"}
+    (ablage / "_handbuecher").mkdir()
+    for rel, text in dateien.items():
+        (ablage / rel).write_bytes(RUMPF.format(text).encode("utf-8"))
+    server._q("update termin_mitschriften set kurs_pfad = 'Kurse/k_kurs-intern.html', "
+              "kurs_pfad_lernend = 'Kurse/k_kurs.html', kurs_lead_id = %s", (lead,))
+    server._q("insert into kurs_handbuch (lead_id, pfad, stand_am) "
+              "values (%s, '_handbuecher/handbuch-x.html', %s)", (lead, BEGINN))
+    z = _z("a@x")
+    blatt = f"/mitschriften/blatt?kennung={z['id']}&seite="
+    yield str(z["id"]), {
+        "/mitschriften/bericht?uid=a%40x": ablage / z["bericht_pfad"],
+        "/mitschriften/kurs?uid=a%40x&fassung=felix": ablage / "Kurse/k_kurs-intern.html",
+        "/mitschriften/kurs?uid=a%40x&fassung=lernend": ablage / "Kurse/k_kurs.html",
+        f"/mitschriften/handbuch?lead={lead}": ablage / "_handbuecher/handbuch-x.html",
+        blatt + "bericht": ablage / z["bericht_pfad"],
+        blatt + "handbuch": ablage / "_handbuecher/handbuch-x.html"}
+    server._q("delete from leads where id = %s", (lead,))
+
+
+def test_dateien_tragen_in_der_app_das_kennzeichen(kurs):
+    for adresse, datei in kurs[1].items():
+        roh = datei.read_bytes()
+        assert roh.count(b"<body>") >= 1, adresse
+        a = _app(adresse)
+        assert a.status_code == 200, adresse
+        assert a.content == roh.replace(b"<body>", MARKE.encode(), 1), adresse
+        assert a.headers[ui.KOPF_SEITE] == "ohne-rahmen", adresse
+        assert a.headers["content-security-policy"] == ui_mitschriften.BERICHT_CSP
+        assert a.headers["cache-control"] == "private, no-store"
+        assert datei.read_bytes() == roh, adresse
+
+
+def test_dateien_sonst_byte_fuer_byte(kurs):
+    for adresse, datei in kurs[1].items():
+        for a in (_get(adresse), _app(adresse, "Mozilla/5.0 VibeMind-Ohne-Rahmen/2")):
+            assert a.status_code == 200 and a.content == datei.read_bytes(), adresse
+            assert ui.KOPF_SEITE not in a.headers and "content-disposition" not in a.headers, adresse
+
+
+def test_download_ohne_kennzeichen(kurs):
+    for adresse, datei in kurs[1].items():
+        if "/blatt" in adresse:
+            continue
+        a = _app(adresse + "&download=1")
+        assert a.status_code == 200 and a.content == datei.read_bytes(), adresse
+        assert ui.KOPF_SEITE not in a.headers and "attachment" in a.headers["content-disposition"], adresse
+
+
+def test_blatt_unbekannt_ist_eine_eigene_seite(kurs):
+    kennung = kurs[0]
+    for frage in ("", "?seite=bericht", f"?kennung={kennung}", f"?kennung={kennung}&seite=kurs",
+                  f"?kennung={kennung}&seite=Bericht", "?kennung=a%40x&seite=bericht", "?kennung=%00&seite=bericht",
+                  "?kennung=00000000-0000-4000-8000-000000000000&seite=bericht",
+                  "?kennung=00000000-0000-4000-8000-000000000000&seite=handbuch"):
+        a = _app("/mitschriften/blatt" + frage)
+        assert a.status_code == 404 and "Nicht gefunden" in a.text, frage
+        assert MARKE in a.text and a.headers[ui.KOPF_SEITE] == "ohne-rahmen", frage
+        ohne = _get("/mitschriften/blatt" + frage)
+        assert ohne.status_code == 404 and MARKE not in ohne.text and ui.KOPF_SEITE not in ohne.headers, frage
+
+
+def test_blatt_nach_dem_loeschen(kurs):
+    adressen = [a for a in kurs[1] if "/blatt" in a]
+    server._q("delete from termin_mitschriften")
+    for adresse in adressen:
+        a = _app(adresse)
+        assert a.status_code == 404 and "Diese Mitschrift gibt es nicht (mehr)." in a.text
+        assert a.headers[ui.KOPF_SEITE] == "ohne-rahmen"
+
+
+def test_blatt_ohne_datei(kurs):
+    for datei in set(kurs[1].values()):
+        datei.unlink()
+    for adresse in kurs[1]:
+        a = _app(adresse)
+        assert a.status_code == 404 and MARKE in a.text, adresse
+    server._q("update termin_mitschriften set kurs_lead_id = null, bericht_pfad = null")
+    for seite, text in (("bericht", "keinen Bericht (mehr)"), ("handbuch", "kein Handbuch (mehr)")):
+        a = _app(f"/mitschriften/blatt?kennung={kurs[0]}&seite={seite}")
+        assert a.status_code == 404 and text in a.text
+
+
+def test_blatt_verlangt_die_anmeldung(scharf, kurs):
+    a = _get(f"/mitschriften/blatt?kennung={kurs[0]}&seite=bericht")
+    assert a.status_code in (302, 303) and a.headers["location"].startswith("/login")
