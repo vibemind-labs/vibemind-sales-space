@@ -1,0 +1,332 @@
+"""Kommende Termine als JSON fuer die App (GET /termine/kommende.json).
+
+Die Datenbank ist sales_test; die Akten stehen direkt in der Tabelle, der Bot ist
+nicht beteiligt."""
+import logging
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
+
+import psycopg
+import pytest
+from psycopg_pool import PoolTimeout
+from starlette.testclient import TestClient
+
+os.environ["SALES_DB_SCHEMA"] = "sales_test"
+import server  # noqa: E402
+import termin_akte  # noqa: E402
+import ui  # noqa: E402
+import ui_termin_liste  # noqa: E402
+
+WEG = "/termine/kommende.json"
+HOST = {"host": "127.0.0.1:8791"}
+APP = {"user-agent": "Test VibeMind-Ohne-Rahmen"}
+JETZT = datetime(2027, 1, 12, 12, 0, tzinfo=timezone.utc)      # 13:00 in Berlin
+SONDER_UID = "abc@example.test#2027-01-12T09:00:00+00:00"
+MINUTE, STUNDE = timedelta(minutes=1), timedelta(hours=1)
+
+
+@pytest.fixture
+def leer():
+    with server.pool.connection() as conn:
+        conn.execute("truncate sales_test.termin_akten, sales_test.activities, "
+                     "sales_test.drafts, sales_test.leads cascade")
+        conn.execute("truncate compliance_test.sperrliste")
+
+
+def _akte(uid="u1", **spalten):
+    beginn = spalten.pop("beginn", JETZT + STUNDE)
+    werte = {"uid": uid, "herkunft": "sales-claw", "beginn": beginn, "ende": beginn + STUNDE,
+             "titel": "Beratung", "thema": "Erstgespräch", "link": "https://meet.example.test/raum",
+             "status": "geplant", **spalten}
+    server._q(f"insert into termin_akten ({', '.join(werte)}) values "
+              f"({', '.join(['%s'] * len(werte))}) returning uid", list(werte.values()))
+    return uid
+
+
+def _teilnehmer(uid, grund=None):
+    server._q("insert into termin_teilnehmer (uid, adresse, rolle, grund) "
+              "values (%s, 'gast@example.test', 'gast', %s) returning uid", (uid, grund))
+
+
+def _pause(uid, von, bis=None):
+    server._q("insert into termin_pausen (uid, von, bis, angefordert_von) "
+              "values (%s, %s, %s, 'test') returning id", (uid, von, bis))
+
+
+def _liste(jetzt=JETZT):
+    return ui_termin_liste.liste(jetzt)
+
+
+def _uids(jetzt=JETZT):
+    """Die uids der Liste, aus den Zielen zurueckgelesen."""
+    wege = {f"/termine/{quote(z['uid'], safe='')}": z["uid"]
+            for z in server._q("select uid from termin_akten")}
+    return [wege[e["ziel"].removesuffix("/live")] for e in _liste(jetzt)["eintraege"]]
+
+
+def _stand(uid="u1", jetzt=JETZT):
+    kennung = ui_termin_liste.kennung(uid)
+    return next(e["stand"] for e in _liste(jetzt)["eintraege"] if e["kennung"] == kennung)
+
+
+def _get(*koepfe, pfad=WEG):
+    alle = dict(HOST)
+    for k in koepfe:
+        alle.update(k)
+    return TestClient(ui.app, raise_server_exceptions=False).get(
+        pfad, headers=alle, follow_redirects=False)
+
+
+@pytest.fixture
+def als(monkeypatch):
+    """Schaltet die Anmeldung scharf; liefert die Kopfzeilen einer Person."""
+    def tun(rolle):
+        monkeypatch.setattr(ui, "UI_SESSION_SECRET", "test-geheimnis-nur-fuer-die-suite")
+        monkeypatch.setattr(ui, "_benutzer_lesen", lambda n: {"name": n, "rolle": rolle})
+        return {"cookie": f"{ui.SITZUNG_COOKIE}=" + ui._sitzung_bauen("anna", time.time() + 3600)}
+    return tun
+
+
+# --- Stand: jede Zeile der Regeln ---------------------------------------------
+
+def _zeile(status, **mehr):
+    return {"status": status, "beginn": JETZT + STUNDE, "kein_bot": False, "aufnahme_wunsch": "an",
+            "aufnahme_wunsch_am": None, "aufnahme_pausiert_seit": None, "aufnahme_pause_fehler": None,
+            "aufnahme_notbremse_am": None, "pause_von": None, "weiter_am": None, **mehr}
+
+
+EBEN, LANGE = JETZT - timedelta(seconds=3), JETZT - 5 * MINUTE
+
+
+@pytest.mark.parametrize("status, normal", [("laeuft", "laeuft"), ("wartet_auf_einlass", "wartet")])
+@pytest.mark.parametrize("felder, soll", [
+    ({}, None),
+    # Pause geklickt, noch nicht bestaetigt: es wird noch aufgenommen.
+    ({"aufnahme_wunsch": "pause", "pause_von": EBEN}, None),
+    ({"aufnahme_wunsch": "pause", "pause_von": LANGE}, "pruefen"),
+    ({"aufnahme_wunsch": "pause", "pause_von": LANGE, "aufnahme_pausiert_seit": LANGE}, "pausiert"),
+    ({"aufnahme_wunsch": "pause", "pause_von": EBEN, "aufnahme_pause_fehler": "nicht_bestaetigt"}, "pruefen"),
+    ({"aufnahme_pausiert_seit": LANGE, "weiter_am": EBEN}, None),
+    ({"aufnahme_pausiert_seit": LANGE, "weiter_am": LANGE}, "pruefen"),
+    ({"aufnahme_pause_fehler": "weiter_nicht_bestaetigt"}, "pruefen"),
+    ({"aufnahme_wunsch": "notbremse", "aufnahme_wunsch_am": EBEN}, None),
+    ({"aufnahme_wunsch": "notbremse", "aufnahme_wunsch_am": LANGE}, "pruefen"),
+    ({"aufnahme_wunsch": "notbremse", "aufnahme_wunsch_am": EBEN,
+      "aufnahme_pause_fehler": "notbremse_nicht_bestaetigt"}, "pruefen"),
+    ({"aufnahme_wunsch": "notbremse", "aufnahme_wunsch_am": LANGE, "aufnahme_notbremse_am": EBEN}, "beendet"),
+    # Was fuer geplante Termine zaehlt, zaehlt hier nicht.
+    ({"kein_bot": True, "beginn": LANGE}, None)])
+def test_stand_in_aufnahme(status, normal, felder, soll):
+    assert ui_termin_liste.stand_aus(_zeile(status, **felder), JETZT, False) == (soll or normal)
+
+
+@pytest.mark.parametrize("status, soll", [
+    ("fertig", "beendet"), ("fehlgeschlagen", "pruefen"), ("ohne_aufnahme", "ohne-aufnahme"),
+    ("kein_link", "kein-link")])
+def test_stand_ohne_bot_im_raum(status, soll):
+    for mehr in ({}, {"kein_bot": True}, {"beginn": LANGE}, {"aufnahme_wunsch": "notbremse"}):
+        assert ui_termin_liste.stand_aus(_zeile(status, **mehr), JETZT, False) == soll
+
+
+@pytest.mark.parametrize("felder, gesperrt, soll", [
+    ({}, False, "kommt"),
+    ({"kein_bot": True}, False, "ohne-bot"),
+    ({}, True, "ohne-bot"),
+    ({"beginn": JETZT}, False, "kommt"),
+    ({"beginn": JETZT - 2 * MINUTE}, False, "kommt"),
+    ({"beginn": JETZT - 2 * MINUTE - timedelta(seconds=1)}, False, "pruefen"),
+    ({"beginn": LANGE, "kein_bot": True}, False, "ohne-bot"),
+    ({"beginn": LANGE}, True, "ohne-bot")])
+def test_stand_geplant(felder, gesperrt, soll):
+    assert ui_termin_liste.stand_aus(_zeile("geplant", **felder), JETZT, gesperrt) == soll
+
+
+# --- Stand aus der Datenbank --------------------------------------------------
+
+def test_pausenzeiten_kommen_aus_der_datenbank(leer):
+    """Klickzeiten stehen in termin_pausen, nicht in der Akte."""
+    laeuft = {"beginn": JETZT - STUNDE, "status": "laeuft"}
+    for uid, wunsch, seit, von, bis in (
+            ("eben-pause", "pause", None, EBEN, None), ("lange-pause", "pause", None, LANGE, None),
+            ("eben-weiter", "an", LANGE, LANGE, EBEN), ("lange-weiter", "an", LANGE, LANGE, LANGE + MINUTE)):
+        _akte(uid, aufnahme_wunsch=wunsch, aufnahme_pausiert_seit=seit, aufnahme_wunsch_am=EBEN, **laeuft)
+        _pause(uid, von, bis)
+    assert [_stand(u) for u in ("eben-pause", "lange-pause", "eben-weiter", "lange-weiter")] == [
+        "laeuft", "pruefen", "laeuft", "pruefen"]
+
+
+def test_gesperrter_teilnehmer_heisst_ohne_bot(leer):
+    _akte("frei")
+    _teilnehmer("frei")
+    _akte("zu")
+    _teilnehmer("zu", "gesperrt")
+    _akte("zu-begonnen", beginn=LANGE)
+    _teilnehmer("zu-begonnen", "gesperrt")
+    assert [_stand(u) for u in ("frei", "zu", "zu-begonnen")] == ["kommt", "ohne-bot", "ohne-bot"]
+
+
+def test_sperre_nur_fragen_wenn_sie_zaehlt(leer, monkeypatch):
+    gefragt = []
+    monkeypatch.setattr(termin_akte, "hat_gesperrte", lambda uid: bool(gefragt.append(uid)))
+    for status in termin_akte.ALLE_STATUS:
+        _akte(status, status=status)
+    _akte("ohne", kein_bot=True)
+    _liste()
+    assert gefragt == ["geplant"]
+
+
+@pytest.mark.parametrize("fehler", [RuntimeError("geheim"), psycopg.OperationalError("geheim")])
+def test_gescheiterte_sperrpruefung_trifft_nur_den_einen(leer, monkeypatch, caplog, fehler):
+    def pruefen(uid):
+        if uid == "kaputt":
+            raise fehler
+        return False
+    monkeypatch.setattr(termin_akte, "hat_gesperrte", pruefen)
+    for n, uid in enumerate(("a", "kaputt", "b")):
+        _akte(uid, beginn=JETZT + (n + 1) * STUNDE, titel="Vertraulich")
+    with caplog.at_level(logging.WARNING):
+        daten = _liste()
+    assert [e["stand"] for e in daten["eintraege"]] == ["kommt", "pruefen", "kommt"]
+    assert (daten["gesamt"], daten["unvollstaendig"]) == (3, False)
+    assert type(fehler).__name__ in caplog.text
+    assert not [w for w in ("geheim", "Vertraulich", "kaputt") if w in caplog.text]
+
+
+def test_ohne_verbindung_wartet_nur_die_erste_pruefung(leer, monkeypatch):
+    """Jede weitere wartete sonst wieder die volle Frist auf eine freie Verbindung."""
+    gefragt = []
+
+    def pruefen(uid):
+        gefragt.append(uid)
+        raise PoolTimeout("x")
+    monkeypatch.setattr(termin_akte, "hat_gesperrte", pruefen)
+    for uid in "abc":
+        _akte(uid)
+    assert [e["stand"] for e in _liste()["eintraege"]] == ["pruefen"] * 3 and len(gefragt) == 1
+
+
+# --- Auswahl -------------------------------------------------------------------
+
+def test_auswahl(leer):
+    gestern = JETZT - timedelta(days=1)
+    _akte("gestern-laeuft", beginn=gestern, status="laeuft")
+    _akte("gestern-wartet", beginn=gestern + MINUTE, status="wartet_auf_einlass")
+    _akte("gestern-fertig", beginn=gestern, status="fertig")
+    _akte("abgesagt-laeuft", beginn=gestern + 2 * MINUTE, status="laeuft", abgesagt_am=JETZT)
+    _akte("abgesagt-geplant", abgesagt_am=JETZT)
+    _akte("eben-zu-ende", beginn=JETZT - STUNDE, ende=JETZT)
+    _akte("fast-zu-ende", beginn=JETZT - STUNDE, ende=JETZT + timedelta(seconds=1))
+    _akte("spaeter")
+    _akte("fern-laeuft", beginn=JETZT + timedelta(days=9), status="laeuft")
+    assert _uids() == ["gestern-laeuft", "gestern-wartet", "abgesagt-laeuft", "fast-zu-ende",
+                       "spaeter", "fern-laeuft"]
+    assert _stand("abgesagt-laeuft") == "laeuft"
+
+
+@pytest.mark.parametrize("jetzt, grenze", [
+    (JETZT, datetime(2027, 1, 15, 23, tzinfo=timezone.utc)),
+    # Der Tag ist der in Berlin: 23:30 UTC ist dort schon der naechste.
+    (JETZT.replace(hour=23, minute=30), datetime(2027, 1, 16, 23, tzinfo=timezone.utc)),
+    # Dazwischen wird die Uhr vor- bzw. zurueckgestellt.
+    (datetime(2027, 3, 26, 12, tzinfo=timezone.utc), datetime(2027, 3, 29, 22, tzinfo=timezone.utc)),
+    (datetime(2027, 10, 29, 12, tzinfo=timezone.utc), datetime(2027, 11, 1, 23, tzinfo=timezone.utc))])
+def test_heute_und_drei_tage(leer, jetzt, grenze):
+    _akte("letzter", beginn=grenze - MINUTE)
+    _akte("erster-draussen", beginn=grenze)
+    assert _uids(jetzt) == ["letzter"]
+
+
+def test_ab_51_terminen_fehlt_etwas(leer):
+    for n in reversed(range(50)):
+        _akte(f"t{n:02}", beginn=JETZT + n * MINUTE)
+    daten = _liste()
+    assert (len(daten["eintraege"]), daten["gesamt"], daten["unvollstaendig"]) == (50, 50, False)
+    _akte("t50", beginn=JETZT + 50 * MINUTE)
+    daten = _liste()
+    assert (len(daten["eintraege"]), daten["gesamt"], daten["unvollstaendig"]) == (50, 51, True)
+    assert _uids() == [f"t{n:02}" for n in range(50)]
+
+
+# --- Form ------------------------------------------------------------------------
+
+def test_leere_liste(leer):
+    assert _liste() == {"eintraege": [], "gesamt": 0, "unvollstaendig": False}
+
+
+def test_eintrag_wie_vereinbart(leer):
+    _akte(SONDER_UID)
+    weg = "/termine/abc%40example.test%232027-01-12T09%3A00%3A00%2B00%3A00"
+    # Fest: aendert sich der Namensraum, hielte die App jeden Termin fuer einen neuen.
+    soll = {"kennung": "95f9a5ff-697d-513c-971a-c43d265c324a", "titel": "Beratung",
+            "beginn": "2027-01-12T13:00:00+00:00", "ende": "2027-01-12T14:00:00+00:00",
+            "stand": "kommt", "ziel": weg}
+    assert _liste() == {"eintraege": [soll], "gesamt": 1, "unvollstaendig": False}
+    for status, stand in (("laeuft", "laeuft"), ("wartet_auf_einlass", "wartet")):
+        server._q("update termin_akten set status = %s returning uid", (status,))
+        assert _liste()["eintraege"] == [{**soll, "stand": stand, "ziel": weg + "/live"}]
+
+
+def test_kennung_ohne_uid():
+    kennungen = {ui_termin_liste.kennung(u) for u in ("u1", "U1", SONDER_UID)}
+    assert len(kennungen) == 3
+    assert all(re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", k) for k in kennungen)
+
+
+@pytest.mark.parametrize("titel, thema, soll", [
+    ("Beratung", "Thema", "Beratung"), (None, "Thema", "Thema"), (" \n ", "Thema", "Thema"),
+    (None, None, "Kundentermin"), ("", " ", "Kundentermin"),
+    ("Zeile 1\r\n\tZeile  2", None, "Zeile 1 Zeile 2"), ("x" * 130, None, "x" * 120)])
+def test_titel(leer, titel, thema, soll):
+    _akte(titel=titel, thema=thema)
+    assert _liste()["eintraege"][0]["titel"] == soll
+
+
+# --- Route -----------------------------------------------------------------------
+
+def _bald(uid="u1", **spalten):
+    return _akte(uid, beginn=datetime.now(timezone.utc) + 5 * MINUTE, **spalten)
+
+
+def test_route_antwortet_json_trotz_catchall(leer, als):
+    _bald(SONDER_UID)
+    for rolle in ("freigeben", "lesen"):
+        ich = als(rolle)
+        antwort = _get(ich, APP)
+        assert antwort.status_code == 200
+        assert antwort.headers["content-type"] == "application/json"
+        assert antwort.headers["cache-control"] == "no-store"
+        daten = antwort.json()
+        assert daten["gesamt"] == 1 and daten["eintraege"][0]["stand"] == "kommt"
+        akte = _get(ich, APP, pfad=daten["eintraege"][0]["ziel"])
+        assert akte.status_code == 200 and "<h1>Beratung</h1>" in akte.text
+
+
+def test_ziel_der_aufnahme_ist_die_steuerseite(leer, als):
+    _bald(status="laeuft")
+    ich = als("freigeben")
+    seite = _get(ich, APP, pfad=_get(ich, APP).json()["eintraege"][0]["ziel"])
+    assert seite.status_code == 200 and "Notbremse" in seite.text
+
+
+def test_ohne_zugang_keine_daten(leer, als):
+    _bald(titel="Vertraulich")
+    schmal = _get(als("kalender"), APP)
+    assert schmal.status_code == 403 and "Vertraulich" not in schmal.text
+    ohne = _get(APP)
+    assert (ohne.status_code, ohne.headers["location"], ohne.text) == (303, "/login", "")
+    assert ohne.headers["x-vibemind-grund"] == "nicht-angemeldet"
+
+
+@pytest.mark.parametrize("fehler", [psycopg.OperationalError("geheim"), PoolTimeout("geheim"),
+                                    psycopg.errors.UndefinedTable("geheim"), RuntimeError("geheim")])
+def test_datenbankfehler_ist_nie_eine_leere_liste(als, monkeypatch, fehler):
+    def kaputt(sql, params=()):
+        raise fehler
+    ich = als("freigeben")
+    monkeypatch.setattr(server, "_q", kaputt)
+    antwort = _get(ich, APP)
+    assert antwort.status_code >= 500
+    assert "eintraege" not in antwort.text and "geheim" not in antwort.text

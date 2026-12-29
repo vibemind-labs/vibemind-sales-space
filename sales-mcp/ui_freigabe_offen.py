@@ -41,10 +41,14 @@ _ART_EINGANG = {"debugger_pr": "Debugger-PR", "selbstbild_rueckfrage": "Rückfra
                 "agent_schritt": "Agenten-Schritt"}
 
 
-def _titel(wert) -> str:
+def einzeilig(wert) -> str:
     """Einzeilig, kurz und in UTF-8 darstellbar (halbe Surrogate waeren es nicht)."""
     text = " ".join(str(wert or "").split()).encode("utf-8", "replace").decode("utf-8")
-    return text[:TITEL_MAX] or "(ohne Titel)"
+    return text[:TITEL_MAX]
+
+
+def _titel(wert) -> str:
+    return einzeilig(wert) or "(ohne Titel)"
 
 
 def _seit(wert) -> str | None:

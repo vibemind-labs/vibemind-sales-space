@@ -45,6 +45,12 @@ KNOEPFE = {
     "notbremse": ("an", "wird_pausiert", "pausiert", "wird_fortgesetzt", "nicht_bestaetigt",
                   "weiter_nicht_bestaetigt"),
 }
+# Was zustand() aus `termin_akten a` braucht; die Klickzeiten stehen in termin_pausen.
+ZUSTAND_SPALTEN = (
+    "a.status, a.aufnahme_wunsch, a.aufnahme_wunsch_am, a.aufnahme_pausiert_seit, "
+    "a.aufnahme_pause_fehler, a.aufnahme_notbremse_am, "
+    "(select p.von from termin_pausen p where p.uid = a.uid and p.bis is null) as pause_von, "
+    "(select max(q.bis) from termin_pausen q where q.uid = a.uid) as weiter_am")
 KNOPF_TEXT = {"pause": "⏸ Pause", "weiter": "▶ Weiter", "notbremse": "■ Notbremse"}
 
 
@@ -108,11 +114,7 @@ def _pfad(uid: str) -> str:
 
 def _zeile(uid: str) -> dict | None:
     z = server._q(
-        "select a.uid, a.titel, a.thema, a.status, a.link, a.zeitzone, a.aufnahme_wunsch, "
-        "a.aufnahme_wunsch_am, a.aufnahme_pausiert_seit, a.aufnahme_pause_fehler, "
-        "a.aufnahme_notbremse_am, "
-        "(select p.von from termin_pausen p where p.uid = a.uid and p.bis is null) as pause_von, "
-        "(select max(q.bis) from termin_pausen q where q.uid = a.uid) as weiter_am "
+        f"select a.uid, a.titel, a.thema, a.link, a.zeitzone, {ZUSTAND_SPALTEN} "
         "from termin_akten a where a.uid = %s", (uid,))
     return z[0] if z else None
 

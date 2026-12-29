@@ -228,6 +228,7 @@ import ui_empfehlungen
 import ui_newsletter_einwilligung
 import ui_kalender
 import ui_termin
+import ui_termin_liste
 import ui_termin_live
 import ui_mitschriften
 import ui_marketing
@@ -10879,7 +10880,8 @@ app = Starlette(routes=[
     Route("/mehr", mehr),
     # Seite /kalender, JSON-Schnittstelle und Paketdateien (14.10.2026).
     *ui_kalender.routen(sys.modules[__name__]),
-    # Steuerseite /termine/{uid}/live: VOR dem Catch-all von ui_termin.
+    # Liste und Steuerseite /termine/{uid}/live: VOR dem Catch-all von ui_termin.
+    *ui_termin_liste.routen(sys.modules[__name__]),
     *ui_termin_live.routen(sys.modules[__name__]),
     # Termin-Seite /termine/{uid} und /termine/{uid}.json (Meeting-Mittelpunkt).
     *ui_termin.routen(sys.modules[__name__]),
