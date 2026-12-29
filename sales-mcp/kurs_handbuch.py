@@ -890,15 +890,18 @@ def einfuegen_vorbereiten(lead_id: str, uid: str, beginn: datetime) -> None:
 def alles_entfernen(lead_id: str) -> None:
     """Loeschantrag: Handbuch des Lernenden ganz entfernen - Kapitel, Fassungen, Quellen,
     `kurs_handbuch` und die Dateien. Die Wahl als Lernender wird an allen Mitschriften
-    geloest, sonst baute der Taktgeber das Handbuch wieder auf. Ungueltige Id: nichts zu tun."""
+    geloest, sonst baute der Taktgeber das Handbuch wieder auf; Rowboat bekommt diese Mitschriften
+    nie wieder. Ungueltige Id: nichts zu tun."""
+    import rowboat_mitschriften  # zirkulaer ueber kurs_mitschrift
     lid = _id(lead_id)
     if lid is None:
         return
     with server.pool.connection() as conn:
         # Sperr-Reihenfolge wie ueberall: Mitschriften, Quellen, Handbuch. Ein laufendes
         # zuordnen/fortschreiben sieht danach einen anderen Lernenden und bucht nichts.
-        conn.execute("update termin_mitschriften set kurs_lead_id = null "
-                     "where kurs_lead_id = %s", (lid,))
+        mitschriften = conn.execute("update termin_mitschriften set kurs_lead_id = null "
+                                    "where kurs_lead_id = %s returning id", (lid,)).fetchall()
+        rowboat_mitschriften.ausnehmen(conn, [m["id"] for m in mitschriften])
         quellen = conn.execute("delete from kurs_handbuch_quelle where lead_id = %s "
                                "returning uid", (lid,)).fetchall()
         kapitel = conn.execute("delete from kurs_handbuch_kapitel where lead_id = %s "

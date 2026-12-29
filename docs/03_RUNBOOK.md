@@ -4319,10 +4319,12 @@ eingetragener Lernender). `Unsortiert` zählt erst, wenn es von Hand gesetzt ist
 hat.
 
 **Wann sie verschwindet:** bei einer Sperre, bei leerer Auswertung oder mit der Mitschrift. Eine laufende oder
-gescheiterte Neu-Auswertung lässt die letzte Fassung stehen, ebenso eine gescheiterte Sperrprüfung.
+gescheiterte Neu-Auswertung lässt die letzte Fassung stehen, ebenso eine gescheiterte Sperrprüfung. Der Löschantrag des
+eingetragenen Lernenden entfernt sie sofort und für immer, auch bei ausgeschaltetem Schalter; dafür steht die Kennung in
+`sales.rowboat_mitschriften_aus`.
 
-**Einspielen** (eigenes Ja), als `supabase_admin`. Scheitert die Sicherung, läuft durch das `&&` auch die Änderung
-nicht. Ein zweiter Lauf ändert nichts:
+**Einspielen** (eigenes Ja, legt beide Tabellen an), als `supabase_admin`. Scheitert die Sicherung, läuft durch das `&&`
+auch die Änderung nicht. Ein zweiter Lauf ändert nichts:
 
 ```bash
 mkdir -p ~/sicherung
@@ -4342,8 +4344,8 @@ Mitschriften mit.
 
 - `docker logs --since 5m sales-termine | grep -iE "rowboat"`: `Runde: … rowboat=N` nennt die geänderten Zeilen. Danach
   steht dort nichts mehr, solange sich nichts ändert.
-- Die Zahl der Zeilen passt zu den freigegebenen Mitschriften. Eine Differenz sind Gesperrte, noch nicht feststehendes
-  `Unsortiert` und Zeilen, die eine Neu-Auswertung überdauern:
+- Die Zahl der Zeilen passt zu den freigegebenen Mitschriften. Eine Differenz sind Gesperrte, nach einem Löschantrag
+  Vermerkte, noch nicht feststehendes `Unsortiert` und Zeilen, die eine Neu-Auswertung überdauern:
   ```sql
   select (select count(*) from sales.rowboat_mitschriften) as bereit,
          (select count(*) from sales.termin_mitschriften
@@ -4351,9 +4353,15 @@ Mitschriften mit.
   ```
 
 **Ausschalten:** `ROWBOAT_MITSCHRIFTEN=` leeren und `sales-termine` neu erzeugen. Dann prüft niemand mehr auf neue
-Sperren: Vorhandene Zeilen bleiben stehen, nur gelöschte Mitschriften nehmen ihre Zeile noch mit. Soll es länger aus
-bleiben, die Tabelle leeren (`delete from sales.rowboat_mitschriften;`); Rowboat entfernt die Notizen beim nächsten Lauf.
-Beim Wiedereinschalten füllt sie sich von selbst.
+Sperren: Vorhandene Zeilen bleiben stehen, nur gelöschte Mitschriften und der Löschantrag des Lernenden nehmen ihre Zeile
+noch mit. Soll es länger aus bleiben, die Tabelle leeren (`delete from sales.rowboat_mitschriften;`); Rowboat entfernt
+die Notizen beim nächsten Lauf. Beim Wiedereinschalten füllt sie sich von selbst.
+
+**Auch Rowboat hat einen Schalter** mit demselben Namen. Ist er dort aus, bleiben schon geschriebene Notizen stehen, und
+niemand nimmt sie bei einer Sperre oder Löschung weg, selbst wenn die Zeile hier schon weg ist. Handgriff, solange er aus
+ist: nach jeder Sperre und jedem Löschantrag in Rowboat unter `Mitschriften/<Rubrik>/` die Notizen der betroffenen
+Termine von Hand löschen. Soll er länger aus bleiben, vorher hier ausschalten, die Tabelle leeren und Rowboat noch einmal
+laufen lassen; das räumt alle Notizen ab. `Mitschriften/Anmerkungen/` ist immer ein Handgriff (`docs/06_DSGVO.md`).
 
 **Bericht und Handbuch in der App:** `GET /mitschriften/blatt?kennung=<mitschrift_id>&seite=bericht|handbuch` liefert
 dieselbe Datei wie `/mitschriften/bericht` und `/mitschriften/handbuch`, mit derselben Anmeldung. Endet der User-Agent
@@ -4365,6 +4373,13 @@ eigenen Seiten (Klasse am `<body>`, Kopf `X-VibeMind-Seite`). Die gespeicherte D
 - `Schritt rowboat fehlgeschlagen (UndefinedTable)`: Das Skript ist nicht eingespielt.
 - `Rowboat-Mitschrift uid=… nicht abgeglichen (<Fehlerart>)`: Prüfung oder Schreiben scheiterte nur für diese
   Mitschrift. Ihre Zeile bleibt, wie sie ist; der nächste Lauf versucht es wieder.
+- `Rowboat-Vermerk zum Loeschantrag fehlt (<Fehlerart>), von Hand nachtragen: mitschrift=…`: Der Löschantrag ging durch,
+  die Mitschriften stehen aber noch bereit. Nach Behebung je genannter Kennung (erste acht Zeichen):
+  ```sql
+  insert into sales.rowboat_mitschriften_aus (mitschrift_id)
+    select id from sales.termin_mitschriften where id::text like '<kennung>%' on conflict do nothing;
+  delete from sales.rowboat_mitschriften where mitschrift_id::text like '<kennung>%';
+  ```
 
 ## Video-Werkbank: Betrieb (seit 12.11.2026)
 

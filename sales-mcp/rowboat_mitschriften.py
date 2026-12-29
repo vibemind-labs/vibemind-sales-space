@@ -2,8 +2,9 @@
 
 Letzter Schritt des Taktgebers. Rowboat liest nur diese Tabelle; Transkript, Zitate, Bilder und
 Stimmung kommen nie hinein. Eine Zeile entsteht erst, wenn Auswertung und Art feststehen und die
-Sperrpruefung durchlief. Sie verschwindet nur bei einer festgestellten Sperre, bei leerer Auswertung
-oder mit der Mitschrift (Kaskade): eine laufende Neu-Auswertung oder eine Stoerung loescht nichts.
+Sperrpruefung durchlief. Sie verschwindet nur bei einer festgestellten Sperre, bei leerer Auswertung,
+beim Loeschantrag des Lernenden (`ausnehmen`) oder mit der Mitschrift (Kaskade): eine laufende
+Neu-Auswertung oder eine Stoerung loescht nichts.
 
 Logs: nur gekuerzte uid und Fehlerart, nie Titel, Art oder Inhalt.
 """
@@ -50,6 +51,24 @@ def inhalt_aus(auswertung: dict) -> dict:
     }
 
 
+def ausnehmen(conn, ids: list) -> None:
+    """Loeschantrag des Lernenden, in dessen Transaktion: diese Mitschriften stehen Rowboat nie wieder
+    bereit, ihre Zeilen gehen sofort. Gilt unabhaengig vom Schalter. In Laeden ohne die Tabellen
+    geschieht nichts; ein Fehler hier haelt den Loeschantrag nicht auf (Sicherungspunkt)."""
+    if not ids:
+        return
+    try:
+        with conn.transaction():
+            if not conn.execute("select to_regclass('rowboat_mitschriften_aus') as t").fetchone()["t"]:
+                return
+            conn.execute("insert into rowboat_mitschriften_aus (mitschrift_id) select unnest(%s::uuid[]) "
+                         "on conflict do nothing", (ids,))
+            conn.execute("delete from rowboat_mitschriften where mitschrift_id = any(%s::uuid[])", (ids,))
+    except Exception as e:  # noqa: BLE001
+        LOG.error("Rowboat-Vermerk zum Loeschantrag fehlt (%s), von Hand nachtragen: mitschrift=%s",
+                  type(e).__name__, ",".join(str(i)[:8] for i in ids))
+
+
 def _gesperrt(z: dict) -> bool:
     return bool(termin_akte.hat_gesperrte(z["uid"])
                 or (z["kurs_lead_id"] and kurs_mitschrift.lernender_gesperrt(str(z["kurs_lead_id"]))))
@@ -72,19 +91,21 @@ def _schreiben(z: dict) -> int:
     ).encode()).hexdigest()
     if stand == z["stand"]:
         return 0
-    # Aus der Mitschrift statt nur mit Werten: inzwischen geloescht oder neu in Auswertung -> nichts.
+    # Aus der Mitschrift statt nur mit Werten: inzwischen geloescht, neu in Auswertung oder mit anderem
+    # Lernenden -> nichts. `for share` wartet auf einen laufenden Loeschantrag, der ihn gerade loest.
     return len(server._q(
         "insert into rowboat_mitschriften (mitschrift_id, titel, beginn, art, inhalt, handbuch, stand) "
         "select id, %s, %s, %s, %s::jsonb, %s, %s from termin_mitschriften "
-        "where id = %s and auswertung_status = 'fertig' "
+        "where id = %s and auswertung_status = 'fertig' and kurs_lead_id is not distinct from %s::uuid "
+        "for share "
         "on conflict (mitschrift_id) do update set titel = excluded.titel, beginn = excluded.beginn, "
         "art = excluded.art, inhalt = excluded.inhalt, handbuch = excluded.handbuch, "
         "stand = excluded.stand, aktualisiert_am = now() returning mitschrift_id",
-        (titel, z["beginn"], z["rubrik"], inhalt, handbuch, stand, z["id"])))
+        (titel, z["beginn"], z["rubrik"], inhalt, handbuch, stand, z["id"], z["kurs_lead_id"])))
 
 
 def _eine(z: dict) -> int:
-    if z["auswertung_status"] == "leer" or _gesperrt(z):
+    if z["ausgenommen"] or z["auswertung_status"] == "leer" or _gesperrt(z):
         return len(server._q("delete from rowboat_mitschriften where mitschrift_id = %s "
                              "returning mitschrift_id", (z["id"],)))
     return _schreiben(z) if _freigegeben(z) else 0
@@ -104,10 +125,11 @@ def abgleichen(jetzt: datetime) -> int:
     for z in server._q(
             "select m.id, m.uid, m.auswertung_status, m.auswertung_json, m.rubrik, m.rubrik_manuell, "
             "m.einordnung_versuche, m.kurs_lead_id, a.titel, a.thema, a.beginn, "
-            "h.pfad as handbuch_pfad, r.stand "
+            "h.pfad as handbuch_pfad, r.stand, x.mitschrift_id is not null as ausgenommen "
             "from termin_mitschriften m join termin_akten a on a.uid = m.uid "
             "left join kurs_handbuch h on h.lead_id = m.kurs_lead_id "
             "left join rowboat_mitschriften r on r.mitschrift_id = m.id "
+            "left join rowboat_mitschriften_aus x on x.mitschrift_id = m.id "
             "where r.mitschrift_id is not null or m.auswertung_status = 'fertig' "
             "order by a.beginn, m.id"):
         try:

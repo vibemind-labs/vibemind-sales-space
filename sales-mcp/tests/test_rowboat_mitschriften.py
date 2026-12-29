@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def test_skript_ist_nicht_eingespielt_markiert_und_laeuft_in_einer_transaktion()
     text = _anweisungen()
     assert text.startswith("begin;") and text.endswith("commit;")
     assert text.index("raise exception") < text.index("create table if not exists")
-    assert "revoke all on %I.rowboat_mitschriften from sales_app" in text
+    assert "revoke all on %I.rowboat_mitschriften, %I.rowboat_mitschriften_aus from sales_app" in text
 
 
 def test_ci_spielt_das_skript_zweimal_ein():
@@ -93,11 +94,14 @@ def wegwerf():
 
 def test_skript_ist_wiederholbar(wegwerf, leer):
     _mitschrift("a@x")
+    lernend = _lead()
+    b = _mitschrift("b@x", rubrik="Kurse", kurs_lead_id=lernend)
+    _loeschantrag(lernend)
     assert rm.abgleichen(JETZT) == 1
     vorher = _zeilen()
     for _ in range(2):
         _einspielen("sales_test")
-    assert _zeilen() == vorher
+    assert _zeilen() == vorher and _vermerkt() == {b}
 
 
 def test_skript_weist_andere_schemas_ab(wegwerf):
@@ -113,6 +117,11 @@ def test_skript_weist_andere_schemas_ab(wegwerf):
             conn.execute(f"drop schema {fremd} cascade")
 
 
+def _rechte(tabelle):
+    return [r for r in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+            if server._q("select has_table_privilege('sales_app', %s, %s) as d", (f"sales_test.{tabelle}", r))[0]["d"]]
+
+
 def test_spalten_und_rechte(leer):
     spalten = server._q(
         "select column_name as n, data_type as t, is_nullable as l from information_schema.columns "
@@ -121,10 +130,16 @@ def test_spalten_und_rechte(leer):
         ("mitschrift_id", "uuid", "NO"), ("titel", "text", "NO"), ("beginn", "timestamp with time zone", "NO"),
         ("art", "text", "NO"), ("inhalt", "jsonb", "NO"), ("handbuch", "boolean", "NO"), ("stand", "text", "NO"),
         ("aktualisiert_am", "timestamp with time zone", "NO")]
-    rechte = {r: server._q("select has_table_privilege('sales_app', 'sales_test.rowboat_mitschriften', %s) as d",
-                           (r,))[0]["d"]
-              for r in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")}
-    assert [r for r, darf in rechte.items() if darf] == ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"]
+    assert _rechte("rowboat_mitschriften") == ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"]
+
+
+def test_vermerk_traegt_nur_kennung_und_zeit(leer):
+    spalten = server._q(
+        "select column_name as n, data_type as t, is_nullable as l from information_schema.columns "
+        "where table_schema = 'sales_test' and table_name = 'rowboat_mitschriften_aus' order by ordinal_position")
+    assert [(s["n"], s["t"], s["l"]) for s in spalten] == [
+        ("mitschrift_id", "uuid", "NO"), ("seit", "timestamp with time zone", "NO")]
+    assert _rechte("rowboat_mitschriften_aus") == ["SELECT", "INSERT", "TRUNCATE"]
 
 
 # --- inhalt_aus -----------------------------------------------------------------------------------
@@ -222,6 +237,19 @@ def _sperren(adresse="gast@example.org"):
 
 def _zeilen():
     return {str(z["mitschrift_id"]): z for z in server._q("select * from rowboat_mitschriften")}
+
+
+def _vermerkt():
+    return {str(z["mitschrift_id"]) for z in server._q("select mitschrift_id from rowboat_mitschriften_aus")}
+
+
+def _loeschantrag(lead):
+    antwort = json.loads(server.loeschantrag_vermerken(lead, "Telefonat"))
+    assert "vermerkt_am" in antwort, antwort
+
+
+def _lernender(uid):
+    return server._q("select kurs_lead_id as l from termin_mitschriften where uid = %s", (uid,))[0]["l"]
 
 
 def _lauf(n=1):
@@ -424,6 +452,136 @@ def test_waehrend_des_laufs_geloeschte_mitschrift_entsteht_nicht_neu(leer, monke
         return False
     monkeypatch.setattr(termin_akte, "hat_gesperrte", pruefen)
     assert _lauf() == 1 and set(_zeilen()) == {b}
+
+
+# Loeschantrag des Lernenden: er war nicht Teilnehmer, die Mitschrift bleibt
+
+@pytest.fixture
+def kurs(leer):
+    """(Lernender, seine Mitschrift, die Mitschrift eines anderen Lernenden)"""
+    lernend = _lead("lernend@example.org")
+    return (lernend, _mitschrift("a@x", rubrik="Kurse", kurs_lead_id=lernend),
+            _mitschrift("b@x", rubrik="Kurse", kurs_lead_id=_lead("anderer@example.org")))
+
+
+def test_loeschantrag_entfernt_die_zeile_sofort_und_fuer_immer(kurs):
+    lernend, a, b = kurs
+    assert _lauf(1) == 2
+    _loeschantrag(lernend)
+    assert set(_zeilen()) == {b} and _vermerkt() == {a} and _lernender("a@x") is None
+    server._q("update termin_akten set titel = 'Neu' where uid = 'a@x'")
+    assert _lauf(2) == 0 and set(_zeilen()) == {b}
+    server._q("delete from leads where id = %s", (lernend,))
+    assert _lauf(3) == 0 and set(_zeilen()) == {b} and _vermerkt() == {a}
+
+
+def test_loeschantrag_nachdem_die_sperre_die_zeile_schon_nahm(kurs):
+    lernend, a, b = kurs
+    _lauf(1)
+    _sperren("lernend@example.org")
+    assert _lauf(2) == 1 and set(_zeilen()) == {b}
+    _loeschantrag(lernend)
+    assert _vermerkt() == {a}
+    assert _lauf(3) == 0 and set(_zeilen()) == {b}
+
+
+def test_loeschantrag_bei_ausgeschaltetem_schalter(kurs, monkeypatch):
+    lernend, a, b = kurs
+    _lauf(1)
+    monkeypatch.delenv(rm.SCHALTER)
+    _loeschantrag(lernend)
+    assert set(_zeilen()) == {b} and _vermerkt() == {a}
+    monkeypatch.setenv(rm.SCHALTER, "an")
+    assert _lauf(2) == 0 and set(_zeilen()) == {b}
+
+
+def test_vermerk_gilt_auch_nach_neuer_wahl_eines_lernenden(kurs):
+    lernend, a, b = kurs
+    _loeschantrag(lernend)
+    assert kurs_mitschrift.lernender_setzen("a@x", _lead("dritter@example.org"))
+    assert _lauf() == 1 and set(_zeilen()) == {b}
+
+
+def test_vermerkte_mit_vorhandener_zeile_wird_entfernt(kurs):
+    _, a, b = kurs
+    _lauf(1)
+    server._q("insert into rowboat_mitschriften_aus (mitschrift_id) values (%s) returning seit", (a,))
+    assert _lauf(2) == 1 and set(_zeilen()) == {b}
+
+
+def test_abwahl_und_umwahl_von_hand_vermerken_nichts(kurs):
+    _, a, b = kurs
+    _lauf(1)
+    assert kurs_mitschrift.lernender_setzen("a@x", None)
+    assert kurs_mitschrift.lernender_setzen("b@x", _lead("dritter@example.org"))
+    assert _vermerkt() == set()
+    _lauf(2)
+    assert set(_zeilen()) == {a, b}
+
+
+def test_sperre_allein_vermerkt_nichts(kurs):
+    _sperren("lernend@example.org")
+    _lauf()
+    assert _vermerkt() == set()
+
+
+def test_loeschen_der_mitschrift_nimmt_den_vermerk_mit(kurs):
+    lernend, a, _ = kurs
+    _loeschantrag(lernend)
+    assert _vermerkt() == {a}
+    termin_akte.mitschrift_entfernen("a@x")
+    assert _vermerkt() == set()
+
+
+def test_loeschantrag_waehrend_des_laufs(kurs, monkeypatch):
+    lernend, a, b = kurs
+
+    def pruefen(uid):
+        if uid == "a@x":
+            _loeschantrag(lernend)
+        return False
+    monkeypatch.setattr(termin_akte, "hat_gesperrte", pruefen)
+    monkeypatch.setattr(kurs_mitschrift, "lernender_gesperrt", lambda lead: False)
+    assert _lauf() == 1 and set(_zeilen()) == {b}
+
+
+def test_schreiben_wartet_auf_einen_laufenden_loeschantrag(kurs):
+    """Der Antrag hat seine Zeilen schon entfernt, ist aber noch nicht bestaetigt."""
+    lernend, a, b = kurs
+    with ThreadPoolExecutor(1) as nebenher:
+        with server.pool.connection() as conn:
+            conn.execute("update termin_mitschriften set kurs_lead_id = null where kurs_lead_id = %s", (lernend,))
+            rm.ausnehmen(conn, [a])
+            lauf = nebenher.submit(_lauf)
+            with pytest.raises(TimeoutError):
+                lauf.result(timeout=1)
+        assert lauf.result(timeout=20) == 1
+    assert set(_zeilen()) == {b}
+
+
+def test_loeschantrag_im_laden_ohne_tabellen(wegwerf, kurs, caplog):
+    lernend, _, _ = kurs
+    server._q("drop table rowboat_mitschriften, rowboat_mitschriften_aus")
+    try:
+        _loeschantrag(lernend)
+        assert _lernender("a@x") is None and "Rowboat" not in caplog.text
+    finally:
+        _einspielen("sales_test")
+
+
+def test_gescheiterter_vermerk_haelt_den_loeschantrag_nicht_auf(wegwerf, kurs, caplog):
+    lernend, a, _ = kurs
+    _handbuch(lernend)
+    server._q("alter table rowboat_mitschriften_aus rename column mitschrift_id to verstellt")
+    try:
+        _loeschantrag(lernend)
+    finally:
+        server._q("alter table rowboat_mitschriften_aus rename column verstellt to mitschrift_id")
+    assert _lernender("a@x") is None and server._q("select 1 as x from kurs_handbuch") == []
+    (meldung,) = [r for r in caplog.records if r.name == "rowboat_mitschriften"]
+    assert meldung.levelno == logging.ERROR
+    assert a[:8] in meldung.getMessage() and a not in meldung.getMessage()
+    assert "UndefinedColumn" in meldung.getMessage()
 
 
 # Handbuch

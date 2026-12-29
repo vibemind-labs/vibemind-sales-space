@@ -3,6 +3,10 @@
 -- Der Taktgeber sales-termine fuehrt sie (sales-mcp/rowboat_mitschriften.py, Schalter
 -- ROWBOAT_MITSCHRIFTEN), Rowboat liest nur. Mit der Mitschrift geht die Zeile (Kaskade).
 --
+-- rowboat_mitschriften_aus: Mitschriften, die nie (wieder) bereitstehen, weil der eingetragene
+-- Lernende einen Loeschantrag stellte. Der Antrag loest ihn von der Mitschrift, danach waere der
+-- Grund sonst nirgends mehr zu sehen. Nur Kennung und Zeit; auch dieser Vermerk geht mit der Mitschrift.
+--
 -- Nur fuer den Basis-Laden: jedes andere Schema als sales und sales_test bricht ab.
 -- Aufruf (als supabase_admin):
 --
@@ -41,16 +45,21 @@ create table if not exists :"schema".rowboat_mitschriften (
   aktualisiert_am timestamptz not null default now()
 );
 
+create table if not exists :"schema".rowboat_mitschriften_aus (
+  mitschrift_id uuid primary key references :"schema".termin_mitschriften(id) on delete cascade,
+  seit timestamptz not null default now()
+);
+
 do $$
 declare
   s text := current_setting('rowboat_mitschriften.schema');
-  rechte text := 'select, insert, update, delete';
 begin
-  if s = 'sales_test' then
-    rechte := rechte || ', truncate';     -- die Testsuite leert per `truncate termin_akten cascade`
+  execute format('revoke all on %I.rowboat_mitschriften, %I.rowboat_mitschriften_aus from sales_app', s, s);
+  execute format('grant select, insert, update, delete on %I.rowboat_mitschriften to sales_app', s);
+  execute format('grant select, insert on %I.rowboat_mitschriften_aus to sales_app', s);
+  if s = 'sales_test' then              -- die Testsuite leert per `truncate termin_akten cascade`
+    execute format('grant truncate on %I.rowboat_mitschriften, %I.rowboat_mitschriften_aus to sales_app', s, s);
   end if;
-  execute format('revoke all on %I.rowboat_mitschriften from sales_app', s);
-  execute format('grant %s on %I.rowboat_mitschriften to sales_app', rechte, s);
 end $$;
 
 commit;
