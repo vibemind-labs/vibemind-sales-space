@@ -4324,6 +4324,39 @@ gescheiterte Neu-Auswertung lässt die letzte Fassung stehen, ebenso eine gesche
 eingetragenen Lernenden entfernt sie sofort und für immer, auch bei ausgeschaltetem Schalter; dafür steht die Kennung in
 `sales.rowboat_mitschriften_aus`.
 
+**Reihenfolge zum Einschalten.** Sie steht nur hier, das README des Notizen-Laufs (vibemind-os,
+`spaces/rowboat/geschaeftsdaten/README.md`) verweist darauf. Jeder Schritt erst, wenn die Prüfung des vorigen stimmt:
+
+1. **SQL-Skript** einspielen („Einspielen“ unten).
+   Prüfung: `select to_regclass('sales.rowboat_mitschriften'), to_regclass('sales.rowboat_mitschriften_aus');` zeigt zwei
+   Namen.
+2. **Leserecht für `rowboat_leser`** vergeben; Befehle im README des Notizen-Laufs.
+   Prüfung: das verify-Skript dort läuft ohne Fehler durch.
+3. **Alles, was Notizen liest, auf den neuen Stand bringen und neu starten, vor der ersten Notiz.** Sonst gehen Titel und
+   Texte ungefragt an ein Modell.
+   - Rowboat-Kern auf der Zentrale. Prüfung:
+     `docker exec <rowboat-container> grep -cE 'hideMitschriften: [A-Za-z_]+\.boolean' rowboat-server.cjs` ergibt mindestens
+     1. Bei 0 ist der Kern alt oder `packages/shared` wurde nicht vor `packages/core` gebaut; die Sperre wirkt dann nicht.
+   - Rowboat-Kern am PC. Prüfung: dieselbe Suche in der `rowboat-server.cjs`, die dort läuft.
+   - Marketing-Arbeiter mit dem Wissenslauf (`marketing_chat_arbeiter`, PC). Prüfung: `"mitschriften"` steht in seinem
+     Checkout in `spaces/marketing/claw/wissen_lauf.py` bei `SPERRORDNER`, und der Prozess ist jünger als dieser Stand.
+   - Nächtliche Wissensprüfung (Zentrale). Prüfung: `grep -ci mitschriften` auf
+     `spaces/rowboat/wissens_pruefung/pruefung.py` im dortigen Checkout ergibt mindestens 1.
+   - App, mit `/mitschriften` in `SALES_UI_PATHS`. Prüfung: `electron-app/meetings-blatt.js` liegt im laufenden Checkout, und
+     die App ist nach Update und Eintrag neu gestartet.
+4. **Sales-Code** ausrollen (`bash deploy/update.sh`).
+   Prüfung: `for d in sales-mcp sales-termine sales-ui; do docker exec $d grep -c ausnehmen kurs_handbuch.py; done` ergibt
+   dreimal 1.
+5. **Frühere Löschanträge** durchsehen (unten).
+   Prüfung: Die Regel dort ist erfüllt, und die Zahl der eingetragenen Kennungen stimmt.
+6. **Schalter** setzen und `sales-termine` neu erzeugen („Einschalten“ unten).
+   Prüfung: `docker exec sales-termine printenv ROWBOAT_MITSCHRIFTEN` zeigt `an`, und die Zeilenzahl stimmt („Prüfen“
+   unten).
+7. **Notizen-Lauf** erst trocken laufen lassen, dann seinen Zeitgeber einschalten; Befehle im README.
+   Prüfung: Der Trockenlauf will so viele Notizen schreiben, wie Zeilen bereitstehen. Danach zeigt
+   `systemctl list-timers rowboat-mitschriften.timer` den nächsten Lauf, und das Protokoll nennt nach dem ersten dieselbe
+   Zahl.
+
 **Einspielen** (eigenes Ja, legt beide Tabellen an), als `supabase_admin` und **vor dem neuen Code**: Ein Löschantrag,
 den der neue Code ohne die Tabellen bearbeitet, hinterlässt keinen Vermerk. Scheitert die Sicherung, läuft durch das `&&`
 auch die Änderung nicht. Ein zweiter Lauf ändert nichts:
@@ -4336,7 +4369,7 @@ docker exec -i <db-container> psql -U supabase_admin -d postgres \
   -v ON_ERROR_STOP=1 -v schema=sales < db/rowboat-mitschriften.sql
 ```
 
-Das Leserecht für Rowboat vergibt dieses Skript nicht; es gehört zur Lese-Rolle von Rowboat.
+Das Leserecht für Rowboat vergibt dieses Skript nicht (Schritt 2).
 
 **Frühere Löschanträge** (Pflicht, wenn Skript und neuer Code laufen, vor dem Einschalten): Der Löschantrag eines
 Lernenden, der nicht Teilnehmer war, löste früher die Zuordnung ohne Vermerk; seine Mitschrift käme sonst nach Rowboat.
@@ -4393,7 +4426,16 @@ alle vorhandenen fertigen Mitschriften mit.
 **Kurz ausschalten:** `ROWBOAT_MITSCHRIFTEN=` leeren und `sales-termine` neu erzeugen. Das hält beide Seiten an und
 löscht nichts: Zeilen und Notizen bleiben stehen, und niemand nimmt eine Notiz bei einer Sperre oder Löschung weg, auch
 wenn ihre Zeile schon weg ist. Handgriff, solange er aus ist: nach jeder Sperre, jeder gelöschten Mitschrift und jedem
-Löschantrag die Notizen der betroffenen Termine in Rowboat unter `Mitschriften/<Rubrik>/` von Hand löschen.
+Löschantrag die Notizen der betroffenen Termine unter `Mitschriften/<Rubrik>/` von Hand endgültig löschen:
+
+1. Auf der Zentrale löschen, in `~/rowboat-data/knowledge/Mitschriften/` oder in Rowboat. Nur am PC gelöscht, holt der
+   Wissens-Spiegel die Datei von der Zentrale zurück.
+2. Den Abgleich abwarten (alle fünf Minuten), bis die Datei auch am PC unter `~/.rowboat/knowledge/Mitschriften/` fehlt.
+   War sie dort geändert, sichert der Spiegel diese Fassung vorher auf der Zentrale unter `knowledge/_konflikte/<Tag>/`:
+   dort nachsehen und löschen, ebenso Kopien namens `… (Konflikt …).md` neben der Notiz.
+3. Beide Papierkörbe durchsehen, `~/rowboat-data/.trash/` auf der Zentrale und `~/.rowboat/.trash/` am PC, und die
+   betroffene Datei dort entfernen. Rowboat verschiebt beim Löschen nur: Sie liegt dort mit vollem Inhalt als
+   `<Zahl>-<Name>.md`.
 
 **Länger ausschalten:** erst alles abräumen, dann den Schalter leeren.
 
@@ -4402,7 +4444,8 @@ Löschantrag die Notizen der betroffenen Termine in Rowboat unter `Mitschriften/
    `ROWBOAT_MITSCHRIFTEN=aus docker compose up -d --no-deps --force-recreate sales-termine`
 2. Die Tabelle leeren: `delete from sales.rowboat_mitschriften;`. `sales.rowboat_mitschriften_aus` nie leeren.
 3. Einen Lauf abwarten (höchstens rund zehn Minuten) und nachsehen, dass unter `Mitschriften/` außer in `Anmerkungen/`
-   keine Notizen mehr liegen. Bis dahin `sales-termine` nicht noch einmal erzeugen, sonst füllt er die Tabelle wieder.
+   keine Notizen mehr liegen. Bis Schritt 4 kein `deploy/update.sh` und `sales-termine` auch sonst nicht neu erzeugen:
+   Er bekäme wieder den Wert aus der `.env` und füllte die Tabelle neu.
    Waren es mehr als 20 Notizen, hält danach der Wissens-Spiegel zum PC an: dort denselben Handgriff ausführen, den das
    README des Notizen-Laufs nennt (Abschnitt „Mitschriften“).
 4. In der `.env` `ROWBOAT_MITSCHRIFTEN=` leeren. Der Taktgeber steht schon auf aus.
@@ -4410,6 +4453,10 @@ Löschantrag die Notizen der betroffenen Termine in Rowboat unter `Mitschriften/
 Den Taktgeber dafür nicht anhalten: Solange er steht, kommt kein Bot in einen Termin, und Pause und Notbremse einer
 laufenden Aufnahme wirken nicht. Auch das kurze Neuerzeugen nicht während eines Termins mit Bot. Beim Wiedereinschalten
 füllt sich die Tabelle von selbst. `Mitschriften/Anmerkungen/` ist immer ein Handgriff (`docs/06_DSGVO.md`).
+
+**Sales-Code zurücknehmen:** vorher „Länger ausschalten“ ganz ausführen. Der alte Code entfernt bei einer
+Sperre oder beim Löschantrag eines Lernenden keine Zeile mehr, der Notizen-Lauf pflegt die Notizen aber weiter, solange
+der Schalter auf `an` steht.
 
 **Bericht und Handbuch in der App:** `GET /mitschriften/blatt?kennung=<mitschrift_id>&seite=bericht|handbuch` liefert
 dieselbe Datei wie `/mitschriften/bericht` und `/mitschriften/handbuch`, mit derselben Anmeldung. Endet der User-Agent
