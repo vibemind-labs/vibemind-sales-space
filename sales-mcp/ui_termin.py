@@ -146,8 +146,8 @@ def _kopf(akte: dict, kunden: list[dict], schreiben: bool) -> str:
                     for k in kunden) or "Kunde noch nicht verknüpft"
     link = _link_ok(akte["beitreten"]["link"])
     if link:
-        beitreten = (f'<a class="knopf gross" href="{_e(link)}" rel="noopener noreferrer">'
-                     'Beitreten</a>')
+        beitreten = (f'<a class="knopf gross" href="{_e(link)}" target="_blank" '
+                     'rel="noopener noreferrer">Beitreten</a>')
     else:
         beitreten = '<p class="meta">Kein Beitritts-Link im Termin.</p>'
     status = STATUS_TEXT.get(akte["status"], akte["status"])

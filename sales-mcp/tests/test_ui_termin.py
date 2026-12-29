@@ -175,8 +175,9 @@ def test_seite_mit_beitreten_knopf():
     _teilnehmer("u1", lead)
     a = _get(_pfad("u1"))
     assert a.status_code == 200
-    assert f'<a class="knopf gross" href="{MEET}"' in a.text
-    assert ">Beitreten</a>" in a.text
+    # In einem neuen Fenster: in der App bleibt die Akte stehen.
+    assert (f'<a class="knopf gross" href="{MEET}" target="_blank" '
+            'rel="noopener noreferrer">Beitreten</a>') in a.text
     assert "Karla Kunde (Firma GmbH)" in a.text
     assert "Beratung <b>bAV</b>" not in a.text and "Beratung &lt;b&gt;bAV&lt;/b&gt;" in a.text
     assert "Mitschrift-Bot: <b>geplant</b>" in a.text
