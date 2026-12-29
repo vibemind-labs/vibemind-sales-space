@@ -220,7 +220,8 @@ Checkliste für die Kopie der Auswertung in Rowboat (Runbook: Abschnitt „Mitsc
       (Abschnitt „Kursmitschrift und Kurs-Handbuch“), ihre Zeile geht mit dem Antrag sofort, auch bei ausgeschaltetem
       `ROWBOAT_MITSCHRIFTEN`. Sie kommt nie wieder, auch nicht, wenn der Kontakt gelöscht oder jemand anderes als
       Lernender gewählt ist: Die Tabelle `sales.rowboat_mitschriften_aus` merkt sich dafür nur Kennung der Mitschrift
-      und Zeitpunkt, bis die Mitschrift selbst gelöscht wird. Eine Abwahl von Hand vermerkt nichts.
+      und Zeitpunkt, bis die Mitschrift selbst gelöscht wird. Eine Abwahl von Hand vermerkt nichts. Scheitert der
+      Vermerk, meldet der Löschantrag einen Fehler, gilt als nicht vermerkt und ist zu wiederholen.
 - [ ] **Gesperrter Lernender ohne Löschantrag:** Eine Sperre allein vermerkt nichts, sie wirkt über den Kontakt. Wird
       der Kontakt gelöscht, ohne dass ein Löschantrag vermerkt ist, stellt der Taktgeber die Mitschrift wieder bereit.
       Darum vor dem Löschen immer erst den Löschantrag vermerken.

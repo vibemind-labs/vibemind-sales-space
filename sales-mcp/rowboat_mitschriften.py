@@ -53,20 +53,17 @@ def inhalt_aus(auswertung: dict) -> dict:
 
 def ausnehmen(conn, ids: list) -> None:
     """Loeschantrag des Lernenden, in dessen Transaktion: diese Mitschriften stehen Rowboat nie wieder
-    bereit, ihre Zeilen gehen sofort. Gilt unabhaengig vom Schalter. In Laeden ohne die Tabellen
-    geschieht nichts; ein Fehler hier haelt den Loeschantrag nicht auf (Sicherungspunkt)."""
+    bereit, ihre Zeilen gehen sofort. Gilt unabhaengig vom Schalter. Ein Fehler geht nach oben und rollt
+    alles zurueck, der Antrag ist dann zu wiederholen; ohne Vermerk kaeme die Mitschrift still wieder."""
     if not ids:
         return
-    try:
-        with conn.transaction():
-            if not conn.execute("select to_regclass('rowboat_mitschriften_aus') as t").fetchone()["t"]:
-                return
-            conn.execute("insert into rowboat_mitschriften_aus (mitschrift_id) select unnest(%s::uuid[]) "
-                         "on conflict do nothing", (ids,))
-            conn.execute("delete from rowboat_mitschriften where mitschrift_id = any(%s::uuid[])", (ids,))
-    except Exception as e:  # noqa: BLE001
-        LOG.error("Rowboat-Vermerk zum Loeschantrag fehlt (%s), von Hand nachtragen: mitschrift=%s",
-                  type(e).__name__, ",".join(str(i)[:8] for i in ids))
+    # Nur Laeden ganz ohne die Tabellen haben nichts zu tun; fehlt bloss eine, soll es auffallen.
+    if not conn.execute("select coalesce(to_regclass('rowboat_mitschriften'), "
+                        "to_regclass('rowboat_mitschriften_aus')) as t").fetchone()["t"]:
+        return
+    conn.execute("insert into rowboat_mitschriften_aus (mitschrift_id) select unnest(%s::uuid[]) "
+                 "on conflict do nothing", (ids,))
+    conn.execute("delete from rowboat_mitschriften where mitschrift_id = any(%s::uuid[])", (ids,))
 
 
 def _gesperrt(z: dict) -> bool:

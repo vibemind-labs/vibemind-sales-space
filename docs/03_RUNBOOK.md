@@ -4373,13 +4373,11 @@ eigenen Seiten (Klasse am `<body>`, Kopf `X-VibeMind-Seite`). Die gespeicherte D
 - `Schritt rowboat fehlgeschlagen (UndefinedTable)`: Das Skript ist nicht eingespielt.
 - `Rowboat-Mitschrift uid=… nicht abgeglichen (<Fehlerart>)`: Prüfung oder Schreiben scheiterte nur für diese
   Mitschrift. Ihre Zeile bleibt, wie sie ist; der nächste Lauf versucht es wieder.
-- `Rowboat-Vermerk zum Loeschantrag fehlt (<Fehlerart>), von Hand nachtragen: mitschrift=…`: Der Löschantrag ging durch,
-  die Mitschriften stehen aber noch bereit. Nach Behebung je genannter Kennung (erste acht Zeichen):
-  ```sql
-  insert into sales.rowboat_mitschriften_aus (mitschrift_id)
-    select id from sales.termin_mitschriften where id::text like '<kennung>%' on conflict do nothing;
-  delete from sales.rowboat_mitschriften where mitschrift_id::text like '<kennung>%';
-  ```
+- Der Löschantrag meldet `Mitschriften nicht abgeraeumt – Antrag erneut ausfuehren`, im Protokoll steht
+  `Loeschantrag: Mitschriften nicht abgeraeumt (<Fehlerart>)`: Das kann auch der Vermerk für Rowboat sein. Der Lernende,
+  sein Handbuch und die Zeilen in `sales.rowboat_mitschriften` sind dann unverändert und der Kontakt ist nicht vermerkt.
+  Ursache beheben und den Antrag wiederholen. `UndefinedTable`: Es fehlt eine der beiden Tabellen, das Skript noch
+  einmal einspielen. Läden ganz ohne die Tabellen sind nicht betroffen.
 
 ## Video-Werkbank: Betrieb (seit 12.11.2026)
 

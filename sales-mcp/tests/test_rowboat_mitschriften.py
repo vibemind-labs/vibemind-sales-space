@@ -559,29 +559,45 @@ def test_schreiben_wartet_auf_einen_laufenden_loeschantrag(kurs):
     assert set(_zeilen()) == {b}
 
 
-def test_loeschantrag_im_laden_ohne_tabellen(wegwerf, kurs, caplog):
+def test_loeschantrag_im_laden_ohne_tabellen(wegwerf, kurs):
     lernend, _, _ = kurs
     server._q("drop table rowboat_mitschriften, rowboat_mitschriften_aus")
     try:
         _loeschantrag(lernend)
-        assert _lernender("a@x") is None and "Rowboat" not in caplog.text
+        assert _lernender("a@x") is None
     finally:
         _einspielen("sales_test")
 
 
-def test_gescheiterter_vermerk_haelt_den_loeschantrag_nicht_auf(wegwerf, kurs, caplog):
-    lernend, a, _ = kurs
+def test_gescheiterter_vermerk_laesst_alles_stehen_und_ist_wiederholbar(wegwerf, kurs):
+    lernend, a, b = kurs
     _handbuch(lernend)
+    _lauf(1)
+    vorher = _zeilen()
     server._q("alter table rowboat_mitschriften_aus rename column mitschrift_id to verstellt")
     try:
-        _loeschantrag(lernend)
+        antwort = json.loads(server.loeschantrag_vermerken(lernend, "Telefonat"))
     finally:
         server._q("alter table rowboat_mitschriften_aus rename column verstellt to mitschrift_id")
-    assert _lernender("a@x") is None and server._q("select 1 as x from kurs_handbuch") == []
-    (meldung,) = [r for r in caplog.records if r.name == "rowboat_mitschriften"]
-    assert meldung.levelno == logging.ERROR
-    assert a[:8] in meldung.getMessage() and a not in meldung.getMessage()
-    assert "UndefinedColumn" in meldung.getMessage()
+    assert "erneut ausfuehren" in antwort["fehler"]
+    assert str(_lernender("a@x")) == lernend and _zeilen() == vorher and _vermerkt() == set()
+    assert len(server._q("select 1 as x from kurs_handbuch")) == 1
+    (kontakt,) = server._q("select enrichment from leads where id = %s", (lernend,))
+    assert not server._loeschantrag(kontakt["enrichment"])
+    _loeschantrag(lernend)
+    assert _lernender("a@x") is None and set(_zeilen()) == {b} and _vermerkt() == {a}
+    assert server._q("select 1 as x from kurs_handbuch") == []
+
+
+@pytest.mark.parametrize("fehlt", ["rowboat_mitschriften", "rowboat_mitschriften_aus"])
+def test_fehlt_nur_eine_tabelle_scheitert_der_loeschantrag_sichtbar(wegwerf, kurs, fehlt):
+    lernend, _, _ = kurs
+    server._q(f"drop table {fehlt}")
+    try:
+        assert "erneut ausfuehren" in json.loads(server.loeschantrag_vermerken(lernend, "Telefonat"))["fehler"]
+        assert str(_lernender("a@x")) == lernend
+    finally:
+        _einspielen("sales_test")
 
 
 # Handbuch
