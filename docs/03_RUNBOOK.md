@@ -4311,8 +4311,9 @@ enthalten nur gekürzte uid, Anzahlen und die Art von Fehlern – keine Titel, N
 
 Mit `ROWBOAT_MITSCHRIFTEN=an` stellt `sales-termine` fertige Mitschriften in der Tabelle `sales.rowboat_mitschriften`
 bereit (letzter Schritt `rowboat` im Takt, Modul `sales-mcp/rowboat_mitschriften.py`, höchstens alle zwei Minuten).
-Rowboat liest nur diese Tabelle und macht daraus Notizen. Nur im Basis-Laden: In jedem anderen Schema tut der Schritt
-nichts, und das Skript bricht ab. Was kopiert wird und wer es löscht: `docs/06_DSGVO.md`, „Mitschriften in Rowboat“.
+Rowboat liest nur diese Tabelle und macht daraus alle zehn Minuten Notizen; dieser Lauf liest denselben Schalter jedes
+Mal neu aus der `.env` des Basis-Ladens. Nur im Basis-Laden: In jedem anderen Schema tut der Schritt nichts, und das
+Skript bricht ab. Was kopiert wird und wer es löscht: `docs/06_DSGVO.md`, „Mitschriften in Rowboat“.
 
 **Wann eine Zeile entsteht:** Die Auswertung ist fertig, die Rubrik gesetzt und niemand gesperrt (Teilnehmer oder
 eingetragener Lernender). `Unsortiert` zählt erst, wenn es von Hand gesetzt ist oder die Einordnung keine Versuche mehr
@@ -4389,16 +4390,24 @@ alle vorhandenen fertigen Mitschriften mit.
            where auswertung_status = 'fertig' and rubrik is not null) as fertig;
   ```
 
-**Ausschalten:** `ROWBOAT_MITSCHRIFTEN=` leeren und `sales-termine` neu erzeugen. Dann prüft niemand mehr auf neue
-Sperren: Vorhandene Zeilen bleiben stehen, nur gelöschte Mitschriften und der Löschantrag des Lernenden nehmen ihre Zeile
-noch mit. Soll es länger aus bleiben, die Tabelle leeren (`delete from sales.rowboat_mitschriften;`); Rowboat entfernt
-die Notizen beim nächsten Lauf. Beim Wiedereinschalten füllt sie sich von selbst.
+**Kurz ausschalten:** `ROWBOAT_MITSCHRIFTEN=` leeren und `sales-termine` neu erzeugen. Das hält beide Seiten an und
+löscht nichts: Zeilen und Notizen bleiben stehen, und niemand nimmt eine Notiz bei einer Sperre oder Löschung weg, auch
+wenn ihre Zeile schon weg ist. Handgriff, solange er aus ist: nach jeder Sperre, jeder gelöschten Mitschrift und jedem
+Löschantrag die Notizen der betroffenen Termine in Rowboat unter `Mitschriften/<Rubrik>/` von Hand löschen.
 
-**Auch Rowboat hat einen Schalter** mit demselben Namen. Ist er dort aus, bleiben schon geschriebene Notizen stehen, und
-niemand nimmt sie bei einer Sperre oder Löschung weg, selbst wenn die Zeile hier schon weg ist. Handgriff, solange er aus
-ist: nach jeder Sperre und jedem Löschantrag in Rowboat unter `Mitschriften/<Rubrik>/` die Notizen der betroffenen
-Termine von Hand löschen. Soll er länger aus bleiben, vorher hier ausschalten, die Tabelle leeren und Rowboat noch einmal
-laufen lassen; das räumt alle Notizen ab. `Mitschriften/Anmerkungen/` ist immer ein Handgriff (`docs/06_DSGVO.md`).
+**Länger ausschalten:** erst alles abräumen, dann den Schalter leeren.
+
+1. Nur den Taktgeber umstellen, die `.env` bleibt auf `an`, damit der Lauf für die Notizen weiterarbeitet (der Wert vor
+   dem Befehl geht der `.env` vor):
+   `ROWBOAT_MITSCHRIFTEN=aus docker compose up -d --no-deps --force-recreate sales-termine`
+2. Die Tabelle leeren: `delete from sales.rowboat_mitschriften;`. `sales.rowboat_mitschriften_aus` nie leeren.
+3. Einen Lauf abwarten (höchstens rund zehn Minuten) und nachsehen, dass unter `Mitschriften/` außer in `Anmerkungen/`
+   keine Notizen mehr liegen. Bis dahin `sales-termine` nicht noch einmal erzeugen, sonst füllt er die Tabelle wieder.
+4. In der `.env` `ROWBOAT_MITSCHRIFTEN=` leeren. Der Taktgeber steht schon auf aus.
+
+Den Taktgeber dafür nicht anhalten: Solange er steht, kommt kein Bot in einen Termin, und Pause und Notbremse einer
+laufenden Aufnahme wirken nicht. Auch das kurze Neuerzeugen nicht während eines Termins mit Bot. Beim Wiedereinschalten
+füllt sich die Tabelle von selbst. `Mitschriften/Anmerkungen/` ist immer ein Handgriff (`docs/06_DSGVO.md`).
 
 **Bericht und Handbuch in der App:** `GET /mitschriften/blatt?kennung=<mitschrift_id>&seite=bericht|handbuch` liefert
 dieselbe Datei wie `/mitschriften/bericht` und `/mitschriften/handbuch`, mit derselben Anmeldung. Endet der User-Agent

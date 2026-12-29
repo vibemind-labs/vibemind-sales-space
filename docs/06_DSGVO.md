@@ -215,7 +215,8 @@ Checkliste für die Kopie der Auswertung in Rowboat (Runbook: Abschnitt „Mitsc
 - [ ] **Wer löscht:** Wird die Mitschrift gelöscht (Aufnahme verwerfen, Löschantrag eines Teilnehmers), geht die Zeile
       sofort mit. Bei einer Sperre eines Teilnehmers oder des eingetragenen Lernenden entfernt sie der Taktgeber
       `sales-termine`, in der Regel nach rund zwei Minuten, während einer laufenden Auswertung später.
-      Die Notiz verschwindet beim nächsten Lauf von Rowboat.
+      Die Notiz verschwindet beim nächsten Lauf von Rowboat. Bei ausgeschaltetem `ROWBOAT_MITSCHRIFTEN` steht auch dieser
+      Lauf: Notizen bleiben dann stehen und sind von Hand zu löschen (Runbook, „Kurz ausschalten“).
       Scheitert die Sperrprüfung, entsteht nichts Neues und Vorhandenes bleibt bis zur nächsten Prüfung.
 - [ ] **Löschantrag eines eingetragenen Lernenden, der nicht Teilnehmer war:** Die Mitschrift des Termins bleibt
       (Abschnitt „Kursmitschrift und Kurs-Handbuch“), ihre Zeile geht mit dem Antrag sofort, auch bei ausgeschaltetem
