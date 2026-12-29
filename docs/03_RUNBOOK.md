@@ -4325,25 +4325,43 @@ eingetragenen Lernenden entfernt sie sofort und für immer, auch bei ausgeschalt
 `sales.rowboat_mitschriften_aus`.
 
 **Reihenfolge zum Einschalten.** Sie steht nur hier, das README des Notizen-Laufs (vibemind-os,
-`spaces/rowboat/geschaeftsdaten/README.md`) verweist darauf. Jeder Schritt erst, wenn die Prüfung des vorigen stimmt:
+`spaces/rowboat/geschaeftsdaten/README.md`) verweist darauf. Voraussetzung: Die Änderungen in
+Sales, vibemind-os (samt übernommener Rowboat-Kopie) und App liegen zusammengeführt und hochgeladen auf den Zweigen,
+von denen ausgerollt wird. Jeder Schritt erst, wenn die Prüfung des vorigen stimmt:
 
-1. **SQL-Skript** einspielen („Einspielen“ unten).
+1. **SQL-Skript** einspielen („Einspielen“ unten; der Befehl holt es selbst, `update.sh` kommt erst in Schritt 4).
    Prüfung: `select to_regclass('sales.rowboat_mitschriften'), to_regclass('sales.rowboat_mitschriften_aus');` zeigt zwei
    Namen.
-2. **Leserecht für `rowboat_leser`** vergeben; Befehle im README des Notizen-Laufs.
-   Prüfung: das verify-Skript dort läuft ohne Fehler durch.
+2. **Leserecht für `rowboat_leser`** vergeben. Zuerst den vibemind-os-Checkout der Zentrale nachziehen:
+   `bash ~/sales-claw/deploy/marketing-aktualisieren.sh`. Das holt den ganzen Stand von `master` nach `~/marketing-os`,
+   auch die Dateien für Schritt 3 und 7, und startet `marketing-api` neu, wenn sich dort etwas geändert hat. Die
+   Datenbank fasst es nicht an: Braucht der neue Stand eine Migration der Marketing-Seite, diese vorher einspielen. An
+   den Diensten von Sales ändert es nichts.
+   Prüfung davor: `grep -ci mitschriften ~/marketing-os/spaces/rowboat/geschaeftsdaten/db/*rowboat_leser.sql` zeigt für
+   beide Dateien mehr als 0. Bei 0 fehlt der neue Stand, und die alte Prüfdatei liefe grün, obwohl das Recht fehlt.
+   Dann in diesem Ordner die Befehle aus dem README des Notizen-Laufs („Leserecht“).
+   Prüfung: `verify_rowboat_leser.sql` läuft ohne Fehler durch.
 3. **Alles, was Notizen liest, auf den neuen Stand bringen und neu starten, vor der ersten Notiz.** Sonst gehen Titel und
    Texte ungefragt an ein Modell.
-   - Rowboat-Kern auf der Zentrale. Prüfung:
+   - Rowboat-Kern auf der Zentrale, bauen, übertragen und neu erzeugen nach
+     `spaces/rowboat/deploy/headless/README.md` in vibemind-os. Prüfung:
      `docker exec <rowboat-container> grep -cE 'hideMitschriften: [A-Za-z_]+\.boolean' rowboat-server.cjs` ergibt mindestens
      1. Bei 0 ist der Kern alt oder `packages/shared` wurde nicht vor `packages/core` gebaut; die Sperre wirkt dann nicht.
-   - Rowboat-Kern am PC. Prüfung: dieselbe Suche in der `rowboat-server.cjs`, die dort läuft.
+   - Rowboat-Kern am PC. Mit `VIBEMIND_ROWBOAT_MODUS=direkt` in der `.env` der App entfällt er: Sie nutzt den Kern der
+     Zentrale. Sonst (`embed`, die Vorgabe) die Rowboat-Kopie neu bauen und neu starten. Prüfung in ihrem Ordner
+     `apps/x`: `grep -c 'hideMitschriften: z.boolean' packages/shared/dist/turns.js` ergibt mindestens 1, und
+     `grep -rl hideMitschriften packages/core/dist` nennt Dateien.
    - Marketing-Arbeiter mit dem Wissenslauf (`marketing_chat_arbeiter`, PC). Prüfung: `"mitschriften"` steht in seinem
      Checkout in `spaces/marketing/claw/wissen_lauf.py` bei `SPERRORDNER`, und der Prozess ist jünger als dieser Stand.
-   - Nächtliche Wissensprüfung (Zentrale). Prüfung: `grep -ci mitschriften` auf
-     `spaces/rowboat/wissens_pruefung/pruefung.py` im dortigen Checkout ergibt mindestens 1.
-   - App, mit `/mitschriften` in `SALES_UI_PATHS`. Prüfung: `electron-app/meetings-blatt.js` liegt im laufenden Checkout, und
-     die App ist nach Update und Eintrag neu gestartet.
+   - Wissens-Spiegel (PC), sonst nennen seine Meldungen Titel. Prüfung: `grep -ci mitschriften` auf
+     `spaces/rowboat/scripts/wissens_spiegel.py` im Checkout, aus dem er läuft, ergibt mindestens 1.
+   - Nächtliche Wissensprüfung (Zentrale), schon mit Schritt 2 neu. Prüfung:
+     `grep -ci mitschriften ~/marketing-os/spaces/rowboat/wissens_pruefung/pruefung.py` ergibt mindestens 1.
+   - App, mit `ROWBOAT_MEETINGS=an` und `/mitschriften` in `SALES_UI_PATHS`; die übrigen Voraussetzungen stehen in ihrer
+     `.env.example`. Ohne den Schalter fehlen die Knöpfe an der Notiz. Dazu die Oberfläche von Rowboat neu bauen (im
+     Direkt-Modus der Ordner aus `VIBEMIND_ROWBOAT_RENDERER_DIST`). Prüfung: `electron-app/meetings-blatt.js` liegt im
+     laufenden Checkout, `grep -rl 'Anmerkung schreiben'` im Ordner der gebauten Oberfläche nennt eine Datei, und die App
+     ist danach neu gestartet.
 4. **Sales-Code** ausrollen (`bash deploy/update.sh`).
    Prüfung: `for d in sales-mcp sales-termine sales-ui; do docker exec $d grep -c ausnehmen kurs_handbuch.py; done` ergibt
    dreimal 1.
@@ -4355,18 +4373,25 @@ eingetragenen Lernenden entfernt sie sofort und für immer, auch bei ausgeschalt
 7. **Notizen-Lauf** erst trocken laufen lassen, dann seinen Zeitgeber einschalten; Befehle im README.
    Prüfung: Der Trockenlauf will so viele Notizen schreiben, wie Zeilen bereitstehen. Danach zeigt
    `systemctl list-timers rowboat-mitschriften.timer` den nächsten Lauf, und das Protokoll nennt nach dem ersten dieselbe
-   Zahl.
+   Zahl. Zuletzt in der App eine Mitschrift öffnen und „Bericht öffnen“ anklicken: Der Bericht erscheint.
 
 **Einspielen** (eigenes Ja, legt beide Tabellen an), als `supabase_admin` und **vor dem neuen Code**: Ein Löschantrag,
-den der neue Code ohne die Tabellen bearbeitet, hinterlässt keinen Vermerk. Scheitert die Sicherung, läuft durch das `&&`
-auch die Änderung nicht. Ein zweiter Lauf ändert nichts:
+den der neue Code ohne die Tabellen bearbeitet, hinterlässt keinen Vermerk. Das Skript kommt aus dem
+geholten Stand, ohne den Checkout vorzuziehen (sonst meldet `update.sh` danach „Bereits aktuell“ und baut nichts).
+Scheitert Holen oder Sicherung oder ist das Skript leer, läuft durch das `&&` auch die Änderung nicht. Nur die Zeile
+„Eingespielt“ heißt Erfolg. Ein zweiter Lauf ändert nichts:
 
 ```bash
-mkdir -p ~/sicherung
-( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d postgres --schema=sales \
-  > ~/sicherung/sales-vor-rowboat-mitschriften-$(date +%F-%H%M%S).sql ) &&
+cd ~/sales-claw && mkdir -p ~/sicherung && ( umask 077
+skript=~/sicherung/rowboat-mitschriften.sql
+git fetch origin &&
+git show "origin/$(git rev-parse --abbrev-ref HEAD):db/rowboat-mitschriften.sql" > "$skript" &&
+test -s "$skript" &&
+docker exec <db-container> pg_dump -U supabase_admin -d postgres --schema=sales \
+  > ~/sicherung/sales-vor-rowboat-mitschriften-$(date +%F-%H%M%S).sql &&
 docker exec -i <db-container> psql -U supabase_admin -d postgres \
-  -v ON_ERROR_STOP=1 -v schema=sales < db/rowboat-mitschriften.sql
+  -v ON_ERROR_STOP=1 -v schema=sales < "$skript" &&
+echo "Eingespielt" )
 ```
 
 Das Leserecht für Rowboat vergibt dieses Skript nicht (Schritt 2).
@@ -4457,6 +4482,19 @@ füllt sich die Tabelle von selbst. `Mitschriften/Anmerkungen/` ist immer ein Ha
 **Sales-Code zurücknehmen:** vorher „Länger ausschalten“ ganz ausführen. Der alte Code entfernt bei einer
 Sperre oder beim Löschantrag eines Lernenden keine Zeile mehr, der Notizen-Lauf pflegt die Notizen aber weiter, solange
 der Schalter auf `an` steht.
+
+**Rowboat-Kern oder Marketing zurücknehmen:** Die alten Läufe lesen die Notizen wieder und geben sie an ein Modell.
+Deshalb vorher:
+
+1. „Länger ausschalten“ ganz ausführen.
+2. Auf der Zentrale auch die Anmerkungen aus dem Wissensordner nehmen, verschieben statt löschen:
+   `mv ~/rowboat-data/knowledge/Mitschriften/Anmerkungen ~/mitschriften-anmerkungen-$(date +%F)`.
+3. Den Abgleich abwarten, bis `~/.rowboat/knowledge/Mitschriften/Anmerkungen/` auch am PC keine Notizen mehr enthält.
+   Hält der Spiegel wegen vieler Löschungen an, den Ordner am PC ebenso nach außerhalb verschieben. Unter
+   `knowledge/_konflikte/` auf der Zentrale nachsehen und Fassungen von Mitschriften und Anmerkungen ebenfalls
+   herausnehmen.
+
+Erst dann den alten Stand ausrollen. Nach der Rückkehr zum neuen Stand den Ordner auf der Zentrale zurücklegen.
 
 **Bericht und Handbuch in der App:** `GET /mitschriften/blatt?kennung=<mitschrift_id>&seite=bericht|handbuch` liefert
 dieselbe Datei wie `/mitschriften/bericht` und `/mitschriften/handbuch`, mit derselben Anmeldung. Endet der User-Agent
