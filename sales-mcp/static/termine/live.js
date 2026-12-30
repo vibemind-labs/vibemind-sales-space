@@ -3,7 +3,8 @@
 // (nur eigene Adressen /termine/..., dieselbe Route wie in der Akte).
 // Transkript und Bildbeschreibungen sind Fremdtext: nur per textContent. Die Knoepfe
 // sind normale Formulare der Seite; dieses Skript blendet sie nur je nach Zustand
-// ein oder aus. Bei Fehlern: "Verbindung unterbrochen", spaeter erneut versuchen.
+// ein oder aus. Bei Fehlern und nach 10 s ohne Antwort: "Verbindung unterbrochen",
+// spaeter erneut versuchen.
 (function () {
   "use strict";
   var wurzel = document.getElementById("live");
@@ -16,6 +17,8 @@
   var bilderRaster = document.getElementById("live-bilder-raster");
   var TAKT = 3000;
   var TAKT_FEHLER = 10000;
+  var ABRUF_FRIST = 10000;
+  var IN_AUFNAHME = ["wartet_auf_einlass", "laeuft"];
   var letzteAnsicht = "";
   var letzteBilder = "";
 
@@ -106,8 +109,10 @@
 
   function zeigen(d) {
     zustandEl.textContent = String(d.zustand_text || "");
-    zustandEl.setAttribute("data-zustand", String(d.zustand || ""));
-    knoepfe(String(d.zustand || ""));
+    // Nach dem Ende gibt es nichts mehr zu steuern: kein Knopf, keine Warnfarbe.
+    var zustand = IN_AUFNAHME.indexOf(d.status) < 0 ? "" : String(d.zustand || "");
+    zustandEl.setAttribute("data-zustand", zustand);
+    knoepfe(zustand);
     bilderEl.textContent = "Bilder: " + String(d.bilder_anzahl || 0);
     var ansicht = JSON.stringify([d.segmente, d.pausen]);
     if (ansicht !== letzteAnsicht) {
@@ -121,9 +126,12 @@
     }
   }
 
+  // Die naechste Runde beginnt erst, wenn diese fertig oder abgebrochen ist: nie zwei zugleich.
   function runde() {
     var naechste = TAKT;
-    fetch(url, { credentials: "same-origin", cache: "no-store",
+    var abbruch = new AbortController();
+    var frist = window.setTimeout(function () { abbruch.abort(); }, ABRUF_FRIST);
+    fetch(url, { credentials: "same-origin", cache: "no-store", signal: abbruch.signal,
                  headers: { "Accept": "application/json" } })
       .then(function (antwort) {
         if (antwort.status === 401 || antwort.status === 403) {
@@ -141,6 +149,7 @@
         naechste = TAKT_FEHLER;
       })
       .then(function () {
+        window.clearTimeout(frist);
         window.setTimeout(runde, naechste);
       });
   }

@@ -4,7 +4,8 @@ Waehrend des Meetings: grosse Zustandsanzeige, Live-Mitschrift, Bilder live (Kac
 und die Knoepfe Pause / Weiter / Notbremse. Die Seite schreibt nur den WUNSCH
 (termin_akte.aufnahme_wuenschen); den Bot steuert sales-termine und schreibt den
 bestaetigten Zustand zurueck. Angezeigt wird immer der BESTAETIGTE Zustand - nie
-„pausiert“, bevor der Bot es bestaetigt hat (R3/R18).
+„pausiert“, bevor der Bot es bestaetigt hat (R3/R18), und „Aufnahme läuft“ nur, wenn
+die Akte auf `laeuft` steht.
 
 `GET /termine/{uid}/live` HTML, `GET /termine/{uid}/live.json` Zustand fuers Skript,
 `POST /termine/{uid}/live` (aktion pause|weiter|notbremse + csrf), `GET
@@ -51,6 +52,7 @@ ZUSTAND_SPALTEN = (
     "a.aufnahme_pause_fehler, a.aufnahme_notbremse_am, "
     "(select p.von from termin_pausen p where p.uid = a.uid and p.bis is null) as pause_von, "
     "(select max(q.bis) from termin_pausen q where q.uid = a.uid) as weiter_am")
+NICHT_MEHR = "Die Aufnahme läuft nicht mehr."
 KNOPF_TEXT = {"pause": "⏸ Pause", "weiter": "▶ Weiter", "notbremse": "■ Notbremse"}
 
 
@@ -108,13 +110,24 @@ def zustand_text(name: str, z: dict, zone) -> str:
     }[name]
 
 
+def anzeige_text(name: str, z: dict, zone) -> str:
+    """Was gross auf der Seite steht. `zustand()` kennt nur Pausen und Notbremse; ob der
+    Bot ueberhaupt aufnimmt, sagt der Status der Akte."""
+    if z["status"] not in termin_akte.WUNSCH_STATUS:
+        return f"{NICHT_MEHR} {termin_akte.BOT_GEHT_TEXT}" if z["bot_geht"] else NICHT_MEHR
+    if z["status"] == "wartet_auf_einlass" and name == "an":
+        return "Bot wartet auf Einlass"
+    return zustand_text(name, z, zone)
+
+
 def _pfad(uid: str) -> str:
     return f"/termine/{quote(uid, safe='')}"
 
 
 def _zeile(uid: str) -> dict | None:
     z = server._q(
-        f"select a.uid, a.titel, a.thema, a.link, a.zeitzone, {ZUSTAND_SPALTEN} "
+        f"select a.uid, a.titel, a.thema, a.link, a.zeitzone, {ZUSTAND_SPALTEN}, "
+        f"{termin_akte.BOT_GEHT} as bot_geht "
         "from termin_akten a where a.uid = %s", (uid,))
     return z[0] if z else None
 
@@ -142,8 +155,9 @@ def _live_daten(uid: str, z: dict) -> dict:
     kacheln = [_bild_json(uid, b, zone) for b in alle[-BILDER_MAX:]]
     return {
         "gesperrt": gesperrt,
+        "status": z["status"],
         "zustand": name,
-        "zustand_text": zustand_text(name, z, zone),
+        "zustand_text": anzeige_text(name, z, zone),
         "pausiert_seit": _iso(z.get("aufnahme_pausiert_seit")),
         "segmente": [{"beginn": _iso(s["beginn"]), "uhr": f"{s['beginn'].astimezone(zone):%H:%M}",
                       "sprecher": s["sprecher"], "text": s["text"]} for s in segmente],
@@ -187,7 +201,7 @@ def routen(ui) -> list:
         if z["status"] in _BILDSTATUS_LIVE:
             kern = (f'<div id="live" data-json="{_e(_pfad(uid))}/live.json">'
                     f'<p class="live-zustand" id="live-zustand" data-zustand="{name}" '
-                    f'role="status">{_e(zustand_text(name, z, _zone_der(z)))}</p>'
+                    f'role="status">{_e(anzeige_text(name, z, _zone_der(z)))}</p>'
                     '<p class="fehler" id="live-verbindung" hidden>Verbindung unterbrochen</p>'
                     + (_knoepfe(ui, uid, name) if schreiben else "")
                     + ('<p class="fehler">Ein Teilnehmer ist gesperrt – die Live-Ansicht '
@@ -200,8 +214,11 @@ def routen(ui) -> list:
                     '<ul class="bild-raster live-bilder" id="live-bilder-raster"></ul>'
                     '</section></div></div>'
                     '<script src="/termine/live.js" defer></script>')
-        else:
+        elif z["status"] in ("geplant", "kein_link") and not z["bot_geht"]:
             kern = '<p class="meta">Die Aufnahme läuft nicht – hier gibt es nichts zu steuern.</p>'
+        else:
+            kern = (f'<p>{_e(anzeige_text(name, z, _zone_der(z)))}</p>'
+                    '<p class="meta">Hier gibt es nichts zu steuern.</p>')
         rumpf = (hinweis + f'<h1>Live: {_e(titel)}</h1>'
                  f'<p><a href="{_e(_pfad(uid))}">← Zur Termin-Akte</a></p>{meeting}{kern}')
         antwort = ui._seite(f"Live: {titel}", rumpf, titel_zeigen=False)

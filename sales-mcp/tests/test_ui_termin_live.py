@@ -4,6 +4,7 @@ Die Datenbank ist sales_test; Akten, Segmente und Pausen stehen direkt in den
 Tabellen (sales-termine ist hier nicht beteiligt)."""
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -290,6 +291,71 @@ def test_i2_pause_ohne_bestaetigung_wird_von_selbst_laut():
     d = _json()
     assert d["zustand"] == "nicht_bestaetigt"
     assert d["zustand_text"] == "⚠ Pause nicht bestätigt – Notbremse?"
+
+
+# --- Status: wartet, vorbei ---------------------------------------------------
+
+NICHT_MEHR = "Die Aufnahme läuft nicht mehr."
+RAUM = {"vexa_meeting_id": 7, "vexa_plattform": "jitsi", "vexa_native_id": "raum"}
+
+
+def _sichtbar(html):
+    """Die Knoepfe der Steuerseite, die nicht `hidden` tragen."""
+    return [aktion for kopf, aktion in re.findall(
+        r'<form ([^>]*live-knopf[^>]*)>.*?name="aktion" value="(\w+)"', html)
+        if not kopf.endswith("hidden")]
+
+
+def test_wartender_bot_nimmt_nicht_auf():
+    _akte("u1", status="wartet_auf_einlass")
+    d = _json()
+    assert (d["status"], d["zustand"], d["zustand_text"]) == (
+        "wartet_auf_einlass", "an", "Bot wartet auf Einlass")
+    t = _get(_pfad("u1") + "/live").text
+    assert "Bot wartet auf Einlass" in t and "Aufnahme läuft" not in t
+    # Beides nimmt der Server schon jetzt an, und der Bot haelt sich daran.
+    assert _sichtbar(t) == ["pause", "notbremse"]
+    for aktion, zustand in (("pause", "wird_pausiert"), ("notbremse", "notbremse_angefordert")):
+        assert _post("u1", aktion).headers["location"] == _pfad("u1") + "/live"
+        assert _json()["zustand"] == zustand
+    assert _json()["zustand_text"] == "■ Notbremse angefordert – Bot wird entfernt …"
+
+
+def test_laufende_aufnahme_sagt_es():
+    _akte("u1")
+    d = _json()
+    assert (d["status"], d["zustand_text"]) == ("laeuft", "● Aufnahme läuft")
+    assert _sichtbar(_get(_pfad("u1") + "/live").text) == ["pause", "notbremse"]
+
+
+@pytest.mark.parametrize("spalten", [
+    {}, {"aufnahme_wunsch": "pause", "aufnahme_pausiert_seit": JETZT},
+    {"aufnahme_wunsch": "pause", "aufnahme_pause_fehler": "nicht_bestaetigt"},
+    {"aufnahme_wunsch": "notbremse", "aufnahme_wunsch_am": JETZT}])
+@pytest.mark.parametrize("status", ["fertig", "fehlgeschlagen", "ohne_aufnahme"])
+def test_nach_dem_ende_laeuft_nichts_mehr(status, spalten):
+    _akte("u1", status=status, **spalten)
+    d = _json()
+    assert (d["status"], d["zustand_text"]) == (status, NICHT_MEHR)
+    t = _get(_pfad("u1") + "/live").text
+    assert NICHT_MEHR in t and 'name="aktion"' not in t
+    assert "Aufnahme läuft<" not in t and f'href="{_pfad("u1")}"' in t       # Weg zur Akte
+
+
+def test_bot_wird_noch_entfernt():
+    _akte("u1", **RAUM)
+    termin_akte.aufnahme_beenden("u1", "Kunde hat abgelehnt")
+    soll = NICHT_MEHR + " Bot wird entfernt …"
+    assert _json()["zustand_text"] == soll and soll in _get(_pfad("u1") + "/live").text
+    server._q("update termin_akten set vexa_native_id = null returning uid")
+    assert _json()["zustand_text"] == NICHT_MEHR
+    assert "wird entfernt" not in _get(_pfad("u1") + "/live").text
+
+
+def test_vor_dem_start_heisst_es_nicht_mehr_nicht():
+    _akte("u1", status="geplant")
+    t = _get(_pfad("u1") + "/live").text
+    assert "Die Aufnahme läuft nicht – " in t and NICHT_MEHR not in t
 
 
 def test_i1_pause_wunsch_ohne_offene_zeile_ist_laut():
