@@ -18,7 +18,7 @@
   var TAKT = 3000;
   var TAKT_FEHLER = 10000;
   var ABRUF_FRIST = 10000;
-  var IN_AUFNAHME = ["wartet_auf_einlass", "laeuft"];
+  var OHNE_AUFNAHME = ["geplant", "kein_link", "fertig", "fehlgeschlagen", "ohne_aufnahme"];
   var letzteAnsicht = "";
   var letzteBilder = "";
 
@@ -109,8 +109,9 @@
 
   function zeigen(d) {
     zustandEl.textContent = String(d.zustand_text || "");
-    // Nach dem Ende gibt es nichts mehr zu steuern: kein Knopf, keine Warnfarbe.
-    var zustand = IN_AUFNAHME.indexOf(d.status) < 0 ? "" : String(d.zustand || "");
+    // Ohne Aufnahme gibt es nichts zu steuern: kein Knopf, keine Warnfarbe. Fehlt der Status
+    // (aelteres Sales) oder ist er unbekannt, bleiben die Knoepfe, vor allem die Notbremse.
+    var zustand = OHNE_AUFNAHME.indexOf(d.status) < 0 ? String(d.zustand || "") : "";
     zustandEl.setAttribute("data-zustand", zustand);
     knoepfe(zustand);
     bilderEl.textContent = "Bilder: " + String(d.bilder_anzahl || 0);

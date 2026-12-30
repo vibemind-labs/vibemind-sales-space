@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 os.environ["SALES_DB_SCHEMA"] = "sales_test"
+import termin_akte  # noqa: E402
 import ui_termin_live  # noqa: E402
 
 BROWSER = r"""
@@ -84,6 +85,24 @@ def _lauf(antworten, zeiten):
 def _antwort(status, zustand="an", text="● Aufnahme läuft"):
     return {"status": status, "zustand": zustand, "zustand_text": text, "segmente": [], "pausen": [],
             "bilder": [], "bilder_anzahl": 0}
+
+
+@pytest.mark.parametrize("status", [None, "neuer-status"])
+def test_ohne_bekannten_status_gilt_der_zustand(status):
+    """Sales zurueckgenommen, Blatt noch offen: die Notbremse muss bleiben."""
+    antworten = [_antwort(status), _antwort(status, "nicht_bestaetigt", "unklar")]
+    if status is None:
+        for a in antworten:
+            del a["status"]
+    laeuft, unklar = _lauf(antworten, [0, 3000])
+    assert (laeuft["zustand"], laeuft["knoepfe"]) == ("an", ["pause", "notbremse"])
+    assert (unklar["zustand"], unklar["knoepfe"]) == ("nicht_bestaetigt", ["weiter", "notbremse"])
+
+
+@pytest.mark.parametrize("status", [s for s in termin_akte.ALLE_STATUS if s not in termin_akte.WUNSCH_STATUS])
+def test_ohne_aufnahme_kein_knopf(status):
+    ende = _lauf([_antwort(status)], [0])[0]
+    assert (ende["zustand"], ende["knoepfe"]) == ("", [])
 
 
 @pytest.mark.parametrize("haenger", ["haengt", "text haengt"])
