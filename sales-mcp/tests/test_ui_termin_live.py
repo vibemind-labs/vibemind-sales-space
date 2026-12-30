@@ -359,6 +359,17 @@ def test_vor_dem_start_heisst_es_nicht_mehr_nicht():
     assert "Die Aufnahme läuft nicht – " in t and NICHT_MEHR not in t
 
 
+@pytest.mark.parametrize("status", ["geplant", "kein_link", "ohne_aufnahme"])
+def test_seite_ohne_skript_sagt_von_wann_sie_ist(status):
+    """Vor dem Start geoeffnet, wechselt sie nie von selbst."""
+    _akte("u1", status=status)
+    t = _get(_pfad("u1") + "/live?m=nicht_aktiv").text
+    assert re.search(r"Stand \d\d:\d\d Uhr · "
+                     rf'<a href="{_pfad("u1")}/live">Aktualisieren</a>', t)
+    server._q("update termin_akten set status = 'laeuft' returning uid")
+    assert "Aktualisieren" not in _get(_pfad("u1") + "/live").text       # fragt selbst nach
+
+
 def test_i1_pause_wunsch_ohne_offene_zeile_ist_laut():
     _akte("u1", aufnahme_wunsch="pause", aufnahme_wunsch_am=_vor(1))
     assert _json()["zustand"] == "nicht_bestaetigt"

@@ -142,11 +142,11 @@ def _kunden(akte: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- Seite ----
 
-def _stand(akte: dict, aktiv: str) -> str:
-    """Von wann der Status ist: eine offene Akte zieht nicht nach."""
+def stand_zeile(weg: str) -> str:
+    """Von wann der Status ist, fuer Seiten, die nicht nachziehen; `weg` fuehrt auf dieselbe."""
     from kalender_sicht import _zone
     return (f'<span class="meta">Stand {_uhr(datetime.now(timezone.utc), _zone())} Uhr · '
-            f'<a href="{_e(_pfad(akte["uid"]))}?reiter={_e(aktiv)}">Aktualisieren</a></span>')
+            f'<a href="{_e(weg)}">Aktualisieren</a></span>')
 
 
 def _kopf(akte: dict, kunden: list[dict], schreiben: bool, aktiv: str) -> str:
@@ -169,7 +169,7 @@ def _kopf(akte: dict, kunden: list[dict], schreiben: bool, aktiv: str) -> str:
     return (f'<h1>{_e(titel)}</h1>{abgesagt}<p class="termin-wer">{wer}</p>'
             f'<p class="meta">{_e(_zeit(akte))}</p>{beitreten}{live}'
             f'<p class="termin-status">Mitschrift-Bot: <b>{_e(status)}</b>{grund} '
-            f'{_stand(akte, aktiv)}</p>'
+            f'{stand_zeile(_pfad(akte["uid"]) + "?reiter=" + aktiv)}</p>'
             + _pausen_kopf(akte)
             + (_schalter(akte) if schreiben else ""))
 

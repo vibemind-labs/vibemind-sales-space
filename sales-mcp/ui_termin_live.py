@@ -25,7 +25,7 @@ import server
 import termin_akte
 import ui_kalender
 from ui_kalender import _gesichert_json, _grund, _ok
-from ui_termin import _BILDSTATUS_LIVE, _bild_json, _e, _link_ok, _zone_der, pause_zeile
+from ui_termin import _BILDSTATUS_LIVE, _bild_json, _e, _link_ok, _zone_der, pause_zeile, stand_zeile
 
 LIVE_JS = Path(__file__).resolve().parent / "static" / "termine" / "live.js"
 SEGMENTE_MAX = 400
@@ -214,11 +214,14 @@ def routen(ui) -> list:
                     '<ul class="bild-raster live-bilder" id="live-bilder-raster"></ul>'
                     '</section></div></div>'
                     '<script src="/termine/live.js" defer></script>')
-        elif z["status"] in ("geplant", "kein_link") and not z["bot_geht"]:
-            kern = '<p class="meta">Die Aufnahme läuft nicht – hier gibt es nichts zu steuern.</p>'
-        else:
-            kern = (f'<p>{_e(anzeige_text(name, z, _zone_der(z)))}</p>'
-                    '<p class="meta">Hier gibt es nichts zu steuern.</p>')
+        else:       # ohne Skript: diese Seite wechselt nie von selbst
+            if z["status"] in ("geplant", "kein_link") and not z["bot_geht"]:
+                kern = ('<p class="meta">Die Aufnahme läuft nicht – hier gibt es nichts zu '
+                        'steuern.</p>')
+            else:
+                kern = (f'<p>{_e(anzeige_text(name, z, _zone_der(z)))}</p>'
+                        '<p class="meta">Hier gibt es nichts zu steuern.</p>')
+            kern += f'<p>{stand_zeile(_pfad(uid) + "/live")}</p>'
         rumpf = (hinweis + f'<h1>Live: {_e(titel)}</h1>'
                  f'<p><a href="{_e(_pfad(uid))}">← Zur Termin-Akte</a></p>{meeting}{kern}')
         antwort = ui._seite(f"Live: {titel}", rumpf, titel_zeigen=False)
