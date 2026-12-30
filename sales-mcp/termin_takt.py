@@ -201,7 +201,7 @@ def _bot_starten(uid: str, link: str, jetzt: datetime) -> None:
             "aufnahme_pausiert_seit = null, aufnahme_pause_fehler = null, "
             "aufnahme_notbremse_am = null "
             "where uid = %s and status = 'geplant' and vexa_meeting_id is null "
-            "and vexa_native_id is null returning uid", (uid,)):
+            "and vexa_native_id is null and not kein_bot returning uid", (uid,)):
         return
     # Eine noch offene Pause der alten Sitzung (sonst schliesst sie termin_pause._aufraeumen)
     # endet jetzt - sie wuerde sonst die ganze neue Sitzung wegfiltern.

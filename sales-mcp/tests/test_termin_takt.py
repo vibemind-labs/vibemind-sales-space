@@ -285,6 +285,35 @@ def test_kein_bot_schalter(fake):
     assert fake.anzahl("bot") == 0 and _zeile("u1")["status"] == "geplant"
 
 
+def _klick_kein_bot():
+    import ui_termin
+    return ui_termin._aktion("u1", {"aktion": "kein_bot", "wert": "an"})
+
+
+def test_kein_bot_zwischen_lesen_und_anspruch(fake, monkeypatch):
+    """Die Runde hat die Akte schon gelesen; angenommen ist angenommen: kein Bot."""
+    klicks = []
+    _akte("u1", beginn=JETZT + timedelta(seconds=30))
+    monkeypatch.setattr(termin_akte, "hat_gesperrte",
+                        lambda uid: bool(klicks.append(_klick_kein_bot())))
+    termin_takt._bot(JETZT)
+    z = _zeile("u1")
+    assert klicks == [""] and z["kein_bot"] is True
+    assert fake.anzahl("bot") == 0 and z["status"] == "geplant" and z["bot_geschickt_am"] is None
+
+
+def test_kein_bot_nach_dem_anspruch_wird_abgelehnt(fake, monkeypatch):
+    """Vor und waehrend des Aufrufs bei Vexa: der Bot kommt, also gilt der Klick nicht."""
+    klicks = []
+    _akte("u1", beginn=JETZT + timedelta(seconds=30))
+    monkeypatch.setattr(vexa, "spracherkennung_erreichbar",
+                        lambda: klicks.append(_klick_kein_bot()))
+    fake.bot_hook = lambda: klicks.append(_klick_kein_bot())
+    termin_takt._bot(JETZT)
+    assert klicks == ["kein_bot_gesperrt"] * 2
+    assert fake.anzahl("bot") == 1 and _zeile("u1")["kein_bot"] is False
+
+
 def test_kein_bot_bei_gesperrtem(fake):
     _akte("u1", beginn=JETZT + timedelta(seconds=30))
     _teilnehmer("u1", None, "weg@firma.de", grund="gesperrt")
