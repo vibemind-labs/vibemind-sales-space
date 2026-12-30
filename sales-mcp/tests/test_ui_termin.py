@@ -297,6 +297,7 @@ def _status_zeile(uid="u1", mehr=""):
 
 @pytest.mark.parametrize("felder", [
     {"status": "ohne_aufnahme", "status_grund": "Kunde hat abgelehnt"}, {"status": "kein_link"},
+    {"status": "fehlgeschlagen", "status_grund": "Meeting bei Vexa nicht mehr vorhanden"},
     {"kein_bot": True}, {"abgesagt_am": JETZT}])
 def test_akte_sagt_dass_der_bot_noch_entfernt_wird(felder):
     _akte("u1", vexa_meeting_id=11, vexa_plattform="google_meet", vexa_native_id="abc-defg-hij",
@@ -311,7 +312,7 @@ def test_akte_sagt_dass_der_bot_noch_entfernt_wird(felder):
     assert termin_akte.lesen("u1")["bot_geht"] is False
 
 
-@pytest.mark.parametrize("status", ["geplant", "wartet_auf_einlass", "laeuft", "fertig", "fehlgeschlagen"])
+@pytest.mark.parametrize("status", ["geplant", "wartet_auf_einlass", "laeuft", "fertig"])
 def test_akte_mit_erwartetem_bot_sagt_nichts_vom_entfernen(status):
     _akte("u1", status=status, vexa_native_id="abc-defg-hij")
     assert "wird entfernt" not in _status_zeile()

@@ -45,7 +45,9 @@ SYSTEM_GRUENDE = frozenset({"Vexa nicht konfiguriert", "Termin vorbei ohne Bot"}
 # und leert sie, sobald Vexa das Stoppen angenommen hat (`termin_takt._nachloeschen_eine`,
 # jede Runde neu). Sie bleibt also nur stehen, solange das Stoppen nicht gelang. Haengt
 # danach das Loeschen, bleibt nur `vexa_meeting_id` stehen: die zaehlt hier nicht.
-BOT_GEHT = ("(a.vexa_native_id is not null and (a.status in ('ohne_aufnahme', 'kein_link') "
+# `fehlgeschlagen` zaehlt mit: so endet auch, was nur in der Liste von Vexa fehlt.
+BOT_GEHT = ("(a.vexa_native_id is not null and ("
+            "a.status in ('ohne_aufnahme', 'kein_link', 'fehlgeschlagen') "
             "or (a.status = 'geplant' and (a.kein_bot or a.abgesagt_am is not null))))")
 BOT_GEHT_TEXT = "Bot wird entfernt …"
 

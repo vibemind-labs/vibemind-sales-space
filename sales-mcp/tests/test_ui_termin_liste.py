@@ -149,7 +149,8 @@ def test_stand_geplant(felder, gesperrt, soll):
 
 
 @pytest.mark.parametrize("status, felder", [
-    ("ohne_aufnahme", {}), ("kein_link", {}), ("geplant", {"kein_bot": True}), ("geplant", {})])
+    ("ohne_aufnahme", {}), ("kein_link", {}), ("fehlgeschlagen", {}), ("geplant", {"kein_bot": True}),
+    ("geplant", {})])
 def test_stand_solange_der_bot_noch_entfernt_wird(status, felder):
     zeile = _zeile(status, bot_geht=True, **felder)
     assert ui_termin_liste.stand_aus(zeile, JETZT, False) == "pruefen"
@@ -273,6 +274,7 @@ def test_auswahl(leer):
 BOT_DA = {"vexa_meeting_id": 7, "vexa_plattform": "jitsi", "vexa_native_id": "raum"}
 VORBEI = {"beginn": JETZT - 3 * STUNDE}
 BOT_GEHT = {"abgelehnt": {"status": "ohne_aufnahme"}, "ohne-link": {"status": "kein_link"},
+            "gescheitert": {"status": "fehlgeschlagen"},
             "kein-bot": {"kein_bot": True}, "abgesagt": {"abgesagt_am": JETZT}}
 
 
@@ -285,7 +287,7 @@ def test_bot_noch_im_raum_haelt_den_termin(leer):
         _akte(uid + "-rest", **VORBEI, vexa_meeting_id=7, **felder)
     _akte("abgelehnt-abgesagt", **VORBEI, **BOT_DA, status="ohne_aufnahme", abgesagt_am=JETZT)
     # Hier gilt die Regel nicht: vorbei ist vorbei.
-    for status in ("fertig", "fehlgeschlagen", "geplant"):
+    for status in ("fertig", "geplant"):
         _akte(status, **VORBEI, **BOT_DA, status=status)
     assert sorted(_uids()) == sorted([*BOT_GEHT, "abgelehnt-abgesagt"])
     assert {e["stand"] for e in _liste()["eintraege"]} == {"pruefen"}
@@ -313,6 +315,22 @@ def test_kein_alarm_mehr_sobald_der_taktgeber_den_bot_gestoppt_hat(leer, monkeyp
     lage["weg"] = True
     termin_takt._nachloeschen(JETZT)
     assert _stand() == "ohne-aufnahme"
+
+
+def test_gescheitert_haelt_nur_bis_der_bot_gestoppt_ist(leer, monkeypatch):
+    """`fehlgeschlagen` heisst auch: das Meeting fehlt in der Liste von Vexa. Der Bot kann da sein."""
+    def fehlt(mid):
+        raise vexa.VexaNichtGefunden("weg")
+    gestoppt = []
+    monkeypatch.setattr(vexa, "meeting_lesen", fehlt)
+    monkeypatch.setattr(vexa, "bot_stoppen", lambda *a: gestoppt.append(a))
+    monkeypatch.setattr(vexa, "meeting_loeschen", lambda mid: None)
+    _akte(status="laeuft", **VORBEI, **BOT_DA)
+    termin_takt._verfolgen(JETZT)
+    assert server._q("select status from termin_akten")[0]["status"] == "fehlgeschlagen"
+    assert _stand() == "pruefen"
+    termin_takt._nachloeschen(JETZT)
+    assert gestoppt == [("jitsi", "raum")] and _uids() == []
 
 
 @pytest.mark.parametrize("jetzt, grenze", [
