@@ -4041,7 +4041,10 @@ ohne die anderen Dienste anzufassen:
 Eine Akte, die daran gescheitert ist, schickt den Bot erst wieder, wenn sie auf `geplant` steht (Status `fehlgeschlagen`,
 keine Vexa-Ids, Ende noch nicht vorbei).
 
-**Rückbau** (trifft nur das Projekt `vexa`):
+**Rückbau** (trifft nur das Projekt `vexa`): Vorher auf offene Bots sehen, denn danach kann `sales-termine` keinen mehr
+stoppen, und die Termine bleiben in Rowboat auf „bitte nachsehen“.
+`select count(*) from sales.termin_akten where vexa_native_id is not null;` muss 0 ergeben. Sonst laufende Aufnahmen
+beenden und die nächste Runde abwarten.
 
     VEXA_C="docker compose -f $HOME/sales-claw/deploy/vexa/docker-compose.yml -p vexa"
     $VEXA_C down                                 # Container und Netz vexa_default; Volumes bleiben
@@ -5867,7 +5870,7 @@ Steuerseite als Blatt aus Sales. Den Bot steuern nur die Knöpfe auf diesem Blat
   Dabei sind Termine mit Akte, die bis zum Ende des dritten Tages nach heute beginnen, solange sie weder abgesagt noch
   zu Ende sind; auch früher begonnene, etwa gestern oder vor einer Stunde. Ist der Bot im Raum oder wartet er auf
   Einlass, bleibt der Termin immer in der Liste, auch über das geplante Ende hinaus und nach einer Absage. Dasselbe gilt,
-  solange `sales-termine` einen Bot noch nicht gestoppt hat, den niemand mehr will. Es kommen höchstens 50, `gesamt`
+  solange ein Bot noch nicht gestoppt ist, der nicht mehr aufnehmen soll oder gescheitert ist. Es kommen höchstens 50, `gesamt`
   zählt alle; `unvollstaendig: true` heißt, dass welche fehlen. Weg fallen zuerst Termine ohne Bot im Raum.
 - **Gespeichert wird nichts.** Die App reicht die Liste nur durch. Rowboat bekommt weder Ziel noch Meeting-Link.
 - **Fällt die Datenbank aus,** kommt 5xx, nie eine leere Liste.
@@ -5876,7 +5879,7 @@ Steuerseite als Blatt aus Sales. Den Bot steuern nur die Knöpfe auf diesem Blat
 |---|---|---|
 | `laeuft` | Aufnahme läuft | auch solange eine Pause, ein „Weiter“ oder die Notbremse noch nicht bestätigt ist |
 | `pausiert` | Aufnahme pausiert | der Bot hat die Pause bestätigt |
-| `wartet` | Bot wartet auf Einlass | jemand muss ihn ins Meeting lassen |
+| `wartet` | Bot wartet auf Einlass | jemand muss ihn ins Meeting lassen; siehe unten, der Stand kann nachhängen |
 | `kommt` | Bot kommt | geplant; er kommt etwa eine Minute vor Beginn |
 | `ohne-bot` | ohne Bot | „Kein Bot“ gewählt, oder ein Teilnehmer ist gesperrt; ein früherer Bot ist gestoppt |
 | `kein-link` | kein Meeting-Link | im Termin steht kein Link, dem der Bot folgen könnte |
@@ -5886,19 +5889,32 @@ Steuerseite als Blatt aus Sales. Den Bot steuern nur die Knöpfe auf diesem Blat
 
 **„Bitte nachsehen“** hat fünf Gründe:
 
-- Der Bot ist gescheitert (Grund in der Akte).
+- Der Bot ist gescheitert (Grund in der Akte). Nach dem Terminende bleibt das nur stehen, solange er nicht gestoppt ist.
 - Eine Pause, ein „Weiter“ oder die Notbremse wurde nicht rechtzeitig bestätigt (Steuerseite öffnen).
 - Der Termin hat vor mehr als zwei Minuten begonnen, und der Bot ist nicht unterwegs (läuft `sales-termine`?).
 - Die Aufnahme ist beendet, der Termin abgesagt oder „Kein Bot“ gewählt, aber der Bot ist noch nicht gestoppt. Die Akte
-  sagt „Bot wird entfernt …“. Das erledigt `sales-termine` in seiner nächsten Runde, meist binnen einer Minute. Bleibt es
-  stehen, läuft der Dienst nicht oder Vexa nimmt das Stoppen nicht an (in seinem Protokoll „Vexa … nicht erreichbar“ oder
-  „Nachraeumen bei Vexa gescheitert“): im Meeting nachsehen und den Bot dort entfernen.
+  sagt „Bot wird entfernt …“. Das erledigt `sales-termine` in seiner nächsten Runde, meist binnen einer Minute.
 - Die Sperrprüfung ist gescheitert oder war nach 6 Sekunden für alle Termine zusammen nicht fertig; dann steht im
   Protokoll von `sales-ui` „Termine-Liste: Sperrpruefung … gescheitert“, mit der Zahl der nicht mehr gefragten.
 
+**„Gestoppt“** heißt hier: Vexa hat das Stoppen angenommen. Bis der Bot den Raum wirklich verlässt, können noch einige
+Sekunden vergehen.
+
+**Bleibt „bitte nachsehen“ mit „Bot wird entfernt …“ stehen,** läuft `sales-termine` nicht, Vexa lehnt das Stoppen ab,
+oder der Zugang fehlt (`VEXA_API_KEY` leer, Vexa aus). Im Protokoll von `sales-termine` steht dann „Vexa … nicht
+erreichbar“ oder „Nachraeumen bei Vexa gescheitert“.
+
+1. Im Meeting nachsehen und den Bot dort entfernen, falls er noch da ist.
+2. Dienst oder Zugang wieder herstellen. `sales-termine` versucht es jede Runde neu; kennt Vexa den Bot nicht mehr, gilt
+   er als gestoppt, und der Hinweis verschwindet von selbst.
+
+Die Kennung in der Datenbank nicht von Hand leeren: Der Hinweis wäre weg, der Bot vielleicht nicht.
+
 **Steuerseite und Akte:** Die Steuerseite fragt alle drei Sekunden nach und wechselt von selbst: „Bot wartet auf Einlass“,
 „Aufnahme läuft“, nach dem Ende „Die Aufnahme läuft nicht mehr.“ ohne Knöpfe. Kommt zehn Sekunden keine Antwort, steht da
-„Verbindung unterbrochen“, und der Zustand darüber kann veraltet sein. Die Akte zieht nicht nach; neben dem Status steht
+„Verbindung unterbrochen“, und der Zustand darüber kann veraltet sein. „Bot wartet auf Einlass“ kann bis zu einer Runde
+von `sales-termine` nachhängen, also dastehen, obwohl der Bot schon aufnimmt; Pause und Notbremse sind in der Zeit da.
+Die Akte zieht nicht nach, ebenso eine Steuerseite, die vor dem Start oder nach dem Ende geöffnet wurde: Dort steht
 „Stand … Uhr“ mit „Aktualisieren“.
 
 **Rückweg:** App und Rowboat-Oberfläche zusammen auf den Stand davor bringen. Nur ausschalten geht auch, mit leerem
