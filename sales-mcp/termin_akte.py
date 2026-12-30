@@ -40,6 +40,15 @@ ALLE_STATUS = ("geplant", STATUS_OHNE_LINK, "wartet_auf_einlass", "laeuft", "fer
 # oder Felix, kein_bot und Sperren bleiben.
 SYSTEM_GRUENDE = frozenset({"Vexa nicht konfiguriert", "Termin vorbei ohne Bot"})
 
+# Ueber `termin_akten a`: Niemand erwartet hier (noch) einen Bot, aber der Taktgeber hat
+# ihn noch nicht gestoppt. `vexa_native_id` setzt er, sobald Vexa den Bot geschickt hat,
+# und leert sie, sobald Vexa das Stoppen angenommen hat (`termin_takt._nachloeschen_eine`,
+# jede Runde neu). Sie bleibt also nur stehen, solange das Stoppen nicht gelang. Haengt
+# danach das Loeschen, bleibt nur `vexa_meeting_id` stehen: die zaehlt hier nicht.
+BOT_GEHT = ("(a.vexa_native_id is not null and (a.status in ('ohne_aufnahme', 'kein_link') "
+            "or (a.status = 'geplant' and (a.kein_bot or a.abgesagt_am is not null))))")
+BOT_GEHT_TEXT = "Bot wird entfernt …"
+
 # Spalten, die status_setzen ausser status/status_grund setzen darf.
 FELDER = frozenset({
     "herkunft", "quelle_id", "termin_activity_id", "beginn", "ende", "zeitzone",
@@ -288,7 +297,8 @@ def abgleichen(jetzt: datetime) -> dict:
 def lesen(uid: str) -> dict | None:
     """Die Akte als Dict; gesperrte Teilnehmer fehlen ganz. Enthaelt den
     Passcode - das Ergebnis nie loggen."""
-    z = server._q("select * from termin_akten where uid = %s", (uid,))
+    z = server._q(f"select a.*, {BOT_GEHT} as bot_geht from termin_akten a where a.uid = %s",
+                  (uid,))
     if not z:
         return None
     a = z[0]
@@ -340,6 +350,7 @@ def lesen(uid: str) -> dict | None:
         "beitreten": {"link": a["link"], "plattform": a["plattform"],
                       "passcode": a["passcode"], "einwahl": a["einwahl"]},
         "teilnehmer": tn, "status": a["status"], "status_grund": a["status_grund"],
+        "bot_geht": a["bot_geht"],
         "kein_bot": a["kein_bot"], "will_zusammenfassung": a["will_zusammenfassung"],
         "abgesagt": a["abgesagt_am"] is not None, "briefing": briefing,
         "mitschrift": mitschrift, "vorschlaege": vorschlaege,

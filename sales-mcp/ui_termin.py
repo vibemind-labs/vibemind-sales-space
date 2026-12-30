@@ -18,7 +18,7 @@ import html
 import json
 import re
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -142,7 +142,14 @@ def _kunden(akte: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- Seite ----
 
-def _kopf(akte: dict, kunden: list[dict], schreiben: bool) -> str:
+def _stand(akte: dict, aktiv: str) -> str:
+    """Von wann der Status ist: eine offene Akte zieht nicht nach."""
+    from kalender_sicht import _zone
+    return (f'<span class="meta">Stand {_uhr(datetime.now(timezone.utc), _zone())} Uhr · '
+            f'<a href="{_e(_pfad(akte["uid"]))}?reiter={_e(aktiv)}">Aktualisieren</a></span>')
+
+
+def _kopf(akte: dict, kunden: list[dict], schreiben: bool, aktiv: str) -> str:
     titel = akte["titel"] or akte["thema"] or "Kundentermin"
     wer = "; ".join(f"{_e(k['name'])}" + (f" ({_e(k['company'])})" if k["company"] else "")
                     for k in kunden) or "Kunde noch nicht verknüpft"
@@ -152,7 +159,8 @@ def _kopf(akte: dict, kunden: list[dict], schreiben: bool) -> str:
                      'rel="noopener noreferrer">Beitreten</a>')
     else:
         beitreten = '<p class="meta">Kein Beitritts-Link im Termin.</p>'
-    status = STATUS_TEXT.get(akte["status"], akte["status"])
+    status = (termin_akte.BOT_GEHT_TEXT if akte["bot_geht"]
+              else STATUS_TEXT.get(akte["status"], akte["status"]))
     grund = f" – {_e(akte['status_grund'])}" if akte["status_grund"] else ""
     abgesagt = '<p class="fehler">Dieser Termin wurde abgesagt.</p>' if akte["abgesagt"] else ""
     live = ""
@@ -160,7 +168,8 @@ def _kopf(akte: dict, kunden: list[dict], schreiben: bool) -> str:
         live = (f'<a class="knopf sek" href="{_e(_pfad(akte["uid"]))}/live">Live-Ansicht</a>')
     return (f'<h1>{_e(titel)}</h1>{abgesagt}<p class="termin-wer">{wer}</p>'
             f'<p class="meta">{_e(_zeit(akte))}</p>{beitreten}{live}'
-            f'<p class="termin-status">Mitschrift-Bot: <b>{_e(status)}</b>{grund}</p>'
+            f'<p class="termin-status">Mitschrift-Bot: <b>{_e(status)}</b>{grund} '
+            f'{_stand(akte, aktiv)}</p>'
             + _pausen_kopf(akte)
             + (_schalter(akte) if schreiben else ""))
 
@@ -189,7 +198,6 @@ def _pausen_kopf(akte: dict) -> str:
 
 
 def _segment_zeit(s: dict):
-    from datetime import datetime, timezone
     try:
         t = datetime.fromisoformat(str(s.get("beginn")).replace("Z", "+00:00"))
     except ValueError:
@@ -701,7 +709,7 @@ def routen(ui) -> list:
                   "verlauf": lambda: _verlauf(akte, ui._AKTIVER_BENUTZER.get() or None),
                   "mitschrift": lambda: _mitschrift(akte, schreiben),
                   "bildschirm": lambda: _bildschirm(akte, schreiben)}[aktiv]()
-        rumpf = (_hinweis(request) + _kopf(akte, _kunden(akte), schreiben)
+        rumpf = (_hinweis(request) + _kopf(akte, _kunden(akte), schreiben, aktiv)
                  + _reiter_leiste(akte, aktiv) + f'<div class="termin-inhalt">{inhalt}</div>')
         antwort = ui._seite(akte["titel"] or "Kundentermin", rumpf, titel_zeigen=False)
         antwort.headers["Cache-Control"] = "no-store"

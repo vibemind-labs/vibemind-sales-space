@@ -5,6 +5,7 @@ stehen direkt in der Tabelle."""
 import json
 import logging
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -287,6 +288,51 @@ def test_ohne_aufnahme_setzt_status_und_ueberlaesst_vexa_dem_taktgeber(fake):
     assert _hinweis(a) == "Aufnahme beendet – der Bot verlässt den Termin in Kürze."
     assert "Aufnahme beendet – der Bot verlässt den Termin in Kürze." in _get(
         a.headers["location"]).text
+
+
+def _status_zeile(uid="u1", mehr=""):
+    t = _get(_pfad(uid) + mehr).text
+    return re.search(r'<p class="termin-status">.*?</p>', t).group(0)
+
+
+@pytest.mark.parametrize("felder", [
+    {"status": "ohne_aufnahme", "status_grund": "Kunde hat abgelehnt"}, {"status": "kein_link"},
+    {"kein_bot": True}, {"abgesagt_am": JETZT}])
+def test_akte_sagt_dass_der_bot_noch_entfernt_wird(felder):
+    _akte("u1", vexa_meeting_id=11, vexa_plattform="google_meet", vexa_native_id="abc-defg-hij",
+          **felder)
+    zeile = _status_zeile()
+    assert "Mitschrift-Bot: <b>Bot wird entfernt …</b>" in zeile
+    assert felder.get("status_grund", "") in zeile and "ohne Aufnahme" not in zeile
+    assert termin_akte.lesen("u1")["bot_geht"] is True
+    # Der Taktgeber hat ihn gestoppt; nur das Meeting bei Vexa steht noch.
+    server._q("update termin_akten set vexa_native_id = null returning uid")
+    assert "wird entfernt" not in _status_zeile()
+    assert termin_akte.lesen("u1")["bot_geht"] is False
+
+
+@pytest.mark.parametrize("status", ["geplant", "wartet_auf_einlass", "laeuft", "fertig", "fehlgeschlagen"])
+def test_akte_mit_erwartetem_bot_sagt_nichts_vom_entfernen(status):
+    _akte("u1", status=status, vexa_native_id="abc-defg-hij")
+    assert "wird entfernt" not in _status_zeile()
+
+
+def test_akte_sagt_von_wann_der_status_ist(monkeypatch):
+    class Uhr(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2099, 1, 9, 13, 2, tzinfo=timezone.utc).astimezone(tz)
+    monkeypatch.setattr(ui_termin, "datetime", Uhr)
+    _akte("u1")
+    weg = _pfad("u1")
+    assert "Stand 14:02 Uhr" in _status_zeile()
+    assert f'<a href="{weg}?reiter=details">Aktualisieren</a>' in _status_zeile()
+    # Derselbe Reiter, aber ohne die Meldung eines frueheren Klicks.
+    assert f'<a href="{weg}?reiter=verlauf">Aktualisieren</a>' in _status_zeile(
+        mehr="?reiter=verlauf&m=kein_bot_gesperrt")
+    # Von selbst laedt nichts neu, und es gibt kein neues Skript.
+    t = _get(weg).text
+    assert "http-equiv=\"refresh\"" not in t and "<script" not in t
 
 
 def test_ohne_aufnahme_vexa_weg_trotzdem_status(fake):

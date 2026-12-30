@@ -2,7 +2,7 @@
 
 Rowboat zeigt sie auf seiner Seite "Meetings"; gehandelt wird nur in der Akte und auf der
 Steuerseite. Dabei sind heute und die naechsten drei Tage, solange ein Termin weder abgesagt
-noch zu Ende ist, und immer jeder, bei dem der Bot gerade im Raum ist oder wartet.
+noch zu Ende ist, und immer jeder, bei dem der Bot im Raum ist, wartet oder noch entfernt wird.
 
 Ein Fehler der Datenbank ergibt 5xx, nie eine leere Liste. `ui` wird hereingereicht, nie
 importiert."""
@@ -51,7 +51,8 @@ def kennung(uid: str) -> str:
 
 def stand_aus(zeile: dict, jetzt: datetime, gesperrt: bool) -> str:
     """Ein Wort fuer Rowboat. Eine noch nicht bestaetigte Pause heisst weiter
-    "laeuft": bis der Bot sie bestaetigt, nimmt er auf.
+    "laeuft": bis der Bot sie bestaetigt, nimmt er auf. Ist die Aufnahme beendet oder kein
+    Bot gewollt, der Bot aber noch nicht gestoppt (`bot_geht`), heisst es "pruefen".
 
     "kommt" ist etwas grosszuegiger als der Taktgeber (termin_takt._bot): der verlangt auch
     einen Link und leere Vexa-Kennungen. Hier bewusst nicht geprueft: Kennungen eines alten
@@ -60,6 +61,8 @@ def stand_aus(zeile: dict, jetzt: datetime, gesperrt: bool) -> str:
     status = zeile["status"]
     if status in IN_AUFNAHME:
         return _STAND_ZUSTAND.get(zustand(zeile, jetzt), _STAND_STATUS[status])
+    if zeile["bot_geht"]:
+        return "pruefen"
     if status != "geplant":
         return _STAND_STATUS[status]
     if zeile["kein_bot"] or gesperrt:
@@ -70,12 +73,13 @@ def stand_aus(zeile: dict, jetzt: datetime, gesperrt: bool) -> str:
 def _zeilen(jetzt: datetime) -> list[dict]:
     zone = kalender_sicht._zone()
     grenze = datetime.combine(jetzt.astimezone(zone).date() + timedelta(days=TAGE), time(), zone)
-    # In Aufnahme zuerst, damit die Obergrenze nie einen davon abschneidet.
+    bot_da = f"(a.status = any(%s) or {termin_akte.BOT_GEHT})"
+    # Mit Bot zuerst, damit die Obergrenze nie einen davon abschneidet.
     zeilen = server._q(
         f"select a.uid, a.titel, a.thema, a.beginn, a.ende, a.kein_bot, {ZUSTAND_SPALTEN}, "
-        "count(*) over () as gesamt from termin_akten a "
-        "where a.status = any(%s) or (a.abgesagt_am is null and a.ende > %s and a.beginn < %s) "
-        "order by (a.status = any(%s)) desc, a.beginn, a.uid limit %s",
+        f"{termin_akte.BOT_GEHT} as bot_geht, count(*) over () as gesamt from termin_akten a "
+        f"where {bot_da} or (a.abgesagt_am is null and a.ende > %s and a.beginn < %s) "
+        f"order by {bot_da} desc, a.beginn, a.uid limit %s",
         (list(IN_AUFNAHME), jetzt, grenze, list(IN_AUFNAHME), EINTRAEGE_MAX))
     return sorted(zeilen, key=lambda z: (z["beginn"], z["uid"]))
 
@@ -117,7 +121,7 @@ def _gesperrte(uids: list[str]) -> dict[str, bool]:
 
 def _staende(zeilen: list[dict], jetzt: datetime) -> list[str]:
     """Ohne Antwort der Sperrpruefung steht ein Termin auf "pruefen"."""
-    fraglich = [z["uid"] for z in zeilen if z["status"] == "geplant" and not z["kein_bot"]]
+    fraglich = [z["uid"] for z in zeilen if z["status"] == "geplant" and not z["kein_bot"] and not z["bot_geht"]]
     gesperrt = _gesperrte(fraglich)
     return ["pruefen" if z["uid"] in fraglich and z["uid"] not in gesperrt
             else stand_aus(z, jetzt, gesperrt.get(z["uid"], False)) for z in zeilen]

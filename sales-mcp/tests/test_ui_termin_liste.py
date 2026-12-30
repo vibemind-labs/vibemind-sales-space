@@ -19,7 +19,9 @@ os.environ["SALES_DB_SCHEMA"] = "sales_test"
 import server  # noqa: E402
 import termin_akte  # noqa: E402
 import ui  # noqa: E402
+import termin_takt  # noqa: E402
 import ui_termin_liste  # noqa: E402
+import vexa  # noqa: E402
 
 WEG = "/termine/kommende.json"
 HOST = {"host": "127.0.0.1:8791"}
@@ -96,7 +98,8 @@ def als(monkeypatch):
 def _zeile(status, **mehr):
     return {"status": status, "beginn": JETZT + STUNDE, "kein_bot": False, "aufnahme_wunsch": "an",
             "aufnahme_wunsch_am": None, "aufnahme_pausiert_seit": None, "aufnahme_pause_fehler": None,
-            "aufnahme_notbremse_am": None, "pause_von": None, "weiter_am": None, **mehr}
+            "aufnahme_notbremse_am": None, "pause_von": None, "weiter_am": None, "bot_geht": False,
+            **mehr}
 
 
 EBEN, LANGE = JETZT - timedelta(seconds=3), JETZT - 5 * MINUTE
@@ -143,6 +146,13 @@ def test_stand_ohne_bot_im_raum(status, soll):
     ({"beginn": LANGE}, True, "ohne-bot")])
 def test_stand_geplant(felder, gesperrt, soll):
     assert ui_termin_liste.stand_aus(_zeile("geplant", **felder), JETZT, gesperrt) == soll
+
+
+@pytest.mark.parametrize("status, felder", [
+    ("ohne_aufnahme", {}), ("kein_link", {}), ("geplant", {"kein_bot": True}), ("geplant", {})])
+def test_stand_solange_der_bot_noch_entfernt_wird(status, felder):
+    zeile = _zeile(status, bot_geht=True, **felder)
+    assert ui_termin_liste.stand_aus(zeile, JETZT, False) == "pruefen"
 
 
 # --- Stand aus der Datenbank --------------------------------------------------
@@ -260,6 +270,51 @@ def test_auswahl(leer):
     assert _stand("abgesagt-laeuft") == "laeuft"
 
 
+BOT_DA = {"vexa_meeting_id": 7, "vexa_plattform": "jitsi", "vexa_native_id": "raum"}
+VORBEI = {"beginn": JETZT - 3 * STUNDE}
+BOT_GEHT = {"abgelehnt": {"status": "ohne_aufnahme"}, "ohne-link": {"status": "kein_link"},
+            "kein-bot": {"kein_bot": True}, "abgesagt": {"abgesagt_am": JETZT}}
+
+
+def test_bot_noch_im_raum_haelt_den_termin(leer):
+    """Auch nach dem Ende und nach einer Absage, bis der Taktgeber den Bot gestoppt hat."""
+    for uid, felder in BOT_GEHT.items():
+        _akte(uid, **VORBEI, **BOT_DA, **felder)
+        _akte(uid + "-weg", **VORBEI, **felder)
+        # Bot gestoppt, nur das Loeschen bei Vexa haengt noch: kein Alarm.
+        _akte(uid + "-rest", **VORBEI, vexa_meeting_id=7, **felder)
+    _akte("abgelehnt-abgesagt", **VORBEI, **BOT_DA, status="ohne_aufnahme", abgesagt_am=JETZT)
+    # Hier gilt die Regel nicht: vorbei ist vorbei.
+    for status in ("fertig", "fehlgeschlagen", "geplant"):
+        _akte(status, **VORBEI, **BOT_DA, status=status)
+    assert sorted(_uids()) == sorted([*BOT_GEHT, "abgelehnt-abgesagt"])
+    assert {e["stand"] for e in _liste()["eintraege"]} == {"pruefen"}
+    # Zu steuern gibt es nichts mehr: der Klick fuehrt zur Akte.
+    assert not [e for e in _liste()["eintraege"] if e["ziel"].endswith("/live")]
+
+
+@pytest.mark.parametrize("loeschen_haengt", [False, True])
+def test_kein_alarm_mehr_sobald_der_taktgeber_den_bot_gestoppt_hat(leer, monkeypatch, loeschen_haengt):
+    lage = {"weg": False}
+
+    def stoppen(plattform, native_id):
+        if not lage["weg"]:
+            raise vexa.VexaNichtErreichbar("weg")
+
+    def loeschen(mid):
+        if loeschen_haengt:
+            raise vexa.VexaFehler("haengt")
+    monkeypatch.setattr(vexa, "bot_stoppen", stoppen)
+    monkeypatch.setattr(vexa, "meeting_loeschen", loeschen)
+    _akte(status="laeuft", beginn=JETZT - MINUTE, **BOT_DA)
+    termin_akte.aufnahme_beenden("u1", "Kunde hat abgelehnt")
+    termin_takt._nachloeschen(JETZT)
+    assert _stand() == "pruefen"
+    lage["weg"] = True
+    termin_takt._nachloeschen(JETZT)
+    assert _stand() == "ohne-aufnahme"
+
+
 @pytest.mark.parametrize("jetzt, grenze", [
     (JETZT, datetime(2027, 1, 15, 23, tzinfo=timezone.utc)),
     # Der Tag ist der in Berlin: 23:30 UTC ist dort schon der naechste.
@@ -294,6 +349,8 @@ def test_wer_aufgenommen_wird_faellt_nie_heraus(leer):
     assert _uids() == [*(f"t{n:02}" for n in range(49)), "laeuft"]
     _akte("wartet", status="wartet_auf_einlass", **spaet)
     assert _uids() == [*(f"t{n:02}" for n in range(48)), "laeuft", "wartet"]
+    _akte("wird-entfernt", status="ohne_aufnahme", **spaet, **BOT_DA)
+    assert _uids() == [*(f"t{n:02}" for n in range(47)), "laeuft", "wartet", "wird-entfernt"]
 
 
 # --- Form ------------------------------------------------------------------------
