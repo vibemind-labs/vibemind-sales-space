@@ -2256,6 +2256,8 @@ body:has(.chat-eingabe) { overflow-x: clip; }
 .aktionen { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: .9rem; }
 form.aktion { display: flex; flex-wrap: wrap; align-items: center;
               gap: .5rem; margin: 0; }
+/* `display` ueberstimmt sonst das Attribut `hidden` (Knoepfe der Steuerseite). */
+form.aktion[hidden] { display: none; }
 label.haken { display: flex; align-items: center; gap: .5rem;
               min-height: 44px; font-size: .95rem; }
 label.haken input[type="checkbox"] { width: 22px; height: 22px; flex: none; }
@@ -2368,6 +2370,8 @@ th, button, .knopf { overflow-wrap: break-word; }
   .tabelle thead.mit-filter tr.kopfzeile-namen { display: none; }
   .tabelle table, .tabelle tbody, .tabelle tr, .tabelle th, .tabelle td {
     display: block; width: auto; }
+  /* Auch hier gilt `hidden` weiter (weitere Zeilen der Kalenderliste). */
+  .tabelle tr[hidden] { display: none; }
   .tabelle table { border: 0; background: transparent; }
   .tabelle tr { background: var(--flaeche); border: 1px solid var(--linie);
                 border-radius: 6px; margin: 0 0 .7rem; overflow: hidden; }

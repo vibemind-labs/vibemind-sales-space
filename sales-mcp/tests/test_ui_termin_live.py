@@ -6,6 +6,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from urllib.parse import quote
 
 import pytest
@@ -540,6 +541,73 @@ def test_live_js_ohne_innerhtml_und_log():
     assert "innerHTML" not in js and "outerHTML" not in js and "insertAdjacentHTML" not in js
     assert "console." not in js and "document.write" not in js and "eval(" not in js
     assert "textContent" in js and "Date.parse" in js
+
+
+# --- `hidden` versteckt auch wirklich -----------------------------------------
+
+def _versteckt(html):
+    """(Element, Attribute) von allem, was `hidden` traegt."""
+    aus = []
+
+    class Leser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if "hidden" in dict(attrs):
+                aus.append((tag, dict(attrs)))
+    Leser().feed(html)
+    return aus
+
+
+def _passt(auswahl, tag, attribute):
+    """Trifft der letzte Teil der Auswahl das Element? Vorfahren und Zustaende wie
+    :hover gelten als erfuellt: lieber einmal zu streng."""
+    teil = re.split(r"[\s>+~]+", auswahl)[-1]
+    if "::" in teil:
+        return False
+    marken = re.findall(r"\[([\w-]+)(?:=[\"']?([^\"'\]]*))?", teil)
+    teil = re.sub(r"\[[^\]]*\]|:[\w-]+(\([^)]*\))?", "", teil)
+    return (re.match(r"[\w-]*", teil).group(0) in ("", tag)
+            and set(re.findall(r"\.([\w-]+)", teil)) <= set((attribute.get("class") or "").split())
+            and all(i == attribute.get("id") for i in re.findall(r"#([\w-]+)", teil))
+            and all(n in attribute and w in ("", attribute[n]) for n, w in marken))
+
+
+def _doch_sichtbar(html, stil):
+    """Die `hidden`-Elemente, die eine Regel mit `display` trotzdem zeigt."""
+    stil = re.sub(r"/\*.*?\*/", "", stil + "".join(re.findall(r"<style>(.*?)</style>", html, re.S)),
+                  flags=re.S)
+    regeln = []
+    for auswahlen, inhalt in re.findall(r"([^{}]+)\{([^{}]*)\}", stil):
+        wert = re.search(r"(?:^|;)\s*display\s*:\s*([\w-]+)", inhalt)
+        for a in auswahlen.split(",") if wert else ():
+            a = a.strip()
+            gewicht = (a.count("#"), len(re.findall(r"\.[\w-]+|\[|(?<!:):(?!:)", a)),
+                       len(re.findall(r"(?:^|[\s>+~])[a-z]", a)))
+            regeln.append((gewicht, len(regeln), a, wert.group(1)))
+    aus = []
+    for tag, attribute in _versteckt(html):
+        treffer = [r for r in regeln if _passt(r[2], tag, attribute)]
+        if treffer and max(treffer)[3] != "none":
+            aus.append((tag, attribute, max(treffer)[2]))
+    return aus
+
+
+@pytest.mark.parametrize("weg, spalten, mindestens", [
+    ("/live", {}, 2), ("/live", {"status": "wartet_auf_einlass"}, 2),
+    ("/live", {"aufnahme_wunsch": "notbremse", "aufnahme_wunsch_am": JETZT}, 4),
+    ("?reiter=bildschirm", {"bildschirm_auswerten": True}, 1)])
+def test_versteckte_elemente_bleiben_versteckt(weg, spalten, mindestens):
+    """`form.aktion { display: flex }` zeigte „Weiter“ waehrend der Aufnahme und nach der
+    Notbremse alle Knoepfe."""
+    _akte("u1", **spalten)
+    html = _get(_pfad("u1") + weg).text
+    assert len(_versteckt(html)) >= mindestens
+    assert _doch_sichtbar(html, ui._STIL) == []
+
+
+def test_versteckte_tabellenzeile_bleibt_auch_am_handy_versteckt():
+    """Die Kalenderliste versteckt so ihre weiteren Zeilen; am Handy ist jede ein Block."""
+    html = ui._tabelle(["Wann"], [["heute"]], zeilen_attribute=[" hidden"])
+    assert len(_versteckt(html)) == 1 and _doch_sichtbar(html, ui._STIL) == []
 
 
 # --- Akte: Pausen in Mitschrift, Bildschirm, Kopf ---------------------------
