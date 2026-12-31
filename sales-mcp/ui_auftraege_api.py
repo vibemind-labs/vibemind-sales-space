@@ -1,9 +1,11 @@
 """Annahme `POST /api/auftraege/video`: Rowboat uebergibt ein Videokonzept an die Video-Werkbank in Marketing.
 Dazu `POST /api/auftraege/kurzvideo` fuer Kurzvideo-Konzepte (Reel, Stufe 4) mit dem Rumpf
-{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?}; ab der Pruefung ist der Weg derselbe (`_uebergeben`).
+{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?} und `POST /api/auftraege/strich` fuer Strich-Reels mit
+{thema, strich, pfad, name, marke?} (Schalter `STRICH_REEL_BESTELLEN`, aus heisst 409); ab der Pruefung ist der Weg
+derselbe (`_uebergeben`).
 
 Eigener Bearer-Schluessel (Herkunft `rowboat`, s. freigabe_eingang), keine Sitzung, kein CSRF; die
-Anmelde-Wache in ui.py laesst genau diese beiden Pfade (`PFADE`) durch. Seit dem Selbstlauf (10.12.2026) wird die Uebergabe sofort
+Anmelde-Wache in ui.py laesst genau diese drei Pfade (`PFADE`) durch. Seit dem Selbstlauf (10.12.2026) wird die Uebergabe sofort
 ein Auftrag, ohne Klick in Sales: `video_uebergabe.anlegen` legt die Zeile an, `video_uebergabe.bestaetigen`
 (von "rowboat") legt im selben Zug den Auftrag an - mit denselben Pruefungen und derselben Tagesgrenze wie das Ja.
 
@@ -28,6 +30,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import kurzvideo_konzept
+import strich_konzept
 import ui_freigabe_api
 import video_konzept
 import video_uebergabe
@@ -35,7 +38,8 @@ from konzept_lesen import js_trim
 
 PFAD = "/api/auftraege/video"
 PFAD_KURZVIDEO = "/api/auftraege/kurzvideo"
-PFADE = (PFAD, PFAD_KURZVIDEO)
+PFAD_STRICH = "/api/auftraege/strich"
+PFADE = (PFAD, PFAD_KURZVIDEO, PFAD_STRICH)
 HERKUNFT = "rowboat"
 MAX_RUMPF = 64 * 1024
 LOG = logging.getLogger("sales-ui")
@@ -162,7 +166,7 @@ async def _uebergeben(konzept: dict, marke: str) -> JSONResponse:
 
 def routen(ui) -> list[Route]:
     async def eingang(request: Request):
-        """Was fuer beide Eingaenge gilt: Schluessel, Rumpf, Laden mit Auftragsbuch -> (daten | None, Antwort | None)."""
+        """Was fuer alle Eingaenge gilt: Schluessel, Rumpf, Laden mit Auftragsbuch -> (daten | None, Antwort | None)."""
         herkunft = await run_in_threadpool(ui_freigabe_api._herkunft, request)
         if herkunft != HERKUNFT:
             return None, _fehler(401, "Nicht berechtigt.")
@@ -223,4 +227,24 @@ def routen(ui) -> list[Route]:
             return _fehler(400, satz)
         return await _uebergeben(umschlag, marke)
 
-    return [Route(PFAD, video, methods=["POST"]), Route(PFAD_KURZVIDEO, kurzvideo, methods=["POST"])]
+    async def strich(request: Request):
+        daten, fehler = await eingang(request)
+        if fehler:
+            return fehler
+        if not strich_konzept.an():
+            return _fehler(409, strich_konzept.SATZ_AUS)
+        auftrag, pfad, name = daten.get("strich"), daten.get("pfad"), daten.get("name")
+        satz = strich_konzept.pruefen(auftrag, pfad, name)     # unbekannte Felder sind dort ein Fehler, auch Stimmen
+        if satz:
+            return _fehler(400, satz)
+        thema = daten.get("thema")
+        if not isinstance(thema, str) or js_trim(thema) != strich_konzept.thema(auftrag):
+            return _fehler(400, SATZ_PASST_NICHT)
+        umschlag = strich_konzept.umschlag(auftrag, pfad, name, daten.get("marke"))
+        marke, satz = video_uebergabe.marke_des_auftrags(umschlag)
+        if satz:
+            return _fehler(400, satz)
+        return await _uebergeben(umschlag, marke)
+
+    return [Route(PFAD, video, methods=["POST"]), Route(PFAD_KURZVIDEO, kurzvideo, methods=["POST"]),
+            Route(PFAD_STRICH, strich, methods=["POST"])]

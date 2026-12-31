@@ -4610,6 +4610,17 @@ Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auf
     kann. Ohne `marke` gilt die Marke des Ladens, auch wenn in der App eine andere aktiv ist.
   - **Zurückrollen:** Älterer Code kennt die gespeicherte Form nicht und verwirft offene Kurzvideo-Übergaben beim
     Nachholen. Vorher nachsehen, ob welche offen sind (`status = 'offen' and konzept ? 'kurzvideo'`).
+- **Strich-Reels (Strichmännchen, seit 31.12.2026)** kommen über `POST /api/auftraege/strich` an und sind eine Form des
+  Kurzvideos: dieselbe Tabelle, derselbe Doppelschutz, dieselbe Tagesgrenze, `eingabe.kurzvideo` mit `form: "strich"`.
+  Keine SQL-Änderung. Zu beachten:
+  - **Schalter, Vorgabe aus:** `STRICH_REEL_BESTELLEN=an` an `sales-ui` **und** `auftrag-bote`. Aus heißt 409 „Strich-Reels
+    sind hier noch nicht eingeschaltet. Es wurde nichts bestellt.“ `STRICH_ZEICHEN` begrenzt den gesprochenen Text je
+    Reel (leer = 600, ein ungültiger Wert lässt nichts durch).
+  - **Reihenfolge:** erst der Werkbank-Arbeiter am PC, dann Sales, dann der Dienst, zuletzt der Skill. Ein älterer
+    Arbeiter lehnt die Form ab, der Auftrag zählt trotzdem. Schritte in vibemind-os:
+    `docs/operations/2026-12-31-strich-reel-anschluss-ausrollen.md`.
+  - **Zurück:** Schalter leeren und beide Container neu anlegen. Eine offene Übergabe bleibt dann liegen und verfällt nach
+    24 Stunden.
 
 **Not-Aus für Rowboat-Übergaben.** Den Schlüssel der Herkunft `rowboat` ersetzen und den neuen Wert verwerfen (die
 CLI gibt den Wert nur in eine Pipe aus; danach kennt niemand einen gültigen Schlüssel):

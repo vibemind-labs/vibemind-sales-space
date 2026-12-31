@@ -37,6 +37,9 @@ Zeilensperre (wie in `anlegen`), damit sich die beiden nicht gegenseitig blockie
 Kurzvideo-Konzepte (`POST /api/auftraege/kurzvideo`, Stufe 4) liegen als Umschlag in derselben Spalte `konzept`
 (`kurzvideo_konzept.ist_umschlag`) und gehen denselben Weg; anders sind nur Pruefer, Schluessel und Angaben.
 
+Strich-Reels (`POST /api/auftraege/strich`, `strich_konzept`) sind eine Form dieses Umschlags (`form: "strich"`), mit
+eigenem Pruefer, eigenem Schluessel und einem Schalter. Ist er aus, bleibt eine offene Uebergabe liegen und verfaellt.
+
 Nichts vom Inhalt des Konzepts gelangt ins Log: nur Kennung (8 Zeichen), Status und Hash-Anfang.
 """
 from __future__ import annotations
@@ -52,6 +55,7 @@ import psycopg
 import auftrag_buch
 import kurzvideo_konzept
 import server
+import strich_konzept
 # Link und id-Pruefung leben in marketing_anzeige (ohne `import server`, s. dort); hier weitergereicht.
 from marketing_anzeige import MARKETING_ANZEIGE_ENV, werkbank_link  # noqa: F401 (Wiederausfuhr)
 from marketing_anzeige import volle_id as _gueltig
@@ -91,7 +95,7 @@ NICHT_EINGERICHTET = (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedFun
 SAETZE_TAGESGRENZE = frozenset({"Heute sind schon zwei Videos bestellt – morgen wieder.",
                                 "Die Tagesgrenze für Aufträge ist erreicht – morgen wieder."})
 # Ablehnungen, die am Laden liegen und nicht am Konzept: die Uebergabe wird dafuer nie verworfen.
-SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA})
+SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA, strich_konzept.SATZ_AUS})
 # Staende eines Auftrags, der noch laeuft (alle ausser fertig, abgebrochen, fehler, abgelaufen; 096/098).
 LAUFENDE_STAENDE = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe")
 
@@ -141,7 +145,8 @@ def schluessel(konzept: dict, marke: str) -> tuple[str, ...]:
     Ein Kurzvideo hat genau einen Schluessel (alte Hashes gibt es dort nicht)."""
     laden = os.environ.get("MARKETING_MANDANT", "").strip()
     if kurzvideo_konzept.ist_umschlag(konzept):
-        return (kurzvideo_konzept.schluessel(konzept, None if marke == laden else marke),)
+        form = strich_konzept if strich_konzept.ist_strich(konzept) else kurzvideo_konzept
+        return (form.schluessel(konzept, None if marke == laden else marke),)
     inhalt = {k: v for k, v in konzept.items() if k not in ("firma", "marke")}
     if marke != laden:
         inhalt["marke"] = marke
@@ -333,6 +338,12 @@ def marke_des_auftrags(konzept: dict) -> tuple[str | None, str | None]:
 
 def _angaben(konzept: dict) -> tuple[dict | None, str | None]:
     """Die Angaben des Auftrags aus dem gespeicherten Konzept, neu geprueft -> (Angaben, None) | (None, Satz)."""
+    if kurzvideo_konzept.ist_umschlag(konzept) and strich_konzept.ist_strich(konzept):
+        satz = strich_konzept.umschlag_pruefen(konzept)
+        if satz:
+            return None, satz
+        kurzvideo = konzept["kurzvideo"]
+        return {"thema": strich_konzept.thema(kurzvideo["strich"]), "von": "rowboat", "kurzvideo": kurzvideo}, None
     if kurzvideo_konzept.ist_umschlag(konzept):
         satz = kurzvideo_konzept.umschlag_pruefen(konzept)
         if satz:
