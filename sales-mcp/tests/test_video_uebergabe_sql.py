@@ -319,6 +319,36 @@ def test_annahme_stoerung_bleibt_offen_503(annahme):
     assert server._q("select status from video_uebergabe")[0]["status"] == "bestaetigt"
 
 
+# --- Kurzvideo (Stufe 4): derselbe Weg durch dieselbe Tabelle -------------------------------------------------------
+
+def kurzvideo_schicken(annahme, **ueber):
+    datei = Path(__file__).with_name("kurzvideo_vektoren.json")
+    k = {**json.loads(datei.read_text(encoding="utf-8"))["basis"], **ueber}
+    return annahme.post("/api/auftraege/kurzvideo", headers={"Authorization": "Bearer egal"}, json={
+        "thema": k["thema"], "zielgruppe": k["zielgruppe"], "sekunden": k["sekunden"], "kurzvideo": k,
+        "pfad": "knowledge/Konzepte/Reel.html", "name": "Reel"})
+
+
+def test_kurzvideo_legt_an_und_schuetzt_doppelt(annahme):
+    assert kurzvideo_schicken(annahme).status_code == 200
+    (a,) = auftraege()
+    (z,) = server._q("select * from video_uebergabe")
+    assert a["art"] == "video" and a["eingabe"]["kurzvideo"] == z["konzept"]["kurzvideo"]
+    assert a["eingabe"]["kurzvideo"]["pfad"] == "knowledge/Konzepte/Reel.html" and "konzept" not in a["eingabe"]
+    assert a["eingabe"]["konzept_sha"] == z["konzept_sha"] and a["eingabe"]["uebergabe"] == str(z["id"])
+    assert z["status"] == "bestaetigt" and str(z["auftrag_id"]) == str(a["id"])
+    assert kurzvideo_schicken(annahme, auftrag="0badc0de").status_code == 409
+    assert len(auftraege()) == 1
+
+
+def test_kurzvideo_an_der_tagesgrenze_holt_der_bote_nach(annahme):
+    zwei_videos_heute()
+    assert kurzvideo_schicken(annahme).status_code == 429
+    server._q("update auftrag.auftraege set angelegt = angelegt - interval '1 day' returning id")   # naechster Tag
+    (e,) = vu.nachholen()
+    assert e["ergebnis"] == "ok" and "kurzvideo" in auftraege()[-1]["eingabe"]
+
+
 def test_nachholen_echt_oeffnet_abgelaufene_in_derselben_transaktion():
     kennung = vorbereiten()
     server._q("update video_uebergabe set status = 'abgelaufen', erstellt_am = now() - interval '3 days' "

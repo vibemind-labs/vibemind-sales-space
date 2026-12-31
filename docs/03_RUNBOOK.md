@@ -4598,6 +4598,18 @@ Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auf
   holt der Auftrag-Bote sie je Takt nach.
 - Fehlt die Tabelle im Schema des Ladens, antwortet die Annahme 503 „Die Übergabe ist auf diesem Laden noch nicht
   eingerichtet.“
+- **Kurzvideo-Konzepte (Reel, Stufe 4)** kommen über `POST /api/auftraege/kurzvideo` mit demselben Schlüssel an und
+  gehen denselben Weg durch dieselbe Tabelle; alles oben gilt auch für sie, die Tagesgrenze zählt lange Videos und
+  Reels zusammen. In `video_uebergabe.konzept` steht dann nur `{"kurzvideo": {…}}`, im Auftrag `eingabe.kurzvideo`.
+  Keine SQL-Änderung. Zu beachten:
+  - **Reihenfolge:** erst den Werkbank-Arbeiter am PC auf einen vibemind-os-Stand bringen, der `pfad`, `name` und
+    `marke` neben dem Konzept kennt (`UEBERGABE_FELDER` in `spaces/marketing/workers/werkbank_kurzform.py`). Ein
+    älterer lehnt jede Übergabe ab („Unbekanntes Feld "pfad" im Kurzvideo-Konzept.“), der Auftrag zählt trotzdem.
+  - **Marke:** `marke` setzt hier nicht die App; der Agent füllt sie aus, wenn der Betreiber sie im Gespräch nennt.
+    `MARKETING_MANDANTEN_ERLAUBT` gilt auch dafür: Die Liste begrenzt, für welche Marken der Agent Reels bestellen
+    kann. Ohne `marke` gilt die Marke des Ladens, auch wenn in der App eine andere aktiv ist.
+  - **Zurückrollen:** Älterer Code kennt die gespeicherte Form nicht und verwirft offene Kurzvideo-Übergaben beim
+    Nachholen. Vorher nachsehen, ob welche offen sind (`status = 'offen' and konzept ? 'kurzvideo'`).
 
 **Not-Aus für Rowboat-Übergaben.** Den Schlüssel der Herkunft `rowboat` ersetzen und den neuen Wert verwerfen (die
 CLI gibt den Wert nur in eine Pipe aus; danach kennt niemand einen gültigen Schlüssel):

@@ -34,6 +34,9 @@ eine Ablehnung die Transaktion nicht abbricht) und der Statuswechsel werden geme
 zurueckgenommen; `wird_uebergeben` ist nie ausserhalb der Transaktion sichtbar. Die Beratungssperre kommt vor jeder
 Zeilensperre (wie in `anlegen`), damit sich die beiden nicht gegenseitig blockieren.
 
+Kurzvideo-Konzepte (`POST /api/auftraege/kurzvideo`, Stufe 4) liegen als Umschlag in derselben Spalte `konzept`
+(`kurzvideo_konzept.ist_umschlag`) und gehen denselben Weg; anders sind nur Pruefer, Schluessel und Angaben.
+
 Nichts vom Inhalt des Konzepts gelangt ins Log: nur Kennung (8 Zeichen), Status und Hash-Anfang.
 """
 from __future__ import annotations
@@ -47,6 +50,7 @@ from typing import NamedTuple
 import psycopg
 
 import auftrag_buch
+import kurzvideo_konzept
 import server
 # Link und id-Pruefung leben in marketing_anzeige (ohne `import server`, s. dort); hier weitergereicht.
 from marketing_anzeige import MARKETING_ANZEIGE_ENV, werkbank_link  # noqa: F401 (Wiederausfuhr)
@@ -133,9 +137,12 @@ def schluessel(konzept: dict, marke: str) -> tuple[str, ...]:
     gespeichert, und nur fuer die Marke des Ladens gab es sie. Gefragt werden die `firma` dieses Konzepts, `firma`
     gleich MARKETING_MANDANT in der eingetragenen Schreibweise und `firma: ""` (vor Welle 1c wie keine Firma
     angenommen): hoechstens vier Schluessel. Andere alte Schreibweisen (Leerzeichen oder BOM am Rand, nur
-    Leerzeichen) findet nur der Weg mit genau dieser `firma` (Runbook, Video-Uebergaben)."""
-    inhalt = {k: v for k, v in konzept.items() if k not in ("firma", "marke")}
+    Leerzeichen) findet nur der Weg mit genau dieser `firma` (Runbook, Video-Uebergaben).
+    Ein Kurzvideo hat genau einen Schluessel (alte Hashes gibt es dort nicht)."""
     laden = os.environ.get("MARKETING_MANDANT", "").strip()
+    if kurzvideo_konzept.ist_umschlag(konzept):
+        return (kurzvideo_konzept.schluessel(konzept, None if marke == laden else marke),)
+    inhalt = {k: v for k, v in konzept.items() if k not in ("firma", "marke")}
     if marke != laden:
         inhalt["marke"] = marke
         return (video_konzept.block_hash(inhalt),)
@@ -296,7 +303,13 @@ def marke_des_auftrags(konzept: dict) -> tuple[str | None, str | None]:
     (nicht getrimmt, nicht klein geschrieben), sonst SATZ_FIRMA; eine `firma` daneben muss genau gleich sein, sonst
     SATZ_FIRMA (ein Widerspruch wird abgelehnt, nicht aufgeloest). Die Marke des Ladens (ohne Gross- und
     Kleinschreibung) gilt immer, sonst ein Eintrag aus MARKETING_MANDANTEN_ERLAUBT, sonst SATZ_MARKE_NICHT_FREI.
-    Freier Text steht nie in einem Satz."""
+    Freier Text steht nie in einem Satz.
+
+    Beim Kurzvideo (Umschlag) gilt dieselbe Regel fuer das Feld `marke` darin; eine `firma` gibt es dort nicht. Die
+    `marke` setzt dort nicht die App, sondern der Agent, wenn der Betreiber sie im Gespraech nennt: allein die
+    Freigabeliste begrenzt, fuer welche Marken das geht."""
+    if kurzvideo_konzept.ist_umschlag(konzept):
+        konzept = {k: w for k, w in konzept["kurzvideo"].items() if k == "marke"}
     mandant = os.environ.get("MARKETING_MANDANT", "").strip()
     if not mandant:
         return None, SATZ_KEINE_FIRMA
@@ -318,26 +331,37 @@ def marke_des_auftrags(konzept: dict) -> tuple[str | None, str | None]:
     return None, SATZ_MARKE_NICHT_FREI.format(marke=marke)
 
 
+def _angaben(konzept: dict) -> tuple[dict | None, str | None]:
+    """Die Angaben des Auftrags aus dem gespeicherten Konzept, neu geprueft -> (Angaben, None) | (None, Satz)."""
+    if kurzvideo_konzept.ist_umschlag(konzept):
+        satz = kurzvideo_konzept.umschlag_pruefen(konzept)
+        if satz:
+            return None, satz
+        kurzvideo = konzept["kurzvideo"]
+        return {**kurzvideo_konzept.angaben(kurzvideo), "von": "rowboat", "kurzvideo": kurzvideo}, None
+    satz = video_konzept.pruefen(konzept)                # der gemeinsame Pruefer, dieselben Regeln wie bei der Annahme
+    if satz:
+        return None, satz
+    return {"thema": js_trim(konzept["thema"]), "beschreibung": video_konzept.beschreibung_aus(konzept),
+            "minuten": int(konzept["minuten"]), "zielgruppe": js_trim(konzept["zielgruppe"]), "von": "rowboat",
+            "konzept": konzept}, None
+
+
 def _bestellung(kennung: str, konzept: dict):
     """Die Angaben des Auftrags aus dem gespeicherten Konzept, mit denselben Pruefungen wie bei der Annahme
     (Laden mit Auftragsbuch, gemeinsamer Pruefer, Marke) -> ((laden, mandant, eingabe), None) oder (None, Fehlersatz).
     Die Marke wird hier neu bestimmt: gilt die Freigabe nicht mehr, wird nichts angelegt."""
     if server.SCHEMA not in server._AUFTRAG_SCHEMAS:      # wie bei der Annahme; die Zeile bleibt offen, der Satz steht dabei
         return None, SATZ_KEIN_AUFTRAGSBUCH
-    satz = video_konzept.pruefen(konzept)                # der gemeinsame Pruefer, dieselben Regeln wie bei der Annahme
+    angaben, satz = _angaben(konzept)
     if satz:
         return None, satz
-    thema, zielgruppe = js_trim(konzept["thema"]), js_trim(konzept["zielgruppe"])
-    beschreibung = video_konzept.beschreibung_aus(konzept)
     mandant, satz = marke_des_auftrags(konzept)
     if satz:
         return None, satz
     laden = _laden()
     sha = schluessel(konzept, mandant)[0]                # derselbe Schluessel wie bei der Annahme
-    eingabe = {"thema": thema, "beschreibung": beschreibung, "minuten": int(konzept["minuten"]),
-               "zielgruppe": zielgruppe, "von": "rowboat", "konzept": konzept, "konzept_sha": sha,
-               "uebergabe": kennung}
-    return (laden, mandant, eingabe), None
+    return (laden, mandant, {**angaben, "konzept_sha": sha, "uebergabe": kennung}), None
 
 
 def bestaetigen(kennung, von: str, ablehnung_verwirft: bool = False,
