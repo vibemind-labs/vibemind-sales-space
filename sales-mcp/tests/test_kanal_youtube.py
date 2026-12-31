@@ -101,7 +101,6 @@ def _kein_geheimnis(fehler, *werte):
 
 def test_registry_youtube():
     info = KANAELE["youtube"]
-    assert list(KANAELE)[-1] == "youtube"
     assert info.anzeige == "YouTube"
     assert info.env_namen == ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
                               "YOUTUBE_REFRESH_TOKEN", "YOUTUBE_CHANNEL_ID")
@@ -111,8 +110,8 @@ def test_registry_youtube():
     assert (info.bilder_max, info.video_max, info.medien_max) == (0, 1, 1)
     assert info.max_zeichen == 5000
     assert info.kadenz_pro_tag == 2
-    # Alle anderen Kanaele kommen ohne Medium aus.
-    assert [k for k, i in KANAELE.items() if i.video_pflicht] == ["youtube"]
+    # Nur die reinen Video-Kanaele brauchen ein Medium.
+    assert [k for k, i in KANAELE.items() if i.video_pflicht] == ["youtube", "instagram"]
 
 
 def test_zugang_youtube_form():

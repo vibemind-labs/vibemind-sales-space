@@ -345,9 +345,9 @@ Beitrag ueber die offizielle LinkedIn-API (Text plus Bild oder Video aus
 `medien_datei`). **Jeder LinkedIn-Beitrag laeuft ueber den Skill
 `linkedin-post`** (Fragebogen, Vorschau, Markier-Liste).
 
-Beitraege auf Bluesky, Mastodon, Telegram-Kanal, Discord und dev.to laufen
-ueber den Skill `kanal-post` (`kanal_post_entwurf`), ebenfalls nur als
-Entwurf zur Freigabe.
+Beitraege auf Bluesky, Mastodon, Telegram-Kanal, Discord, dev.to, YouTube
+und Instagram laufen ueber den Skill `kanal-post` (`kanal_post_entwurf`),
+ebenfalls nur als Entwurf zur Freigabe.
 
 `post_markierungen_setzen(draft_id, eintraege)` hinterlegt, wen der
 Betreiber nach dem Posten von Hand markiert (Personen und Firmen, je

@@ -75,7 +75,7 @@ def test_nicht_verbunden_klare_ablehnung():
 
 def test_unbekannter_kanal_nennt_liste():
     assert "post_entwurf_erstellen" in _kp("linkedin", "Herbst", "Hallo")["fehler"]
-    assert "bluesky" in _kp("instagram", "Herbst", "Hallo")["fehler"]
+    assert "bluesky" in _kp("tiktok", "Herbst", "Hallo")["fehler"]
     assert _anzahl() == 0
 
 

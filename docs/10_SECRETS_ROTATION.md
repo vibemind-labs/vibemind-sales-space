@@ -41,6 +41,7 @@ private Betriebsprotokoll: Datum, Schlüssel, Anlass — ohne Werte.
 | `DISCORD_ANKUENDIGUNG_WEBHOOK` | Discord — Servereinstellungen → Integrationen → Webhooks (die URL selbst ist das Geheimnis). Rotation = Webhook löschen, neu anlegen, am PC `kanal-zugang speichern discord` erneut | `sales-kanaele` (macht das Skript) |
 | `DEVTO_API_KEY` | dev.to — Settings → Extensions → DEV Community API Keys. Rotation = neuen Schlüssel erzeugen, am PC `kanal-zugang speichern devto` erneut, alten widerrufen | `sales-kanaele` (macht das Skript) |
 | `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` / `YOUTUBE_CHANNEL_ID` | YouTube — GCP-Projekt `vibemind-publisher`, OAuth-Client „Desktop“, Rechte `youtube.upload` + `youtube.readonly`. Den Refresh-Token erzeugt am PC `scripts\youtube-oauth.cmd <client.json>` (Vibemind_V1; Kanal VibeMind wählen) und speichert alle vier Werte über `kanal-zugang`. Rotation = Client-Secret in der GCP-Konsole neu erzeugen bzw. Zugriff unter myaccount.google.com → Sicherheit → Drittanbieter-Zugriff entziehen, dann das Skript erneut. Achtung: Steht der Zustimmungsbildschirm auf „Testen“, läuft der Refresh-Token nach 7 Tagen ab | `sales-kanaele` (macht das Skript) |
+| `INSTAGRAM_USER_ID` / `INSTAGRAM_ACCESS_TOKEN` | Instagram — eigene App bei Meta, Einrichtung „API setup with Unified login“, Rechte `instagram_basic` und `instagram_content_publish` (Schritte: `docs/superpowers/specs/2026-12-31-instagram-kanal.md`). Rotation = dort einen neuen Schlüssel erzeugen, am PC `kanal-zugang speichern instagram` erneut, den alten ungültig machen (App im Unternehmensportfolio entfernen und neu verbinden) | `sales-kanaele` (macht das Skript) |
 | `GOOGLE_KALENDER_CLIENT_ID` / `GOOGLE_KALENDER_CLIENT_SECRET` | Google-Kalender verbinden (08.11.2026) — GCP-Projekt, OAuth-Client „Webanwendung“, nur lesende Rechte. Rotation = Client-Secret in der GCP-Konsole neu erzeugen, dann `bash deploy/google-kalender-zugang.sh`; bestehende Zugänge bleiben gültig | `sales-ui sales-kalender` |
 | `KALENDER_SCHLUESSEL_OEFFENTLICH` / `KALENDER_SCHLUESSEL_PRIVAT` | Schlüsselpaar, das die Google-Refresh-Token versiegelt (`deploy/kalender-schluessel.sh`; der private Teil NUR in `sales-kalender`). **Ein neues Paar macht alle gespeicherten Google-Zugänge unlesbar - die Nutzer verbinden danach neu** auf `/team/kalender`; das Skript erzeugt deshalb nie ein zweites Paar, wenn schon eines da ist | `sales-ui sales-kalender` |
 | `OPENAI_API_KEY` / `LLM_9ROUTER_API_KEY` | in der `.env` vorhanden, im Compose NICHT verdrahtet — Kandidaten zum ENTFERNEN statt Rotieren (erst prüfen, ob die OpenClaw-Konfiguration im Volume sie nutzt) | — |
@@ -51,7 +52,7 @@ Kein Geheimnis (nur Konfiguration): `TZ`, `SMTP_HOST/PORT`,
 `LINKEDIN_POST_LEAD_ID`, `BLUESKY_PDS`, `YOUTUBE_SICHTBARKEIT` (private |
 unlisted | public, Vorgabe private). Handle, Instanz und Kanal-ID
 (`BLUESKY_HANDLE`, `MASTODON_INSTANCE`, `TELEGRAM_KANAL_ID`,
-`YOUTUBE_CHANNEL_ID`, `YOUTUBE_CLIENT_ID`) sind keine
+`YOUTUBE_CHANNEL_ID`, `YOUTUBE_CLIENT_ID`, `INSTAGRAM_USER_ID`) sind keine
 Geheimnisse. Als Zugangswert erscheinen sie nie in UI oder Log (auch nicht
 in Fehlertexten, die nennen nur den Namen). Ausnahme mit Absicht: die
 öffentlichen Beleg-URLs der Beiträge (`https://bsky.app/profile/<handle>/…`,

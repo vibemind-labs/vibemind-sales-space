@@ -47,7 +47,7 @@ def test_channel_check_nimmt_neue_kanaele():
                   "values (%s, 'eigenes-profil', 'x')", (kanal,))
     with pytest.raises(psycopg.errors.CheckViolation):
         server._q("insert into drafts (channel, recipient, body) "
-                  "values ('instagram', 'eigenes-profil', 'x')")
+                  "values ('tiktok', 'eigenes-profil', 'x')")
 
 
 def test_status_schreiben_und_lesen():

@@ -68,6 +68,14 @@ def test_nicht_in_laden_anlegen():
     assert "sales-kanaele" not in _lesen("deploy/laeden/beispiel.env")
 
 
+def test_drafts_check_kennt_jeden_kanal():
+    """Sonst scheitert jeder Entwurf erst beim Insert am CHECK."""
+    provision = _lesen("db/provision.sql")
+    check = provision.split("add constraint drafts_channel_check", 1)[1].split(";", 1)[0]
+    for kanal in kanaele.KANAELE:
+        assert f"'{kanal}'" in check, kanal
+
+
 def test_eintrage_skript_kennt_dieselben_namen():
     skript = _lesen("deploy/kanal-zugang-eintragen.sh")
     for kanal, info in kanaele.KANAELE.items():
@@ -75,6 +83,8 @@ def test_eintrage_skript_kennt_dieselben_namen():
         assert m, f"case-Zweig {kanal}) fehlt"
         for n in info.env_namen:
             assert re.search(rf"\b{n}\b", m.group(1)), (kanal, n)
+    liste = re.search(r'^KANAL_LISTE="([^"]*)"', skript, re.M)
+    assert liste and liste.group(1).split() == list(kanaele.KANAELE)
     code = "\n".join(z for z in skript.splitlines()
                      if not z.lstrip().startswith("#"))
     assert not re.search(r"set -[a-z]*x", code)

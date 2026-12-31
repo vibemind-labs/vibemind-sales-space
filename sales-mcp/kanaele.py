@@ -1,6 +1,7 @@
 """Kanal-Registry fuer eigene Beitraege (Spec docs/superpowers/specs/
 2026-10-24-kanaele-posten-design.md): Bluesky, Mastodon, Telegram-Kanal,
-Discord, dev.to und (Nachtrag 25.10.2026) YouTube-Shorts.
+Discord, dev.to, (Nachtrag 25.10.2026) YouTube-Shorts und (31.12.2026)
+Instagram-Reels.
 
 Dieses Modul haelt nur Metadaten (Grenzen, Medien, Kadenz, Env-NAMEN) und
 liest/schreibt die Tabelle kanal_status. Es macht keinen Netzaufruf und
@@ -42,8 +43,11 @@ class KanalInfo:
     titel_pflicht: bool
     titel_max: int
     hashtags: bool
-    # Ohne genau ein Video kein Beitrag (YouTube).
+    # Ohne genau ein Video kein Beitrag (YouTube, Instagram).
     video_pflicht: bool = False
+    # Hoechstzahl im Text; 0 = der Kanal hat keine solche Grenze.
+    hashtags_max: int = 0
+    erwaehnungen_max: int = 0
 
 
 # Reihenfolge = Reihenfolge in UI, Freigabe und Dienst.
@@ -105,6 +109,20 @@ KANAELE: dict[str, KanalInfo] = {
         bild_max_bytes=0, video_max_bytes=256 * MIB,
         kadenz_pro_tag=2, titel_pflicht=True, titel_max=100, hashtags=True,
         video_pflicht=True),
+    # Instagram (31.12.2026, Spec 2026-12-31-instagram-kanal): nur Reels. Ein
+    # Video laesst sich als lokale Datei hochladen, ein Bild nimmt Meta nur
+    # von einer oeffentlichen Adresse - die hat dieser Server nicht (wie
+    # dev.to). Meta erlaubt 300 MB; 256 MiB wie YouTube, weil der Dienst die
+    # Datei ganz im Speicher haelt.
+    "instagram": KanalInfo(
+        name="instagram", anzeige="Instagram",
+        env_namen=("INSTAGRAM_USER_ID", "INSTAGRAM_ACCESS_TOKEN"),
+        geheim_namen=("INSTAGRAM_ACCESS_TOKEN",),
+        max_zeichen=2200, max_zeichen_mit_medien=2200,
+        bilder_max=0, video_max=1, medien_max=1,
+        bild_max_bytes=0, video_max_bytes=256 * MIB,
+        kadenz_pro_tag=2, titel_pflicht=False, titel_max=0, hashtags=True,
+        video_pflicht=True, hashtags_max=30, erwaehnungen_max=20),
 }
 
 # "dev.to und YouTube" - fuer den Satz an Kanaele ohne Titel.
@@ -118,6 +136,7 @@ _TELEGRAM_ID = re.compile(r"^(@[A-Za-z0-9_]{5,32}|-100[0-9]{5,15})$")
 _DISCORD_WEBHOOK = re.compile(
     r"^https://(discord|discordapp)\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+$")
 _YOUTUBE_KANAL = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+_INSTAGRAM_KONTO = re.compile(r"^[0-9]{5,25}$")
 _GOOGLE_CLIENT = re.compile(r"^[0-9]+-[A-Za-z0-9_]+\.apps\.googleusercontent\.com$")
 
 
@@ -164,6 +183,8 @@ def zugang_pruefen(info: KanalInfo, zugang: Mapping[str, str]) -> str | None:
             ok = bool(_YOUTUBE_KANAL.fullmatch(wert))
         elif n == "YOUTUBE_CLIENT_ID":
             ok = bool(_GOOGLE_CLIENT.fullmatch(wert))
+        elif n == "INSTAGRAM_USER_ID":
+            ok = bool(_INSTAGRAM_KONTO.fullmatch(wert))
         elif n == "BLUESKY_HANDLE":
             handle = wert[1:] if wert.startswith("@") else wert
             ok = "." in handle and not handle.startswith("@")
@@ -175,6 +196,11 @@ def zugang_pruefen(info: KanalInfo, zugang: Mapping[str, str]) -> str | None:
 
 
 # --- Entwurfspruefung ---------------------------------------------------------
+
+_HASHTAG = re.compile(r"(?<!\w)#\w+")
+# Kein Treffer in E-Mail-Adressen und in Links wie .../@name.
+_ERWAEHNUNG = re.compile(r"(?<![\w./])@\w+")
+
 
 def pruefe_entwurf(info: KanalInfo, text: str, titel: str,
                    medien: Sequence[tuple[str, MEDIUM_ART, int]]) -> str | None:
@@ -198,6 +224,12 @@ def pruefe_entwurf(info: KanalInfo, text: str, titel: str,
         zusatz = " mit Medien" if medien and grenze != info.max_zeichen else ""
         return (f"{info.anzeige}: der Text hat {len(text)} Zeichen, erlaubt "
                 f"sind{zusatz} höchstens {grenze}")
+    for hoechst, muster, wort in ((info.hashtags_max, _HASHTAG, "Hashtags"),
+                                  (info.erwaehnungen_max, _ERWAEHNUNG, "Erwähnungen (@)")):
+        anzahl = len(muster.findall(text)) if hoechst else 0
+        if anzahl > hoechst:
+            return (f"{info.anzeige}: der Text hat {anzahl} {wort}, erlaubt sind "
+                    f"höchstens {hoechst}")
 
     if not medien:
         if info.video_pflicht:

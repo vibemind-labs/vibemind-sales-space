@@ -332,7 +332,8 @@ def test_postkanaele_sind_eine_zuordnung():
     assert lead_fluss.POST_KANAL["bluesky_post"] == "bluesky"
     assert lead_fluss.POST_KANAL["linkedin_post"] == "linkedin"
     assert lead_fluss.POST_KANAL["youtube_post"] == "youtube"
-    assert len(lead_fluss.POST_KANAL) == 7
+    assert lead_fluss.POST_KANAL["instagram_post"] == "instagram"
+    assert len(lead_fluss.POST_KANAL) == 8
     # Jeder Zielkanal ausser LinkedIn steht in der Kanal-Registry.
     import kanaele
     assert set(lead_fluss.POST_KANAL.values()) - {"linkedin"} == set(kanaele.KANAELE)

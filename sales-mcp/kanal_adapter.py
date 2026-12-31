@@ -11,6 +11,7 @@ Einziger veroeffentlichender Aufruf je Adapter ist der letzte
 sind bei jedem Fehler dauerhaft: es ist sicher nichts entstanden.
 """
 import json
+import logging
 import os
 import re
 import struct
@@ -22,6 +23,9 @@ from typing import Mapping
 import kanal_api
 from kanaele import KANAELE, instanz_normalisieren
 from kanal_api import Anfrage, Beleg, KanalFehler, Medium, Sender
+
+
+LOG = logging.getLogger("sales-kanaele")
 
 
 def _geheimnisse(kanal: str, zugang: Mapping[str, str]) -> list[str]:
@@ -47,7 +51,8 @@ def _multipart_anfrage(url: str, felder: Mapping[str, str],
                    kanal_api.FRIST_UPLOAD)
 
 
-# Austauschbar fuer Tests (Warten auf die Mastodon-Medienverarbeitung).
+# Austauschbar fuer Tests (Warten auf die Medienverarbeitung bei Mastodon und
+# Instagram).
 warten = time.sleep
 
 
@@ -502,6 +507,185 @@ def senden_youtube(zugang: Mapping[str, str], text: str,
     return Beleg(kennung, f"https://youtube.com/shorts/{kennung}")
 
 
+# --- Instagram (Reels) --------------------------------------------------------------
+
+# Alles, was Meta aendern kann, steht hier (Quellen und Pruefstand: Spec
+# 2026-12-31-instagram-kanal). Hochladen einer lokalen Datei gibt es nur bei
+# Apps mit "Facebook Login for Business", also ueber graph.facebook.com.
+INSTAGRAM_VERSION = "v27.0"
+INSTAGRAM_GRAPH = f"https://graph.facebook.com/{INSTAGRAM_VERSION}"
+INSTAGRAM_HOCHLADEN = "https://rupload.facebook.com/ig-api-upload/"
+INSTAGRAM_MIN_S, INSTAGRAM_MAX_S = 3, 15 * 60
+INSTAGRAM_BREITE_MAX = 1920
+# Meta: hoechstens eine Abfrage je Minute, hoechstens 5 Minuten lang.
+INSTAGRAM_TAKT_S, INSTAGRAM_FRIST_S = 60, 300
+# Metas eigene Stoerungen (unbekannter Fehler, Dienst nicht erreichbar,
+# "Instagram server error") kommen auch als HTTP 400.
+_INSTAGRAM_STOERUNG = (-1, 1, 2)
+
+
+def _instagram_code(fehler: KanalFehler) -> int | None:
+    """error.code aus Metas Fehlerantwort; None, wenn nicht lesbar."""
+    try:
+        code = json.loads(fehler.rumpf)["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if isinstance(code, int) else None
+
+
+def _instagram_ruf(anfrage: Anfrage, was: str, geheim: list[str],
+                   veroeffentlicht: bool = False) -> dict:
+    """json_ruf mit klaren Saetzen fuer abgelaufenen Zugang und fehlendes Recht."""
+    try:
+        return kanal_api.json_ruf(anfrage, kanal="instagram", was=was,
+                                  veroeffentlicht=veroeffentlicht, geheimnisse=geheim)
+    except KanalFehler as e:
+        code = None if e.ungewiss else _instagram_code(e)
+        if code == 190:
+            satz = ("Instagram: der Zugang ist abgelaufen oder widerrufen – "
+                    "INSTAGRAM_ACCESS_TOKEN neu erzeugen und eintragen")
+        elif code is not None and (code == 10 or 200 <= code <= 299):
+            satz = ("Instagram: dem Zugang fehlt ein Recht (nötig: instagram_basic "
+                    "und instagram_content_publish) oder das Konto ist nicht professionell")
+        else:
+            raise
+        # Beim Veroeffentlichen entscheidet erst der Behaelter, ob nichts steht.
+        ende = "" if veroeffentlicht else " – veröffentlicht wurde nichts"
+        raise KanalFehler(f"{satz} (bei {was}){ende}",
+                          status=e.status, rumpf=e.rumpf) from None
+
+
+def _instagram_id(antwort: Mapping) -> str:
+    """Kennung aus einer Antwort; "" wenn keine Ziffernfolge (sie steht
+    danach in der Adresse)."""
+    kennung = antwort.get("id")
+    return kennung if isinstance(kennung, str) and re.fullmatch(r"[0-9]+", kennung) else ""
+
+
+def _instagram_zustand(behaelter: str, auth: Mapping[str, str],
+                       geheim: list[str]) -> tuple[str, str]:
+    """(status_code, Erlaeuterung) des Behaelters; veroeffentlicht nichts."""
+    antwort = _instagram_ruf(
+        Anfrage("GET", f"{INSTAGRAM_GRAPH}/{behaelter}?fields=status_code,status",
+                dict(auth), None, kanal_api.FRIST_JSON), "Verarbeitung prüfen", geheim)
+    return str(antwort.get("status_code") or ""), str(antwort.get("status") or "")
+
+
+def _instagram_warten(behaelter: str, auth: Mapping[str, str], geheim: list[str]) -> None:
+    """Kehrt zurueck, sobald das Reel veroeffentlicht werden kann (FINISHED)."""
+    for runde in range(INSTAGRAM_FRIST_S // INSTAGRAM_TAKT_S + 1):
+        if runde:
+            warten(INSTAGRAM_TAKT_S)
+        zustand, grund = _instagram_zustand(behaelter, auth, geheim)
+        if zustand == "FINISHED":
+            return
+        if zustand in ("ERROR", "EXPIRED"):
+            grund = kanal_api.ohne_geheimnisse(grund, geheim)[:kanal_api.RUMPF_MAX]
+            raise KanalFehler(f"Instagram: das Video wurde nicht angenommen ({zustand}"
+                              f"{': ' + grund if grund else ''}) – veröffentlicht wurde nichts")
+        if zustand == "PUBLISHED":
+            raise KanalFehler("Instagram: das Reel gilt schon vor dem Veröffentlichen als "
+                              "veröffentlicht", ungewiss=True)
+    raise KanalFehler(f"Instagram: Video nach {INSTAGRAM_FRIST_S} s noch nicht "
+                      f"verarbeitet – veröffentlicht wurde nichts")
+
+
+def _instagram_doch_entstanden(fehler: KanalFehler, behaelter: str,
+                               auth: Mapping[str, str], geheim: list[str]) -> bool:
+    """Meta hat das Veroeffentlichen abgelehnt: kann das Reel trotzdem stehen?
+    Der Behaelter weiss es. Ist er nicht lesbar, zaehlt eine klare Absage;
+    bei einer Stoerung bleibt der Ausgang offen."""
+    try:
+        zustand, _ = _instagram_zustand(behaelter, auth, geheim)
+    except KanalFehler:
+        zustand = ""
+    if zustand in ("PUBLISHED", "IN_PROGRESS"):
+        return True
+    return _instagram_code(fehler) in _INSTAGRAM_STOERUNG and zustand not in ("ERROR", "EXPIRED")
+
+
+def senden_instagram(zugang: Mapping[str, str], text: str,
+                     medien: list[Medium], titel: str, schluessel: str) -> Beleg:
+    """Ein Video als Reel: Eckdaten pruefen, Behaelter anlegen, lokale Datei
+    hochladen, auf die Verarbeitung warten, veroeffentlichen. Nur
+    media_publish veroeffentlicht; alles davor ist dauerhaft. Instagram kennt
+    keinen Idempotenzschluessel - die Sperre gegen Doppel liegt im Dienst."""
+    kanal = "instagram"
+    if len(medien) != 1 or medien[0].art != "video":
+        raise KanalFehler("Instagram: genau ein Video nötig – hochgeladen wurde nichts")
+    medium = medien[0]
+    eckdaten = mp4_eckdaten(medium.daten)
+    if eckdaten is None:
+        raise KanalFehler(f"Instagram: {medium.name} ist als MP4 nicht lesbar (Dauer "
+                          f"oder Bildgröße fehlen) – hochgeladen wurde nichts")
+    sekunden, breite, _hoehe = eckdaten
+    if not INSTAGRAM_MIN_S <= sekunden <= INSTAGRAM_MAX_S:
+        raise KanalFehler(f"Instagram: das Video dauert {sekunden:.1f} s, ein Reel "
+                          f"mindestens {INSTAGRAM_MIN_S} Sekunden und höchstens "
+                          f"{INSTAGRAM_MAX_S // 60} Minuten – hochgeladen wurde nichts")
+    if breite > INSTAGRAM_BREITE_MAX:
+        raise KanalFehler(f"Instagram: das Video ist {breite} Pixel breit, erlaubt sind "
+                          f"höchstens {INSTAGRAM_BREITE_MAX} – hochgeladen wurde nichts")
+
+    konto = (zugang.get("INSTAGRAM_USER_ID") or "").strip()
+    token = (zugang.get("INSTAGRAM_ACCESS_TOKEN") or "").strip()
+    # Die Konto-Kennung ist nicht geheim, soll aber nie in UI/Log.
+    geheim = _geheimnisse(kanal, zugang) + [konto]
+    # Der Schluessel steht nur im Kopf, nie in der Adresse. Meta schreibt fuer
+    # die JSON-Aufrufe Bearer, fuer Hochladen und Abfragen OAuth.
+    bearer = {"Authorization": f"Bearer {token}"}
+    oauth = {"Authorization": f"OAuth {token}"}
+
+    angelegt = _instagram_ruf(
+        _json_anfrage(f"{INSTAGRAM_GRAPH}/{konto}/media",
+                      {"media_type": "REELS", "upload_type": "resumable", "caption": text,
+                       # Reels sprechen mit KI-Stimme: Offenlegung als KI-Inhalt.
+                       "is_ai_generated": True}, bearer),
+        "Reel anlegen", geheim)
+    behaelter, ziel = _instagram_id(angelegt), angelegt.get("uri")
+    # Dorthin geht der Schluessel: nur an Metas eigenen Upload-Host.
+    if not behaelter or not isinstance(ziel, str) or not ziel.startswith(INSTAGRAM_HOCHLADEN):
+        raise KanalFehler("Instagram: Reel anlegen ohne Kennung oder Upload-Adresse – "
+                          "veröffentlicht wurde nichts")
+
+    hochgeladen = _instagram_ruf(
+        Anfrage("POST", ziel, {**oauth, "offset": "0", "file_size": str(len(medium.daten))},
+                medium.daten, kanal_api.FRIST_UPLOAD),
+        "Video hochladen", geheim)
+    if hochgeladen.get("success") is not True:
+        raise KanalFehler("Instagram: Video hochladen wurde nicht bestätigt – "
+                          "veröffentlicht wurde nichts")
+    _instagram_warten(behaelter, oauth, geheim)
+
+    try:
+        raus = _instagram_ruf(
+            _json_anfrage(f"{INSTAGRAM_GRAPH}/{konto}/media_publish",
+                          {"creation_id": behaelter}, bearer),
+            "Reel veröffentlichen", geheim, veroeffentlicht=True)
+    except KanalFehler as e:
+        if e.ungewiss or not _instagram_doch_entstanden(e, behaelter, oauth, geheim):
+            raise
+        raise KanalFehler(f"{e} – ob das Reel trotzdem entstanden ist, ist UNBEKANNT",
+                          ungewiss=True, status=e.status) from None
+    beitrag = _instagram_id(raus)
+    if not beitrag:
+        raise KanalFehler("Instagram: Antwort ohne lesbare Kennung bei Reel "
+                          "veröffentlichen", ungewiss=True)
+    if raus.get("config_issue"):
+        LOG.warning("instagram: Reel %s steht, aber unvollstaendig (%s)", beitrag,
+                    kanal_api.ohne_geheimnisse(str(raus["config_issue"]), geheim)[:80])
+
+    # Ab hier ist das Reel oeffentlich: die Adresse ist nur Beigabe.
+    try:
+        link = _instagram_ruf(
+            Anfrage("GET", f"{INSTAGRAM_GRAPH}/{beitrag}?fields=permalink", oauth, None,
+                    kanal_api.FRIST_JSON), "Adresse lesen", geheim).get("permalink")
+    except KanalFehler:
+        link = None
+    ok = isinstance(link, str) and link.startswith("https://www.instagram.com/")
+    return Beleg(beitrag, link if ok else "")
+
+
 SENDER: dict[str, Sender] = {
     "bluesky": senden_bluesky,
     "mastodon": senden_mastodon,
@@ -509,5 +693,6 @@ SENDER: dict[str, Sender] = {
     "discord": senden_discord,
     "devto": senden_devto,
     "youtube": senden_youtube,
+    "instagram": senden_instagram,
 }
 assert set(SENDER) == set(KANAELE)

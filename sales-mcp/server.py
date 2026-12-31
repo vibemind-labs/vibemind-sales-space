@@ -3466,8 +3466,8 @@ def _kanal_medien(info, roh: str):
 def kanal_post_entwurf(kanal: str, thema: str, text: str, titel: str = "",
                        medien_dateien: str = "", trotzdem: bool = False) -> str:
     """Eigenen BEITRAG (ohne Empfaenger) fuer bluesky, mastodon,
-    telegram_kanal, discord, devto oder youtube in die Freigabe legen. Es
-    geht NICHTS raus: nach der Freigabe veroeffentlicht der Dienst
+    telegram_kanal, discord, devto, youtube oder instagram in die Freigabe
+    legen. Es geht NICHTS raus: nach der Freigabe veroeffentlicht der Dienst
     sales-kanaele, dev.to nur als Entwurf dort, YouTube zunaechst privat.
     LinkedIn: post_entwurf_erstellen.
 
@@ -3476,7 +3476,8 @@ def kanal_post_entwurf(kanal: str, thema: str, text: str, titel: str = "",
     Telegram-Kanal 4096 (mit Medium 1024), Discord 2000, dev.to mit `titel`
     (Pflicht, hoechstens 128) und Markdown, YouTube mit `titel` (Pflicht,
     hoechstens 100), Text = Beschreibung (5000) und GENAU EIN Reel-Video
-    (hochkant oder quadratisch, hoechstens 3 Minuten). `medien_dateien`: Komma-Liste aus
+    (hochkant oder quadratisch, hoechstens 3 Minuten), Instagram 2200 und
+    GENAU EIN Reel-Video (3 Sekunden bis 15 Minuten). `medien_dateien`: Komma-Liste aus
     medien_liste, nur Bilder oder ein Video. Kein Kundenname, keine
     Kundendaten, keine Produkt-/Tarifempfehlung. Gibt es zum Thema auf
     diesem Kanal schon einen Beitrag, nur mit trotzdem=True."""
@@ -10947,9 +10948,11 @@ def versandauftrag_uebernehmen(auftrag_id: str) -> str:
     Empfaenger, kein Kontakt, Thema aus dem Feld betreff.
 
     Ebenso bei bluesky_post, mastodon_post, telegram_kanal_post,
-    discord_post und devto_post (24.10.2026) sowie youtube_post (25.10.2026):
+    discord_post und devto_post (24.10.2026) sowie youtube_post (25.10.2026)
+    und instagram_post (31.12.2026):
     kanal_post_entwurf mit dem betreff als Thema, bei devto_post und
-    youtube_post auch als Titel; bei youtube_post ist medien_datei das Reel.
+    youtube_post auch als Titel; bei youtube_post und
+    instagram_post ist medien_datei das Reel.
     Ist der Kanal nicht verbunden, wird der Auftrag mit diesem Grund
     abgesagt."""
     auftrag = _auftrag_holen(auftrag_id)

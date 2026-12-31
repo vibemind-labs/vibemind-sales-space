@@ -53,6 +53,14 @@ def test_youtube_short_privat_mit_video_und_titel():
     assert "`youtube`" in t
 
 
+def test_instagram_nur_reel_video():
+    t = _text()
+    assert "Instagram" in t.split("---")[1]
+    zeile = next(z for z in t.splitlines() if z.startswith("* Instagram"))
+    assert "GENAU EIN" in zeile and "2200" in zeile and "30" in zeile
+    assert "`instagram`" in t
+
+
 def test_devto_als_entwurf():
     t = _text()
     assert "Entwurf bei dev.to" in t and "Titel" in t

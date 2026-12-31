@@ -51,13 +51,15 @@ _ADRESSE = re.compile(r"https?://\S*(/bot[^/\s]+|/webhooks/\S+)")
 class KanalFehler(Exception):
     """Ein Kanal-Aufruf ist fehlgeschlagen. `art` sagt dem Dienst, ob er
     sicher als fehlgeschlagen buchen darf ("dauerhaft") oder ob der Ausgang
-    unbekannt ist und nie wiederholt werden darf ("ungewiss")."""
+    unbekannt ist und nie wiederholt werden darf ("ungewiss"). `rumpf` ist
+    die bereinigte, ungekuerzte Antwort - nur zum Einordnen im Adapter."""
 
     def __init__(self, meldung: str, *, ungewiss: bool = False,
-                 status: int | None = None):
+                 status: int | None = None, rumpf: str = ""):
         super().__init__(meldung)
         self.ungewiss = ungewiss
         self.status = status
+        self.rumpf = rumpf
 
     @property
     def art(self) -> str:
@@ -178,8 +180,8 @@ def ruf(anfrage: Anfrage, *, kanal: str, was: str, veroeffentlicht: bool,
     meldung = ohne_geheimnisse(
         f"{anzeige}: HTTP {status} bei {was}: {rumpf[:RUMPF_MAX]}", geheimnisse)
     if 400 <= status < 500 and status != 408:
-        raise KanalFehler(meldung, status=status)
-    raise KanalFehler(meldung, ungewiss=veroeffentlicht, status=status)
+        raise KanalFehler(meldung, status=status, rumpf=rumpf)
+    raise KanalFehler(meldung, ungewiss=veroeffentlicht, status=status, rumpf=rumpf)
 
 
 def json_ruf(anfrage: Anfrage, *, kanal: str, was: str, veroeffentlicht: bool,

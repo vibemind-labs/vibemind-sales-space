@@ -192,7 +192,7 @@ def test_badge_zeigt_anzeigenamen():
     assert ui._ZEILE_KANAELE == ("whatsapp", "email")
     assert [a for a, _ in ui.FREIGABE_ARTEN] == [
         "whatsapp", "linkedin", "email", "bluesky", "mastodon",
-        "telegram_kanal", "discord", "devto", "youtube"]
+        "telegram_kanal", "discord", "devto", "youtube", "instagram"]
 
 
 def test_verlauf_andere_kanaele_ohne_beleg_link(sammelkontakt):

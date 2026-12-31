@@ -2128,9 +2128,9 @@ body:has(.chat-eingabe) { overflow-x: clip; }
                   border-color: var(--lila); }
 .badge.lid { background: var(--achtung); color: var(--achtung_auf);
              border-color: var(--achtung); }
-/* Die fünf Beitrags-Kanäle (24.10.2026): Umriss statt Füllung als
+/* Die Beitrags-Kanäle (24.10.2026): Umriss statt Füllung als
    farbunabhängiges Merkmal; das Wort nennt den Kanal. */
-.badge.bluesky, .badge.mastodon, .badge.telegram_kanal, .badge.discord, .badge.devto, .badge.youtube { background: transparent; color: var(--schrift); border: 1px solid var(--lila); }
+.badge.bluesky, .badge.mastodon, .badge.telegram_kanal, .badge.discord, .badge.devto, .badge.youtube, .badge.instagram { background: transparent; color: var(--schrift); border: 1px solid var(--lila); }
 /* Archiviert und die vier Entwurfszustände tragen ihr Wort im HTML; Füllung
    gegen Umriss kommt als zweites, FARBUNABHÄNGIGES Merkmal dazu — auf einem
    sonnenbeschienenen Telefon ist ein Farbton kein Unterschied. */

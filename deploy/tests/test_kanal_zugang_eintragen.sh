@@ -86,7 +86,7 @@ fall eof
 printf 'neu.bsky.social\n' > "$F/in"; lauf bluesky
 [ "$RC" = 3 ] || fehler "fehlende Eingabe: Exit $RC statt 3"
 fall unbekannt
-printf 'x\n' > "$F/in"; lauf instagram
+printf 'x\n' > "$F/in"; lauf tiktok
 [ "$RC" = 2 ] || fehler "unbekannter Kanal: Exit $RC statt 2"
 grep -q 'telegram_kanal' "$F/err" || fehler "unbekannter Kanal: keine Liste"
 [ ! -f "$F/log" ] || fehler "unbekannter Kanal: docker aufgerufen"
@@ -137,7 +137,7 @@ fall namen
 vorher="$(cat "$F/.env")"
 : > "$F/in"; lauf --kanaele
 [ "$RC" = 0 ] || fehler "--kanaele: Exit $RC"
-[ "$(cat "$F/out")" = "bluesky mastodon telegram_kanal discord devto youtube" ] || fehler "--kanaele: $(cat "$F/out")"
+[ "$(cat "$F/out")" = "bluesky mastodon telegram_kanal discord devto youtube instagram" ] || fehler "--kanaele: $(cat "$F/out")"
 set +e; DOCKER="$F/docker" SALES_ENV_DATEI="$F/.env" bash "$SKRIPT" --namen youtube <"$F/in" >"$F/out" 2>"$F/err"; RC=$?; set -e
 [ "$(cat "$F/out")" = "YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET YOUTUBE_REFRESH_TOKEN YOUTUBE_CHANNEL_ID" ] \
   || fehler "--namen youtube: $(cat "$F/out")"
@@ -146,7 +146,7 @@ set +e; DOCKER="$F/docker" SALES_ENV_DATEI="$F/.env" bash "$SKRIPT" --namen blue
 [ "$(cat "$F/out")" = "BLUESKY_HANDLE BLUESKY_APP_PASSWORD" ] || fehler "--namen: $(cat "$F/out")"
 set +e; DOCKER="$F/docker" SALES_ENV_DATEI="$F/.env" bash "$SKRIPT" --namen devto <"$F/in" >"$F/out" 2>"$F/err"; RC=$?; set -e
 [ "$(cat "$F/out")" = "DEVTO_API_KEY" ] || fehler "--namen devto: $(cat "$F/out")"
-set +e; DOCKER="$F/docker" SALES_ENV_DATEI="$F/.env" bash "$SKRIPT" --namen instagram <"$F/in" >"$F/out" 2>"$F/err"; RC=$?; set -e
+set +e; DOCKER="$F/docker" SALES_ENV_DATEI="$F/.env" bash "$SKRIPT" --namen tiktok <"$F/in" >"$F/out" 2>"$F/err"; RC=$?; set -e
 [ "$RC" = 2 ] || fehler "--namen unbekannt: Exit $RC statt 2"
 [ "$(cat "$F/.env")" = "$vorher" ] || fehler "Abfrage hat .env veraendert"
 [ "$(sicherungen)" = 0 ] || fehler "Abfrage hat Sicherung angelegt"

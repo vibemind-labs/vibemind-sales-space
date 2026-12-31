@@ -7,7 +7,7 @@ MIB = 1024 * 1024
 
 def test_registry_reihenfolge_und_werte():
     assert list(KANAELE) == ["bluesky", "mastodon", "telegram_kanal", "discord", "devto",
-                             "youtube"]
+                             "youtube", "instagram"]
     erwartet = {
         "bluesky": (300, 3, ("BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD")),
         "mastodon": (500, 3, ("MASTODON_INSTANCE", "MASTODON_TOKEN")),
@@ -16,6 +16,7 @@ def test_registry_reihenfolge_und_werte():
         "devto": (100_000, 1, ("DEVTO_API_KEY",)),
         "youtube": (5000, 2, ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
                               "YOUTUBE_REFRESH_TOKEN", "YOUTUBE_CHANNEL_ID")),
+        "instagram": (2200, 2, ("INSTAGRAM_USER_ID", "INSTAGRAM_ACCESS_TOKEN")),
     }
     for name, (max_zeichen, kadenz, env) in erwartet.items():
         info = KANAELE[name]
@@ -24,12 +25,14 @@ def test_registry_reihenfolge_und_werte():
         assert info.kadenz_pro_tag == kadenz
         assert info.env_namen == env
     assert [i.anzeige for i in KANAELE.values()] == [
-        "Bluesky", "Mastodon", "Telegram-Kanal", "Discord", "dev.to", "YouTube"]
+        "Bluesky", "Mastodon", "Telegram-Kanal", "Discord", "dev.to", "YouTube",
+        "Instagram"]
     assert KANAELE["devto"].titel_pflicht is True
     assert KANAELE["devto"].titel_max == 128
     assert KANAELE["telegram_kanal"].max_zeichen_mit_medien == 1024
-    assert [i.medien_max for i in KANAELE.values()] == [4, 4, 1, 1, 0, 1]
-    assert [i.hashtags for i in KANAELE.values()] == [True, True, False, False, False, True]
+    assert [i.medien_max for i in KANAELE.values()] == [4, 4, 1, 1, 0, 1, 1]
+    assert [i.hashtags for i in KANAELE.values()] == [True, True, False, False, False, True,
+                                                        True]
 
 
 def test_geheim_namen_sind_teilmenge():

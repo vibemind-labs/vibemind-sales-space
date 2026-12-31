@@ -120,7 +120,8 @@ def uebergabe_notiz(u: dict) -> str:
 
 # Beitraege aufs eigene Profil bzw. den eigenen Kanal, ohne Empfaenger:
 # Auftragskanal -> Zielkanal (24.10.2026: weitere Kanaele, Migration 092;
-# 25.10.2026: youtube_post, Migration 093 - Reel in medien_datei).
+# 25.10.2026: youtube_post, Migration 093 - Reel in medien_datei;
+# 31.12.2026: instagram_post - Marketing nimmt ihn erst nach eigener Migration an).
 POST_KANAL: dict[str, str] = {
     "linkedin_post": "linkedin",
     "bluesky_post": "bluesky",
@@ -129,6 +130,7 @@ POST_KANAL: dict[str, str] = {
     "discord_post": "discord",
     "devto_post": "devto",
     "youtube_post": "youtube",
+    "instagram_post": "instagram",
 }
 
 
