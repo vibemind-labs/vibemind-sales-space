@@ -19,7 +19,7 @@ import video_uebergabe as vu
 
 URL = "/api/auftraege/strich"
 PFAD, NAME = "knowledge/Konzepte/Strich/Folge 1.html", "Folge 1"
-SHA_PRUEFER = "f7ceb1211f0a8cb07524786a70d04975975180b41ebc3732b1afebe5188730b7"
+SHA_PRUEFER = "7a8e2df58cbc8c2796458e0c7b21e4e0103981d0594c93986f02ba7800b0da45"
 STRICH = {
     "titel": "PROBE", "thema": "Handy am Esstisch",
     "rollen": {"TIM": {"art": "tim", "farbe": [24, 24, 28]}},
