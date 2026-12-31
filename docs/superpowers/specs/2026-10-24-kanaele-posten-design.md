@@ -28,7 +28,7 @@ sales-claw bleibt der einzige Versandweg (Betreiberentscheid vom 12.09.). Market
 
 ## Nicht-Ziele
 
-- Instagram, Threads, YouTube, X, TikTok und LinkedIn-Unternehmensseite. Sie folgen, sobald die Freigaben der Anbieter da sind. Die Bauweise (Adapter je Kanal) soll sie aber ohne Umbau aufnehmen.
+- Instagram (seit 31.12.2026 gebaut, siehe `2026-12-31-instagram-kanal.md`), Threads, YouTube, X, TikTok und LinkedIn-Unternehmensseite. Sie folgen, sobald die Freigaben der Anbieter da sind. Die Bauweise (Adapter je Kanal) soll sie aber ohne Umbau aufnehmen.
 - Kein automatisches Posten ohne Freigabe, kein Zeitplan-Posten (Kampagnenplan-Kopplung später).
 - Kein Umbau des LinkedIn-Wegs. Er bleibt, wie er ist.
 - Kein Wiederbeleben des alten, gesperrten Marketing-Versandwegs (`broadcast_proposals`, `channel_config`).

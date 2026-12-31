@@ -4707,7 +4707,8 @@ Gelöschte `bestaetigt`-Zeilen fehlen danach beim Hinweis „Dieses Konzept wurd
 
 Marketing legt Beiträge für die eigenen Kanäle als Versandauftrag ab (`marketing.versandauftraege`, Kanal
 `bluesky_post`, `mastodon_post`, `telegram_kanal_post`, `discord_post`, `devto_post`, `youtube_post`,
-`linkedin_post`). Bisher wurde daraus nur ein Entwurf, wenn der Chat-Agent `versandauftrag_uebernehmen` aufrief. Der
+`linkedin_post`; Sales kennt seit 31.12.2026 auch `instagram_post`, Marketing lehnt ihn bis zu einer eigenen
+Migration ab). Bisher wurde daraus nur ein Entwurf, wenn der Chat-Agent `versandauftrag_uebernehmen` aufrief. Der
 Übernahme-Takt im `sales-auftrag-bote` (`sales-mcp/kanal_uebernahme.py`) erledigt das je Takt (60 s) selbst.
 
 - **Schalter `KANAL_UEBERNAHME`** an `auftrag-bote`: nur `an` schaltet ein; leer, `aus` und jeder andere Wert ist
