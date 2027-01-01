@@ -8,7 +8,7 @@ Schnittstelle gelaufen. Stufe 2 (Kommentare) ist nur geplant. Grundlage: `2026-1
 - **Kanalwert** `instagram`, `recipient='eigenes-profil'`. Entwurf, Freigabe in `/freigaben`, Versand durch
   `sales-kanaele`: derselbe Weg wie bei den anderen Kanälen, ohne Schalter daran vorbei.
 - **Zugang:** `INSTAGRAM_USER_ID` (Zahlen-Kennung des Kontos, nicht geheim) und `INSTAGRAM_ACCESS_TOKEN` (geheim).
-- **Beitrag:** genau ein Video als Reel, Text als Bildunterschrift (höchstens 2200 Zeichen, 30 Hashtags,
+- **Beitrag:** genau ein Video als Reel, Text als Bildunterschrift (höchstens 2200 Zeichen, 5 Hashtags,
   20 Erwähnungen), kein Titel, höchstens 2 am Tag. Länge 3 Sekunden bis 15 Minuten, höchstens 1920 Pixel breit.
 - **Keine Bilder.** Ein Bild nimmt Meta nur von einer öffentlichen Adresse. Die hat der Server nicht.
 - **Offenlegung:** `is_ai_generated=true` bei jedem Reel, weil die Reels mit KI-Stimme sprechen (wie bei YouTube).
@@ -99,24 +99,48 @@ Ein veröffentlichtes Reel nimmt kein Rückweg zurück, das geht nur in Instagra
 
 ## Was im Marketing fehlt
 
-Dort ist nichts gebaut. Zeilen nach `vibemind-os` `origin/master`, 4beb5049, Ordner `spaces/marketing`:
+Stand 01.01.2027: Gebaut, aber nicht ausgerollt und nicht zusammengeführt. Zweig `cc/instagram-marketing` im Repo
+`vibemind-os`, auf `origin/master` 4beb5049, Ordner `spaces/marketing`. Die Migration lief noch gegen kein Postgres,
+und kein echtes Modell hat bisher einen Vorschlag geschrieben.
 
-- **Datenbank:** neue Migration (nächste freie Nummer, heute nach 123) nach dem Muster von
-  `db/093_versandauftraege_youtube.sql`. `instagram_post` in den CHECK (20), in die Kanalliste samt Absagetext
-  (45 bis 57), in den Zweig der Beiträge (71), und Video-Pflicht wie bei YouTube (97). Ein erneutes Einspielen von
-  043, 092 oder 093 nimmt das zurück.
-- **Prüfskripte:** `db/verify_092.sql:18` und `:63` sowie `db/verify_093.sql:64` benutzen `instagram_post` als Beispiel
-  für einen unbekannten Kanal. Dort einen anderen Namen einsetzen, sonst schlagen sie nach der Migration fehl.
-- **Tabelle der Kanäle:** `claw/kanaele.py:53` (neue Zeile: 2200 Zeichen, kein Titel, kein Bild, Video Pflicht,
-  900 s, hochkant), `:67` und `:68` (Arten `reel` und `auftrag`), `:227` (Text-Ersatz).
-- **Listen:** `api/teilen.py:27`, `api/oberflaeche/teilen.py:20`, `:38` und `:71`, `claw/werkzeuge.py:308` und `:335`.
-- **Texte:** `api/server.py:529`, `README.md:187`, `claw/gateway/config/workspace/AGENTS.md:94`.
-- **Tests:** `tests/test_kanaele.py:28`, `claw/tests/test_versand_beauftragen.py:124`.
-- **Schalter:** in `MARKETING_VERTEILER_MARKEN` je Marke `instagram_post` in die Liste `kanaele`. `MARKETING_VERTEILER`
-  selbst bleibt, wie er ist.
+**Was gebaut ist:**
 
-Reihenfolge: erst Sales ausrollen und verbinden, dann die Migration, dann die Liste je Marke. Sales kennt die
-Zuordnung `instagram_post` schon (`lead_fluss.POST_KANAL`).
+- **Migration 124** (`db/124_versandauftraege_instagram.sql`) erlaubt `instagram_post`, nur mit Video. Dazu
+  `db/verify_124.sql` und ein Rückweg. 043, 092 und 093 nie mehr ohne danach 124 einspielen.
+- **Kanal:** nur Reels, hochkant, höchstens 15 Minuten, 2200 Zeichen, kein Titel, kein Bild, kein Link.
+- **Sperre je Marke:** Ohne `instagram_post` in der Liste `kanaele` der Marke (`MARKETING_VERTEILER_MARKEN`) geht nichts
+  nach Instagram. Das gilt für den Verteiler, für das Teilen von Hand und für das Werkzeug des Agenten.
+- **Vorschlag:** Der Verteiler schreibt Bildtext und höchstens 5 Hashtags, im selben Modellaufruf wie die anderen
+  Kanäle. Der Code prüft Länge, Zahl der Hashtags, Links und Erwähnungen und streicht allgemeine Hashtags wie #reels.
+  Ist die Antwort unbrauchbar, kommen der Text des Reels und die Schlagworte der Marke.
+- **Freigabe:** Der Vorschlag steht in Sales auf der Karte und ist dort vor der Freigabe änderbar. Ohne Freigabe geht
+  nichts hinaus.
+
+**Grenze 5 Hashtags:** angesagt von @creators am 18.12.2025 (`https://www.threads.com/@creators/post/DSalXGPCWM4`).
+Die Doku der Schnittstelle nennt noch 30. Ändern an zwei Stellen: `INSTAGRAM_HASHTAGS_MAX` in
+`spaces/marketing/claw/kanaele.py` und in `sales-mcp/kanaele.py`.
+
+**Ausrollen.** Jeder Schritt braucht das Ja des Betreibers:
+
+1. Sales ausrollen und Instagram verbinden, wie oben unter „Ausrollen und Rückweg“.
+   Rückweg: dort.
+2. Marketing-Zweig übernehmen, dann die API auf der VM und den Auftrags-Arbeiter am PC auf den neuen Stand bringen.
+   `deploy/update.sh` von Sales zieht Marketing mit: Ist der Zweig vorher übernommen, kommt die API schon mit Schritt 1.
+   Der Code kommt vor der Migration, weil erst er die Sperre je Marke kennt. Ohne Eintrag ändert sich nichts.
+   Rückweg: beide auf den Stand davor, aber erst nach dem Rückweg von Schritt 3.
+3. Migration 124 einspielen, danach `verify_043`, `verify_092`, `verify_093` und `verify_124` aus dem neuen Stand.
+   Vorher einmal in einer Transaktion mit ROLLBACK proben.
+   Rückweg: `db/rueckweg/124_versandauftraege_instagram_zurueck.sql`. Gibt es schon Aufträge für Instagram, bleibt der
+   CHECK weit; neue Aufträge lehnt die Funktion trotzdem ab.
+4. Eine Marke einschalten: `instagram_post` in ihre Liste `kanaele`. **Vorher den Stichtag `MARKETING_VERTEILER_AB`
+   ansehen:** Alle seit dem Stichtag fertigen Reels gelten sonst als offen für Instagram, auch schon von Hand gepostete.
+   Waren sie auf anderen Kanälen dran, bremst auch die Tagesgrenze sie nicht. Empfehlung: den Stichtag auf jetzt setzen.
+   Er gilt für alle Kanäle und Marken; ältere, noch nicht verteilte Stücke fallen damit überall weg.
+   Rückweg: den Eintrag wieder herausnehmen und offene Entwürfe in Sales ablehnen.
+5. Den ersten Entwurf in `/freigaben` lesen, Text und Hashtags prüfen, freigeben und in Instagram nachsehen.
+   Rückweg: ein veröffentlichtes Reel lässt sich nur in Instagram löschen.
+
+Ganz zurück geht es in umgekehrter Reihenfolge: 4, 3, 2, 1.
 
 ## Stufe 2: Kommentare (nur geplant)
 
