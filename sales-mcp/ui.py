@@ -3354,7 +3354,8 @@ def _newsletter_auswahl(zeilen) -> str:
 # Textfeld-Grenzen je Kanal: WhatsApp 4096 (Kanalgrenze), LinkedIn die
 # gemessene Post-Grenze, E-Mail grosszuegig — der Server prueft ohnehin.
 TEXTFELD_MAX = {"whatsapp": 4096, "linkedin": server.POST_MAXLAENGE,
-                "email": 20000}
+                "email": 20000,
+                "instagram": kanaele.KANAELE["instagram"].max_zeichen}
 BETREFF_MAX = 200
 CC_FELD_MAX = 300
 
@@ -3381,6 +3382,10 @@ def _entwurf_bearbeiten_form(z, text: str) -> str:
         f'<input type="text" name="cc" value="{_e(z.get("cc") or "")}" '
         f'maxlength="{CC_FELD_MAX}"></label></p>'
         if kanal == "email" else "")
+    info = kanaele.KANAELE.get(kanal)
+    grenzen = (f'<p class="meta">Text und Hashtags sind ein Vorschlag. Höchstens '
+               f'{info.max_zeichen} Zeichen und {info.hashtags_max} Hashtags.</p>'
+               if info is not None and info.hashtags_max else "")
     return (
         f'<details class="bearbeiten"><summary>Text bearbeiten</summary>'
         f'<form method="post" action="/aktion/bearbeiten">'
@@ -3389,7 +3394,7 @@ def _entwurf_bearbeiten_form(z, text: str) -> str:
         f'{betreff_feld}'
         f'<p><label class="feld">Text<br>'
         f'<textarea name="text" rows="{zeilen}" maxlength="{grenze}">'
-        f'{_e(text)}</textarea></label></p>'
+        f'{_e(text)}</textarea></label></p>{grenzen}'
         f'<div class="aktionen">'
         f'<button class="primaer">Änderung speichern</button></div>'
         f'</form>'
