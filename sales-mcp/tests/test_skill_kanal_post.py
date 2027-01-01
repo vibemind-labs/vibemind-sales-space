@@ -57,7 +57,7 @@ def test_instagram_nur_reel_video():
     t = _text()
     assert "Instagram" in t.split("---")[1]
     zeile = next(z for z in t.splitlines() if z.startswith("* Instagram"))
-    assert "GENAU EIN" in zeile and "2200" in zeile and "30" in zeile
+    assert "GENAU EIN" in zeile and "2200" in zeile and "nie mehr als 5" in zeile
     assert "`instagram`" in t
 
 

@@ -116,9 +116,9 @@ def test_pruefe_entwurf_instagram():
 def test_pruefe_entwurf_schlagworte_und_erwaehnungen():
     info = KANAELE["instagram"]
     video = [("vid-1.mp4", "video", 10)]
-    assert pruefe_entwurf(info, " ".join(f"#wort{i}" for i in range(30)), "", video) is None
-    grund = pruefe_entwurf(info, " ".join(f"#wort{i}" for i in range(31)), "", video)
-    assert "31 Hashtags" in grund and "höchstens 30" in grund
+    assert pruefe_entwurf(info, " ".join(f"#wort{i}" for i in range(5)), "", video) is None
+    grund = pruefe_entwurf(info, " ".join(f"#wort{i}" for i in range(6)), "", video)
+    assert "6 Hashtags" in grund and "höchstens 5" in grund
     assert pruefe_entwurf(info, " ".join(f"@konto{i}" for i in range(20)), "", video) is None
     grund = pruefe_entwurf(info, " ".join(f"@konto{i}" for i in range(21)), "", video)
     assert "21 Erwähnungen" in grund and "höchstens 20" in grund

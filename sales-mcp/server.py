@@ -3477,7 +3477,7 @@ def kanal_post_entwurf(kanal: str, thema: str, text: str, titel: str = "",
     (Pflicht, hoechstens 128) und Markdown, YouTube mit `titel` (Pflicht,
     hoechstens 100), Text = Beschreibung (5000) und GENAU EIN Reel-Video
     (hochkant oder quadratisch, hoechstens 3 Minuten), Instagram 2200 und
-    GENAU EIN Reel-Video (3 Sekunden bis 15 Minuten). `medien_dateien`: Komma-Liste aus
+    hoechstens 5 Hashtags, GENAU EIN Reel-Video (3 Sekunden bis 15 Minuten). `medien_dateien`: Komma-Liste aus
     medien_liste, nur Bilder oder ein Video. Kein Kundenname, keine
     Kundendaten, keine Produkt-/Tarifempfehlung. Gibt es zum Thema auf
     diesem Kanal schon einen Beitrag, nur mit trotzdem=True."""

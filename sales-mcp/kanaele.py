@@ -50,6 +50,12 @@ class KanalInfo:
     erwaehnungen_max: int = 0
 
 
+# Instagram: hoechstens so viele Hashtags je Reel. Angesagt am 18.12.2025 von
+# @creators (https://www.threads.com/@creators/post/DSalXGPCWM4). Die Doku der
+# Schnittstelle nennt am 01.01.2027 noch 30; es gilt die engere Zahl. Die EINE
+# Stelle in Sales; im Marketing steht dieselbe Zahl in claw/kanaele.py.
+INSTAGRAM_HASHTAGS_MAX = 5
+
 # Reihenfolge = Reihenfolge in UI, Freigabe und Dienst.
 KANAELE: dict[str, KanalInfo] = {
     "bluesky": KanalInfo(
@@ -122,7 +128,7 @@ KANAELE: dict[str, KanalInfo] = {
         bilder_max=0, video_max=1, medien_max=1,
         bild_max_bytes=0, video_max_bytes=256 * MIB,
         kadenz_pro_tag=2, titel_pflicht=False, titel_max=0, hashtags=True,
-        video_pflicht=True, hashtags_max=30, erwaehnungen_max=20),
+        video_pflicht=True, hashtags_max=INSTAGRAM_HASHTAGS_MAX, erwaehnungen_max=20),
 }
 
 # "dev.to und YouTube" - fuer den Satz an Kanaele ohne Titel.

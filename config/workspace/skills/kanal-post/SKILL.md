@@ -35,7 +35,7 @@ Nicht denselben Text kopieren. Jede Fassung haelt Grenze, Ton und Hashtag-Regel:
 * Discord: hoechstens 2000 Zeichen, 1 Medium; ohne Hashtags, kein @everyone/@here.
 * dev.to: Artikel mit Titel (1 bis 128 Zeichen) und Markdown-Text, keine Medien. Er wird als Entwurf bei dev.to angelegt, nie dort veroeffentlicht.
 * YouTube: nur als Short — GENAU EIN Reel-Video (hochkant oder quadratisch, hoechstens 3 Minuten), Titel (1 bis 100 Zeichen) und Text als Beschreibung (bis 5000 Zeichen, Hashtags erlaubt). Ohne Video geht es nicht. Hochgeladen wird zunaechst nicht oeffentlich (privat); freigeschaltet wird in YouTube Studio.
-* Instagram: nur als Reel — GENAU EIN Reel-Video (am besten hochkant, 3 Sekunden bis 15 Minuten), Text als Bildunterschrift (hoechstens 2200 Zeichen), mit Hashtags (3 bis 5, nie mehr als 30), hoechstens 20 @-Erwaehnungen (jede benachrichtigt das Konto). Kein Titel. Bilder und reiner Text gehen nicht. Links sind dort nicht anklickbar. Nach der Freigabe steht das Reel sofort oeffentlich.
+* Instagram: nur als Reel — GENAU EIN Reel-Video (am besten hochkant, 3 Sekunden bis 15 Minuten), Text als Bildunterschrift (hoechstens 2200 Zeichen), mit Hashtags (wenige und genaue, nie mehr als 5, keine allgemeinen wie #reels; Suchwoerter in den Text), hoechstens 20 @-Erwaehnungen (jede benachrichtigt das Konto). Kein Titel. Bilder und reiner Text gehen nicht. Links sind dort nicht anklickbar. Nach der Freigabe steht das Reel sofort oeffentlich.
 
 Bilder und Video nie mischen. Bei Telegram und Discord hoechstens ein Medium.
 Zaehle die Zeichen vor der Vorschau.
