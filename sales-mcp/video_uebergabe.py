@@ -39,6 +39,7 @@ Kurzvideo-Konzepte (`POST /api/auftraege/kurzvideo`, Stufe 4) liegen als Umschla
 
 Strich-Reels (`POST /api/auftraege/strich`, `strich_konzept`) sind eine Form dieses Umschlags (`form: "strich"`), mit
 eigenem Pruefer, eigenem Schluessel und einem Schalter. Ist er aus, bleibt eine offene Uebergabe liegen und verfaellt.
+Song-Reels (`POST /api/auftraege/song`, `song_konzept`, `form: "song"`) genauso. `EIGENE_FORMEN` nennt beide.
 
 Nichts vom Inhalt des Konzepts gelangt ins Log: nur Kennung (8 Zeichen), Status und Hash-Anfang.
 """
@@ -55,6 +56,7 @@ import psycopg
 import auftrag_buch
 import kurzvideo_konzept
 import server
+import song_konzept
 import strich_konzept
 # Link und id-Pruefung leben in marketing_anzeige (ohne `import server`, s. dort); hier weitergereicht.
 from marketing_anzeige import MARKETING_ANZEIGE_ENV, werkbank_link  # noqa: F401 (Wiederausfuhr)
@@ -94,8 +96,10 @@ NICHT_EINGERICHTET = (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedFun
 # Die Saetze, die auftrag_buch._satz fuer die Tagesgrenzen bildet (Annahme: 429 statt 409).
 SAETZE_TAGESGRENZE = frozenset({"Heute sind schon zwei Videos bestellt – morgen wieder.",
                                 "Die Tagesgrenze für Aufträge ist erreicht – morgen wieder."})
+# Formen des Kurzvideos mit eigenem Schalter, Pruefer und Schluessel, erkannt an `form` im Umschlag.
+EIGENE_FORMEN = (strich_konzept, song_konzept)
 # Ablehnungen, die am Laden liegen und nicht am Konzept: die Uebergabe wird dafuer nie verworfen.
-SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA, strich_konzept.SATZ_AUS})
+SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA, *(f.SATZ_AUS for f in EIGENE_FORMEN)})
 # Staende eines Auftrags, der noch laeuft (alle ausser fertig, abgebrochen, fehler, abgelaufen; 096/098).
 LAUFENDE_STAENDE = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe")
 
@@ -133,6 +137,13 @@ def _laden() -> str:
     return os.environ.get("LADEN_PRAEFIX", "").strip() or "sales"
 
 
+def _eigene_form(konzept: dict):
+    """Das Modul der Form eines Umschlags (EIGENE_FORMEN), None beim gewoehnlichen Kurzvideo und beim langen Konzept."""
+    if not kurzvideo_konzept.ist_umschlag(konzept):
+        return None
+    return next((f for f in EIGENE_FORMEN if konzept["kurzvideo"].get("form") == f.FORM), None)
+
+
 def schluessel(konzept: dict, marke: str) -> tuple[str, ...]:
     """Die Schluessel des Doppelschutzes fuer ein (bereinigtes) Konzept und die Marke des Auftrags (aus
     `marke_des_auftrags`). Der erste wird gespeichert und geht ins Auftragsbuch: der Hash ueber das Konzept ohne
@@ -145,7 +156,7 @@ def schluessel(konzept: dict, marke: str) -> tuple[str, ...]:
     Ein Kurzvideo hat genau einen Schluessel (alte Hashes gibt es dort nicht)."""
     laden = os.environ.get("MARKETING_MANDANT", "").strip()
     if kurzvideo_konzept.ist_umschlag(konzept):
-        form = strich_konzept if strich_konzept.ist_strich(konzept) else kurzvideo_konzept
+        form = _eigene_form(konzept) or kurzvideo_konzept
         return (form.schluessel(konzept, None if marke == laden else marke),)
     inhalt = {k: v for k, v in konzept.items() if k not in ("firma", "marke")}
     if marke != laden:
@@ -338,12 +349,13 @@ def marke_des_auftrags(konzept: dict) -> tuple[str | None, str | None]:
 
 def _angaben(konzept: dict) -> tuple[dict | None, str | None]:
     """Die Angaben des Auftrags aus dem gespeicherten Konzept, neu geprueft -> (Angaben, None) | (None, Satz)."""
-    if kurzvideo_konzept.ist_umschlag(konzept) and strich_konzept.ist_strich(konzept):
-        satz = strich_konzept.umschlag_pruefen(konzept)
+    form = _eigene_form(konzept)
+    if form:
+        satz = form.umschlag_pruefen(konzept)
         if satz:
             return None, satz
         kurzvideo = konzept["kurzvideo"]
-        return {"thema": strich_konzept.thema(kurzvideo["strich"]), "von": "rowboat", "kurzvideo": kurzvideo}, None
+        return {"thema": form.thema(kurzvideo[form.FORM]), "von": "rowboat", "kurzvideo": kurzvideo}, None
     if kurzvideo_konzept.ist_umschlag(konzept):
         satz = kurzvideo_konzept.umschlag_pruefen(konzept)
         if satz:

@@ -29,7 +29,7 @@ from vibemind_benutzer import KeinBenutzer, rolle_fuer  # noqa: E402
 HOST = "127.0.0.1:8791"
 WIRT_PFADE = ("/team/laden-anlegen", "/team/tailscale-einladen", "/whatsapp/besitzer-verbinden")
 DIENSTWEGE = (("POST", ui.ui_auftraege_api.PFAD), ("POST", ui.ui_auftraege_api.PFAD_KURZVIDEO),
-              ("POST", ui.ui_auftraege_api.PFAD_STRICH),
+              ("POST", ui.ui_auftraege_api.PFAD_STRICH), ("POST", ui.ui_auftraege_api.PFAD_SONG),
               ("POST", "/api/freigaben/abc"), ("GET", "/api/freigaben/abc"),
               ("GET", "/marketing/schrift/schriften.css"), ("GET", f"/marketing/bild/1.{'a' * 64}/bild.png"))
 

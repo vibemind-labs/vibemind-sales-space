@@ -4621,6 +4621,18 @@ Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auf
     `docs/operations/2026-12-31-strich-reel-anschluss-ausrollen.md`.
   - **Zurück:** Schalter leeren und beide Container neu anlegen. Eine offene Übergabe bleibt dann liegen und verfällt nach
     24 Stunden.
+- **Song-Reels (Musikvideo zu einem eigenen Song, seit 02.01.2027)** kommen über `POST /api/auftraege/song` an und gehen
+  denselben Weg wie die Strich-Reels, mit `form: "song"` in `eingabe.kurzvideo`. Keine SQL-Änderung. Zu beachten:
+  - **Schalter, Vorgabe aus:** `SONG_REEL_BESTELLEN=an` an `sales-ui` **und** `auftrag-bote`. Aus heißt 409 „Song-Reels sind
+    hier noch nicht eingeschaltet. Es wurde nichts bestellt.“ Der Schalter der Strich-Reels zählt hier nicht. Eine
+    Zeichengrenze gibt es nicht: der Songtext steht nicht in der Auftragsdatei.
+  - **Reihenfolge:** erst der Werkbank-Arbeiter am PC (dort `WERKBANK_SONG=1`), dann Sales, dann der Dienst, zuletzt der
+    Skill. Ein älterer Arbeiter lehnt die Form ab, der Auftrag zählt trotzdem. Form der Auftragsdatei und Einstellungen
+    am PC in vibemind-os: `spaces/marketing/docs/SONG-REEL.md`.
+  - **Zurück:** Schalter leeren und beide Container neu anlegen. Älterer Code ohne diese Form verwirft offene
+    Song-Übergaben beim Nachholen; vorher nachsehen (`status = 'offen' and konzept->'kurzvideo'->>'form' = 'song'`).
+  - **Beim Abschalten** (gilt auch für Strich-Reels): Solange eine Übergabe der abgeschalteten Form offen ist, hört das
+    Nachholen bei ihr auf, und jüngere Übergaben warten, bis sie nach 24 Stunden verfällt.
 
 **Not-Aus für Rowboat-Übergaben.** Den Schlüssel der Herkunft `rowboat` ersetzen und den neuen Wert verwerfen (die
 CLI gibt den Wert nur in eine Pipe aus; danach kennt niemand einen gültigen Schlüssel):

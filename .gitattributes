@@ -2,6 +2,7 @@ sales-mcp/konzept_lesen.py -text
 sales-mcp/tests/konzept_vektoren.json -text
 sales-mcp/kurzvideo_lesen.py -text
 sales-mcp/strich_lesen.py -text
+sales-mcp/song_lesen.py -text
 sales-mcp/tests/kurzvideo_vektoren.json -text
 sales-mcp/tests/steuerung_vektoren.json -text
 # Vexa-Patch-Abbild: Dateien gehen byteweise ins Linux-Abbild (sha256-Pruefung in vexa-pause-bauen.sh).
