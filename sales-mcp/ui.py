@@ -892,7 +892,7 @@ class AnmeldeWache:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        if scope["path"] == ui_auftraege_api.PFAD:
+        if scope["path"] in ui_auftraege_api.PFADE:
             # Auftragsannahme fuer Rowboat: eigener Bearer-Schluessel
             # (Herkunft rowboat, ui_auftraege_api), keine Sitzung, kein CSRF.
             await self.app(scope, receive, send)

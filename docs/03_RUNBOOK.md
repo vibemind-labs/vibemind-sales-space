@@ -4598,6 +4598,46 @@ Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auf
   holt der Auftrag-Bote sie je Takt nach.
 - Fehlt die Tabelle im Schema des Ladens, antwortet die Annahme 503 „Die Übergabe ist auf diesem Laden noch nicht
   eingerichtet.“
+- **Kurzvideo-Konzepte (Reel, Stufe 4)** kommen über `POST /api/auftraege/kurzvideo` mit demselben Schlüssel an und
+  gehen denselben Weg durch dieselbe Tabelle; alles oben gilt auch für sie, die Tagesgrenze zählt lange Videos und
+  Reels zusammen. In `video_uebergabe.konzept` steht dann nur `{"kurzvideo": {…}}`, im Auftrag `eingabe.kurzvideo`.
+  Keine SQL-Änderung. Zu beachten:
+  - **Schalter, Vorgabe aus:** `KURZVIDEO_BESTELLEN=an` an `sales-ui` **und** `auftrag-bote`. Aus heißt 409 „Kurzvideos sind
+    hier noch nicht eingeschaltet. Es wurde nichts bestellt.“ Strich- und Song-Reels haben eigene Schalter, lange Videos
+    keinen. Zum Abschalten leeren und beide Container neu anlegen; eine offene Übergabe bleibt dann liegen und verfällt
+    nach 24 Stunden.
+  - **Reihenfolge:** erst den Werkbank-Arbeiter am PC auf einen vibemind-os-Stand bringen, der `pfad`, `name` und
+    `marke` neben dem Konzept kennt (`UEBERGABE_FELDER` in `spaces/marketing/workers/werkbank_kurzform.py`). Ein
+    älterer lehnt jede Übergabe ab („Unbekanntes Feld "pfad" im Kurzvideo-Konzept.“), der Auftrag zählt trotzdem.
+  - **Marke:** `marke` setzt hier nicht die App; der Agent füllt sie aus, wenn der Betreiber sie im Gespräch nennt.
+    `MARKETING_MANDANTEN_ERLAUBT` gilt auch dafür: Die Liste begrenzt, für welche Marken der Agent Reels bestellen
+    kann. Ohne `marke` gilt die Marke des Ladens, auch wenn in der App eine andere aktiv ist.
+  - **Zurückrollen:** Älterer Code kennt die gespeicherte Form nicht und verwirft offene Kurzvideo-Übergaben beim
+    Nachholen. Vorher nachsehen, ob welche offen sind (`status = 'offen' and konzept ? 'kurzvideo'`).
+- **Strich-Reels (Strichmännchen, seit 31.12.2026)** kommen über `POST /api/auftraege/strich` an und sind eine Form des
+  Kurzvideos: dieselbe Tabelle, derselbe Doppelschutz, dieselbe Tagesgrenze, `eingabe.kurzvideo` mit `form: "strich"`.
+  Keine SQL-Änderung. Zu beachten:
+  - **Schalter, Vorgabe aus:** `STRICH_REEL_BESTELLEN=an` an `sales-ui` **und** `auftrag-bote`. Aus heißt 409 „Strich-Reels
+    sind hier noch nicht eingeschaltet. Es wurde nichts bestellt.“ `STRICH_ZEICHEN` begrenzt den gesprochenen Text je
+    Reel (leer = 600, ein ungültiger Wert lässt nichts durch).
+  - **Reihenfolge:** erst der Werkbank-Arbeiter am PC, dann Sales, dann der Dienst, zuletzt der Skill. Ein älterer
+    Arbeiter lehnt die Form ab, der Auftrag zählt trotzdem. Schritte in vibemind-os:
+    `docs/operations/2026-12-31-strich-reel-anschluss-ausrollen.md`.
+  - **Zurück:** Schalter leeren und beide Container neu anlegen. Eine offene Übergabe bleibt dann liegen und verfällt nach
+    24 Stunden.
+- **Song-Reels (Musikvideo zu einem eigenen Song, seit 02.01.2027)** kommen über `POST /api/auftraege/song` an und gehen
+  denselben Weg wie die Strich-Reels, mit `form: "song"` in `eingabe.kurzvideo`. Keine SQL-Änderung. Zu beachten:
+  - **Schalter, Vorgabe aus:** `SONG_REEL_BESTELLEN=an` an `sales-ui` **und** `auftrag-bote`. Aus heißt 409 „Song-Reels sind
+    hier noch nicht eingeschaltet. Es wurde nichts bestellt.“ Der Schalter der Strich-Reels zählt hier nicht. Eine
+    Zeichengrenze gibt es nicht: der Songtext steht nicht in der Auftragsdatei.
+  - **Reihenfolge:** erst der Werkbank-Arbeiter am PC (dort `WERKBANK_SONG=1`), dann Sales, dann der Dienst, zuletzt der
+    Skill. Ein älterer Arbeiter lehnt die Form ab, der Auftrag zählt trotzdem. Form der Auftragsdatei und Einstellungen
+    am PC in vibemind-os: `spaces/marketing/docs/SONG-REEL.md`.
+  - **Zurück:** Schalter leeren und beide Container neu anlegen. Älterer Code ohne diese Form verwirft offene
+    Song-Übergaben beim Nachholen; vorher nachsehen (`status = 'offen' and konzept->'kurzvideo'->>'form' = 'song'`).
+  - **Beim Abschalten** (gilt auch für Kurzvideos und Strich-Reels): Solange eine Übergabe der
+    abgeschalteten Form offen ist, hört das Nachholen bei ihr auf, und jüngere Übergaben warten, bis sie nach 24 Stunden
+    verfällt.
 
 **Not-Aus für Rowboat-Übergaben.** Den Schlüssel der Herkunft `rowboat` ersetzen und den neuen Wert verwerfen (die
 CLI gibt den Wert nur in eine Pipe aus; danach kennt niemand einen gültigen Schlüssel):

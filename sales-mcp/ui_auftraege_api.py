@@ -1,7 +1,13 @@
 """Annahme `POST /api/auftraege/video`: Rowboat uebergibt ein Videokonzept an die Video-Werkbank in Marketing.
+Dazu `POST /api/auftraege/kurzvideo` fuer Kurzvideo-Konzepte (Reel, Stufe 4) mit dem Rumpf
+{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?} (Schalter `KURZVIDEO_BESTELLEN`, aus heisst 409) und
+`POST /api/auftraege/strich` fuer Strich-Reels mit
+{thema, strich, pfad, name, marke?} (Schalter `STRICH_REEL_BESTELLEN`, aus heisst 409), ebenso
+`POST /api/auftraege/song` fuer Song-Reels mit {thema, song, pfad, name, marke?} (Schalter `SONG_REEL_BESTELLEN`); ab der
+Pruefung ist der Weg derselbe (`_uebergeben`).
 
 Eigener Bearer-Schluessel (Herkunft `rowboat`, s. freigabe_eingang), keine Sitzung, kein CSRF; die
-Anmelde-Wache in ui.py laesst genau diesen Pfad durch. Seit dem Selbstlauf (10.12.2026) wird die Uebergabe sofort
+Anmelde-Wache in ui.py laesst genau diese vier Pfade (`PFADE`) durch. Seit dem Selbstlauf (10.12.2026) wird die Uebergabe sofort
 ein Auftrag, ohne Klick in Sales: `video_uebergabe.anlegen` legt die Zeile an, `video_uebergabe.bestaetigen`
 (von "rowboat") legt im selben Zug den Auftrag an - mit denselben Pruefungen und derselben Tagesgrenze wie das Ja.
 
@@ -25,16 +31,24 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+import kurzvideo_konzept
+import song_konzept
+import strich_konzept
 import ui_freigabe_api
 import video_konzept
 import video_uebergabe
 from konzept_lesen import js_trim
 
 PFAD = "/api/auftraege/video"
+PFAD_KURZVIDEO = "/api/auftraege/kurzvideo"
+PFAD_STRICH = "/api/auftraege/strich"
+PFAD_SONG = "/api/auftraege/song"
+PFADE = (PFAD, PFAD_KURZVIDEO, PFAD_STRICH, PFAD_SONG)
 HERKUNFT = "rowboat"
 MAX_RUMPF = 64 * 1024
 LOG = logging.getLogger("sales-ui")
 SATZ_UNGUELTIG = "Der Rumpf enthält ungültige Zeichen."
+SATZ_PASST_NICHT = "Die Angaben passen nicht zum Konzept."
 
 
 def _fehler(status: int, satz: str) -> JSONResponse:
@@ -116,17 +130,62 @@ async def _rumpf(request: Request):
     return daten, None
 
 
+async def _uebergeben(konzept: dict, marke: str) -> JSONResponse:
+    """Ein geprueftes, bereinigtes Konzept speichern und sofort zum Auftrag machen."""
+    # Doppelschutz: Inhalt und Marke des Auftrags, nicht der Weg, auf dem die Marke ankam
+    schluessel = video_uebergabe.schluessel(konzept, marke)
+    try:
+        anlage = await run_in_threadpool(video_uebergabe.anlegen, konzept, *schluessel)
+    except video_uebergabe.NICHT_EINGERICHTET as f:      # Tabelle oder Recht fehlt: Ausfall, keine Ablehnung
+        LOG.error("Uebergabe nicht eingerichtet: %s", type(f).__name__)
+        return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
+    if anlage.laeuft:                                     # Doppelschutz: dasselbe Konzept laeuft noch
+        return _mit_link({"fehler": anlage.satz}, anlage.laeuft, 409)
+    if anlage.satz:
+        return _fehler(409 if anlage.satz == video_uebergabe.SATZ_DOPPELT else 429, anlage.satz)
+    try:
+        art, wert = await run_in_threadpool(video_uebergabe.bestaetigen, anlage.kennung, HERKUNFT,
+                                            ablehnung_verwirft=True)
+    except Exception as f:                              # noqa: BLE001 - Stoerung: die Uebergabe bleibt offen
+        LOG.error("Uebergabe nicht bestaetigt: %s", type(f).__name__)
+        if isinstance(f, video_uebergabe.NICHT_EINGERICHTET):
+            return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
+        return _fehler(503, video_uebergabe.SATZ_UNKLAR)
+    if art == "ok":
+        return _angelegt(wert["id"], marke)
+    if art == "abgelehnt":
+        return await _abgelehnt(wert, anlage.kennung)
+    # Dazwischen hat der Auftrag-Bote die Uebergabe nachgeholt: dann gilt sein Ergebnis (Auftrag oder Satz).
+    try:
+        z = await run_in_threadpool(video_uebergabe.zustand, anlage.kennung)
+    except Exception as f:                              # noqa: BLE001 - nicht lesbar: der Satz von bestaetigen
+        LOG.error("Uebergabe nicht lesbar: %s", type(f).__name__)
+        z = None
+    if z and z.get("status") == "bestaetigt" and z.get("auftrag_id"):
+        return _angelegt(str(z["auftrag_id"]), marke)      # dieselbe Marke: der Bote prueft dasselbe Konzept
+    if z and z.get("fehler"):
+        return await _abgelehnt(z["fehler"], anlage.kennung)
+    return _fehler(409, wert)
+
+
 def routen(ui) -> list[Route]:
-    async def video(request: Request):
+    async def eingang(request: Request):
+        """Was fuer alle Eingaenge gilt: Schluessel, Rumpf, Laden mit Auftragsbuch -> (daten | None, Antwort | None)."""
         herkunft = await run_in_threadpool(ui_freigabe_api._herkunft, request)
         if herkunft != HERKUNFT:
-            return _fehler(401, "Nicht berechtigt.")
+            return None, _fehler(401, "Nicht berechtigt.")
         daten, fehler = await _rumpf(request)
         if fehler:
-            return fehler
+            return None, fehler
         server = ui.server
         if server.SCHEMA not in server._AUFTRAG_SCHEMAS:
-            return _fehler(400, video_uebergabe.SATZ_KEIN_AUFTRAGSBUCH)
+            return None, _fehler(400, video_uebergabe.SATZ_KEIN_AUFTRAGSBUCH)
+        return daten, None
+
+    async def video(request: Request):
+        daten, fehler = await eingang(request)
+        if fehler:
+            return fehler
         thema, beschreibung = daten.get("thema"), daten.get("beschreibung")
         zielgruppe, konzept = daten.get("zielgruppe"), daten.get("konzept")
         if (not isinstance(thema, str) or not all(w is None or isinstance(w, str)
@@ -143,44 +202,59 @@ def routen(ui) -> list[Route]:
                 or minuten != konzept["minuten"]
                 or js_trim(zielgruppe or "") != js_trim(konzept["zielgruppe"])
                 or (beschreibung or "") != video_konzept.beschreibung_aus(konzept)):
-            return _fehler(400, "Die Angaben passen nicht zum Konzept.")
+            return _fehler(400, SATZ_PASST_NICHT)
         marke, satz = video_uebergabe.marke_des_auftrags(konzept)
         if satz:
             return _fehler(400, satz)
         konzept = video_konzept.bereinigen(konzept)           # nur bekannte Felder werden gespeichert
-        # Doppelschutz: Inhalt und Marke des Auftrags, nicht der Weg, auf dem die Marke ankam
-        schluessel = video_uebergabe.schluessel(konzept, marke)
-        try:
-            anlage = await run_in_threadpool(video_uebergabe.anlegen, konzept, *schluessel)
-        except video_uebergabe.NICHT_EINGERICHTET as f:      # Tabelle oder Recht fehlt: Ausfall, keine Ablehnung
-            LOG.error("Uebergabe nicht eingerichtet: %s", type(f).__name__)
-            return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
-        if anlage.laeuft:                                     # Doppelschutz: dasselbe Konzept laeuft noch
-            return _mit_link({"fehler": anlage.satz}, anlage.laeuft, 409)
-        if anlage.satz:
-            return _fehler(409 if anlage.satz == video_uebergabe.SATZ_DOPPELT else 429, anlage.satz)
-        try:
-            art, wert = await run_in_threadpool(video_uebergabe.bestaetigen, anlage.kennung, HERKUNFT,
-                                                ablehnung_verwirft=True)
-        except Exception as f:                              # noqa: BLE001 - Stoerung: die Uebergabe bleibt offen
-            LOG.error("Uebergabe nicht bestaetigt: %s", type(f).__name__)
-            if isinstance(f, video_uebergabe.NICHT_EINGERICHTET):
-                return _fehler(503, video_uebergabe.SATZ_NICHT_EINGERICHTET)
-            return _fehler(503, video_uebergabe.SATZ_UNKLAR)
-        if art == "ok":
-            return _angelegt(wert["id"], marke)
-        if art == "abgelehnt":
-            return await _abgelehnt(wert, anlage.kennung)
-        # Dazwischen hat der Auftrag-Bote die Uebergabe nachgeholt: dann gilt sein Ergebnis (Auftrag oder Satz).
-        try:
-            z = await run_in_threadpool(video_uebergabe.zustand, anlage.kennung)
-        except Exception as f:                              # noqa: BLE001 - nicht lesbar: der Satz von bestaetigen
-            LOG.error("Uebergabe nicht lesbar: %s", type(f).__name__)
-            z = None
-        if z and z.get("status") == "bestaetigt" and z.get("auftrag_id"):
-            return _angelegt(str(z["auftrag_id"]), marke)      # dieselbe Marke: der Bote prueft dasselbe Konzept
-        if z and z.get("fehler"):
-            return await _abgelehnt(z["fehler"], anlage.kennung)
-        return _fehler(409, wert)
+        return await _uebergeben(konzept, marke)
 
-    return [Route(PFAD, video, methods=["POST"])]
+    async def kurzvideo(request: Request):
+        daten, fehler = await eingang(request)
+        if fehler:
+            return fehler
+        if not kurzvideo_konzept.an():
+            return _fehler(409, kurzvideo_konzept.SATZ_AUS)
+        thema, zielgruppe, konzept = daten.get("thema"), daten.get("zielgruppe"), daten.get("kurzvideo")
+        if not isinstance(thema, str) or not (zielgruppe is None or isinstance(zielgruppe, str)):
+            return _fehler(400, "Thema und Zielgruppe müssen Text sein.")
+        pfad, name = daten.get("pfad"), daten.get("name")
+        satz = kurzvideo_konzept.pruefen(konzept, pfad, name)  # unbekannte Felder sind dort ein Fehler, auch `marke`
+        if satz:
+            return _fehler(400, satz)
+        sekunden = daten.get("sekunden")
+        if (isinstance(sekunden, bool) or not isinstance(sekunden, (int, float))
+                or {"thema": js_trim(thema), "zielgruppe": js_trim(zielgruppe or ""), "sekunden": sekunden}
+                != kurzvideo_konzept.angaben(konzept)):
+            return _fehler(400, SATZ_PASST_NICHT)
+        umschlag = kurzvideo_konzept.umschlag(konzept, pfad, name, daten.get("marke"))
+        marke, satz = video_uebergabe.marke_des_auftrags(umschlag)
+        if satz:
+            return _fehler(400, satz)
+        return await _uebergeben(umschlag, marke)
+
+    def eigene_form(form):
+        """Der Eingang einer Form des Kurzvideos mit eigenem Schalter und Pruefer (strich_konzept, song_konzept)."""
+        async def annehmen(request: Request):
+            daten, fehler = await eingang(request)
+            if fehler:
+                return fehler
+            if not form.an():
+                return _fehler(409, form.SATZ_AUS)
+            auftrag, pfad, name = daten.get(form.FORM), daten.get("pfad"), daten.get("name")
+            satz = form.pruefen(auftrag, pfad, name)           # unbekannte Felder sind dort ein Fehler, auch Stimmen
+            if satz:
+                return _fehler(400, satz)
+            thema = daten.get("thema")
+            if not isinstance(thema, str) or js_trim(thema) != form.thema(auftrag):
+                return _fehler(400, SATZ_PASST_NICHT)
+            umschlag = form.umschlag(auftrag, pfad, name, daten.get("marke"))
+            marke, satz = video_uebergabe.marke_des_auftrags(umschlag)
+            if satz:
+                return _fehler(400, satz)
+            return await _uebergeben(umschlag, marke)
+        return annehmen
+
+    return [Route(PFAD, video, methods=["POST"]), Route(PFAD_KURZVIDEO, kurzvideo, methods=["POST"]),
+            Route(PFAD_STRICH, eigene_form(strich_konzept), methods=["POST"]),
+            Route(PFAD_SONG, eigene_form(song_konzept), methods=["POST"])]
