@@ -1282,6 +1282,8 @@ services:
       - MARKETING_MANDANT=${MARKETING_MANDANT:-}
       # Welle 1c: weitere Marken fuer Video-Auftraege aus Rowboat (Komma-Liste). Leer = nur MARKETING_MANDANT.
       - MARKETING_MANDANTEN_ERLAUBT=${MARKETING_MANDANTEN_ERLAUBT:-}
+      # Kurzvideos aus Rowboat (Stufe 4): nur der Wert "an" schaltet sie ein.
+      - KURZVIDEO_BESTELLEN=${KURZVIDEO_BESTELLEN:-}
       # Strich-Reels aus Rowboat (31.12.2026): nur der Wert "an" schaltet sie ein; Hoechstzahl gesprochener Zeichen.
       - STRICH_REEL_BESTELLEN=${STRICH_REEL_BESTELLEN:-}
       - STRICH_ZEICHEN=${STRICH_ZEICHEN:-}
@@ -1429,6 +1431,8 @@ services:
       - MARKETING_MANDANT=${MARKETING_MANDANT:-}
       # Welle 1c: das Nachholen prueft die Marke neu (Komma-Liste). Leer = nur MARKETING_MANDANT.
       - MARKETING_MANDANTEN_ERLAUBT=${MARKETING_MANDANTEN_ERLAUBT:-}
+      # Kurzvideos aus Rowboat (Stufe 4): nur der Wert "an" schaltet sie ein.
+      - KURZVIDEO_BESTELLEN=${KURZVIDEO_BESTELLEN:-}
       # Strich-Reels aus Rowboat (31.12.2026): nur der Wert "an" schaltet sie ein; Hoechstzahl gesprochener Zeichen.
       - STRICH_REEL_BESTELLEN=${STRICH_REEL_BESTELLEN:-}
       - STRICH_ZEICHEN=${STRICH_ZEICHEN:-}

@@ -14,6 +14,7 @@ from test_auftraege_api import AID, ANZEIGE, FREMD, KOPF, UID, buch, client  # n
 from test_auftraege_kurzvideo_api import URL as URL_KURZVIDEO, bestellt, rumpf as kurzvideo_rumpf
 from test_auftraege_strich_api import STRICH, URL as URL_STRICH
 
+import kurzvideo_konzept
 import song_konzept
 import song_lesen
 import strich_konzept
@@ -36,7 +37,8 @@ def laden(buch, monkeypatch):  # noqa: F811
     monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
     monkeypatch.setenv("LADEN_PRAEFIX", "ladena")
     monkeypatch.setenv(song_konzept.AN_ENV, "an")
-    monkeypatch.delenv(strich_konzept.AN_ENV, raising=False)     # die Schalter haengen nicht zusammen
+    for form in (kurzvideo_konzept, strich_konzept):             # die Schalter haengen nicht zusammen
+        monkeypatch.delenv(form.AN_ENV, raising=False)
     buch.bestellen = True
 
 
@@ -78,7 +80,8 @@ def test_ohne_thema_gilt_der_titel(client, buch):  # noqa: F811
 
 @pytest.mark.parametrize("wert", [None, "", "1", "AN", "aus"])
 def test_ausgeschaltet_ist_die_vorgabe(client, buch, monkeypatch, wert):  # noqa: F811
-    monkeypatch.setenv(strich_konzept.AN_ENV, "an")              # der Schalter der Strich-Reels zaehlt hier nicht
+    for form in (kurzvideo_konzept, strich_konzept):             # deren Schalter zaehlen hier nicht
+        monkeypatch.setenv(form.AN_ENV, "an")
     if wert is None:
         monkeypatch.delenv(song_konzept.AN_ENV)
     else:
@@ -152,7 +155,8 @@ def test_nachholen_prueft_schalter_und_inhalt_neu(client, buch, monkeypatch):  #
 
 
 def test_eingaenge_nehmen_nur_ihre_form(client, buch, monkeypatch):  # noqa: F811
-    monkeypatch.setenv(strich_konzept.AN_ENV, "an")
+    for form in (kurzvideo_konzept, strich_konzept):
+        monkeypatch.setenv(form.AN_ENV, "an")
     assert senden(client, song=STRICH).status_code == 400
     assert senden(client, song=kurzvideo_rumpf()["kurzvideo"]).status_code == 400
     als_strich = {"thema": SONG["thema"], "strich": SONG, "pfad": PFAD, "name": NAME}

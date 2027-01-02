@@ -21,6 +21,7 @@ import pytest
 os.environ["SALES_DB_SCHEMA"] = "sales_test"
 
 import auftrag_buch  # noqa: E402
+import kurzvideo_konzept  # noqa: E402
 import server  # noqa: E402
 import video_konzept  # noqa: E402
 import video_uebergabe as vu  # noqa: E402
@@ -329,7 +330,8 @@ def kurzvideo_schicken(annahme, **ueber):
         "pfad": "knowledge/Konzepte/Reel.html", "name": "Reel"})
 
 
-def test_kurzvideo_legt_an_und_schuetzt_doppelt(annahme):
+def test_kurzvideo_legt_an_und_schuetzt_doppelt(annahme, monkeypatch):
+    monkeypatch.setenv(kurzvideo_konzept.AN_ENV, "an")
     assert kurzvideo_schicken(annahme).status_code == 200
     (a,) = auftraege()
     (z,) = server._q("select * from video_uebergabe")
@@ -341,10 +343,16 @@ def test_kurzvideo_legt_an_und_schuetzt_doppelt(annahme):
     assert len(auftraege()) == 1
 
 
-def test_kurzvideo_an_der_tagesgrenze_holt_der_bote_nach(annahme):
+def test_kurzvideo_an_der_tagesgrenze_holt_der_bote_nach(annahme, monkeypatch):
+    monkeypatch.setenv(kurzvideo_konzept.AN_ENV, "an")
     zwei_videos_heute()
     assert kurzvideo_schicken(annahme).status_code == 429
     server._q("update auftrag.auftraege set angelegt = angelegt - interval '1 day' returning id")   # naechster Tag
+    monkeypatch.delenv(kurzvideo_konzept.AN_ENV)                     # ausgeschaltet: bleibt offen, nichts angelegt
+    (e,) = vu.nachholen()
+    (z,) = server._q("select status, fehler from video_uebergabe")
+    assert e["satz"] == z["fehler"] == kurzvideo_konzept.SATZ_AUS and z["status"] == "offen" and len(auftraege()) == 2
+    monkeypatch.setenv(kurzvideo_konzept.AN_ENV, "an")
     (e,) = vu.nachholen()
     assert e["ergebnis"] == "ok" and "kurzvideo" in auftraege()[-1]["eingabe"]
 

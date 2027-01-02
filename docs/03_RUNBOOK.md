@@ -4602,6 +4602,10 @@ Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auf
   gehen denselben Weg durch dieselbe Tabelle; alles oben gilt auch für sie, die Tagesgrenze zählt lange Videos und
   Reels zusammen. In `video_uebergabe.konzept` steht dann nur `{"kurzvideo": {…}}`, im Auftrag `eingabe.kurzvideo`.
   Keine SQL-Änderung. Zu beachten:
+  - **Schalter, Vorgabe aus:** `KURZVIDEO_BESTELLEN=an` an `sales-ui` **und** `auftrag-bote`. Aus heißt 409 „Kurzvideos sind
+    hier noch nicht eingeschaltet. Es wurde nichts bestellt.“ Strich- und Song-Reels haben eigene Schalter, lange Videos
+    keinen. Zum Abschalten leeren und beide Container neu anlegen; eine offene Übergabe bleibt dann liegen und verfällt
+    nach 24 Stunden.
   - **Reihenfolge:** erst den Werkbank-Arbeiter am PC auf einen vibemind-os-Stand bringen, der `pfad`, `name` und
     `marke` neben dem Konzept kennt (`UEBERGABE_FELDER` in `spaces/marketing/workers/werkbank_kurzform.py`). Ein
     älterer lehnt jede Übergabe ab („Unbekanntes Feld "pfad" im Kurzvideo-Konzept.“), der Auftrag zählt trotzdem.
@@ -4631,8 +4635,9 @@ Betreiber „Gib das Konzept an die Werkbank“. Der Rowboat-Dienst `rowboat-auf
     am PC in vibemind-os: `spaces/marketing/docs/SONG-REEL.md`.
   - **Zurück:** Schalter leeren und beide Container neu anlegen. Älterer Code ohne diese Form verwirft offene
     Song-Übergaben beim Nachholen; vorher nachsehen (`status = 'offen' and konzept->'kurzvideo'->>'form' = 'song'`).
-  - **Beim Abschalten** (gilt auch für Strich-Reels): Solange eine Übergabe der abgeschalteten Form offen ist, hört das
-    Nachholen bei ihr auf, und jüngere Übergaben warten, bis sie nach 24 Stunden verfällt.
+  - **Beim Abschalten** (gilt auch für Kurzvideos und Strich-Reels): Solange eine Übergabe der
+    abgeschalteten Form offen ist, hört das Nachholen bei ihr auf, und jüngere Übergaben warten, bis sie nach 24 Stunden
+    verfällt.
 
 **Not-Aus für Rowboat-Übergaben.** Den Schlüssel der Herkunft `rowboat` ersetzen und den neuen Wert verwerfen (die
 CLI gibt den Wert nur in eine Pipe aus; danach kennt niemand einen gültigen Schlüssel):

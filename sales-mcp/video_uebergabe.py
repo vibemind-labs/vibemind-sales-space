@@ -35,10 +35,11 @@ zurueckgenommen; `wird_uebergeben` ist nie ausserhalb der Transaktion sichtbar. 
 Zeilensperre (wie in `anlegen`), damit sich die beiden nicht gegenseitig blockieren.
 
 Kurzvideo-Konzepte (`POST /api/auftraege/kurzvideo`, Stufe 4) liegen als Umschlag in derselben Spalte `konzept`
-(`kurzvideo_konzept.ist_umschlag`) und gehen denselben Weg; anders sind nur Pruefer, Schluessel und Angaben.
+(`kurzvideo_konzept.ist_umschlag`) und gehen denselben Weg; anders sind nur Pruefer, Schluessel, Angaben und der
+Schalter `KURZVIDEO_BESTELLEN`. Ist er aus, bleibt eine offene Uebergabe liegen und verfaellt.
 
 Strich-Reels (`POST /api/auftraege/strich`, `strich_konzept`) sind eine Form dieses Umschlags (`form: "strich"`), mit
-eigenem Pruefer, eigenem Schluessel und einem Schalter. Ist er aus, bleibt eine offene Uebergabe liegen und verfaellt.
+eigenem Pruefer, eigenem Schluessel und eigenem Schalter; ausgeschaltet gilt dasselbe wie beim Kurzvideo.
 Song-Reels (`POST /api/auftraege/song`, `song_konzept`, `form: "song"`) genauso. `EIGENE_FORMEN` nennt beide.
 
 Nichts vom Inhalt des Konzepts gelangt ins Log: nur Kennung (8 Zeichen), Status und Hash-Anfang.
@@ -99,7 +100,8 @@ SAETZE_TAGESGRENZE = frozenset({"Heute sind schon zwei Videos bestellt – morge
 # Formen des Kurzvideos mit eigenem Schalter, Pruefer und Schluessel, erkannt an `form` im Umschlag.
 EIGENE_FORMEN = (strich_konzept, song_konzept)
 # Ablehnungen, die am Laden liegen und nicht am Konzept: die Uebergabe wird dafuer nie verworfen.
-SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA, *(f.SATZ_AUS for f in EIGENE_FORMEN)})
+SAETZE_LADEN = frozenset({SATZ_KEIN_AUFTRAGSBUCH, SATZ_KEINE_FIRMA, kurzvideo_konzept.SATZ_AUS,
+                          *(f.SATZ_AUS for f in EIGENE_FORMEN)})
 # Staende eines Auftrags, der noch laeuft (alle ausser fertig, abgebrochen, fehler, abgelaufen; 096/098).
 LAUFENDE_STAENDE = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe")
 

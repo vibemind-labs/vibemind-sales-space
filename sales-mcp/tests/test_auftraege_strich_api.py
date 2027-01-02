@@ -13,6 +13,7 @@ import pytest
 from test_auftraege_api import AID, ANZEIGE, FREMD, KOPF, UID, buch, client  # noqa: F401
 from test_auftraege_kurzvideo_api import URL as URL_KURZVIDEO, bestellt, rumpf as kurzvideo_rumpf
 
+import kurzvideo_konzept
 import strich_konzept
 import strich_lesen
 import video_uebergabe as vu
@@ -34,6 +35,7 @@ def laden(buch, monkeypatch):  # noqa: F811
     monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
     monkeypatch.setenv("LADEN_PRAEFIX", "ladena")
     monkeypatch.setenv(strich_konzept.AN_ENV, "an")
+    monkeypatch.delenv(kurzvideo_konzept.AN_ENV, raising=False)  # die Schalter haengen nicht zusammen
     monkeypatch.delenv(strich_konzept.ZEICHEN_ENV, raising=False)
     buch.bestellen = True
 
@@ -70,6 +72,7 @@ def test_gueltig_legt_den_auftrag_an(client, buch, monkeypatch, marke, mandant):
 
 @pytest.mark.parametrize("wert", [None, "", "1", "AN", "aus"])
 def test_ausgeschaltet_ist_die_vorgabe(client, buch, monkeypatch, wert):  # noqa: F811
+    monkeypatch.setenv(kurzvideo_konzept.AN_ENV, "an")           # der Schalter der Kurzvideos zaehlt hier nicht
     if wert is None:
         monkeypatch.delenv(strich_konzept.AN_ENV)
     else:
@@ -138,7 +141,8 @@ def test_nachholen_prueft_schalter_und_grenze_neu(client, buch, monkeypatch):  #
     assert strich_konzept.SATZ_AUS in vu.SAETZE_LADEN             # die Uebergabe wird dafuer nie verworfen
 
 
-def test_eingaenge_nehmen_nur_ihre_form(client, buch):  # noqa: F811
+def test_eingaenge_nehmen_nur_ihre_form(client, buch, monkeypatch):  # noqa: F811
+    monkeypatch.setenv(kurzvideo_konzept.AN_ENV, "an")
     assert senden(client, strich=kurzvideo_rumpf()["kurzvideo"]).status_code == 400
     # `form` im Kurzvideo-Rumpf fuehrt nie am Schalter und am Pruefer des Strich-Reels vorbei
     verkleidet = {**kurzvideo_rumpf(), "kurzvideo": {"form": "strich", "strich": STRICH}}

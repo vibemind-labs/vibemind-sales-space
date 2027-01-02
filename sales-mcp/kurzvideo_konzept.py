@@ -1,4 +1,4 @@
-"""Kurzvideo-Konzept (Reel) aus Rowboat, Stufe 4: Pruefung, gespeicherte Form und Schluessel (reine Funktionen).
+"""Kurzvideo-Konzept (Reel) aus Rowboat, Stufe 4: Schalter, Pruefung, gespeicherte Form und Schluessel.
 
 Die Regeln des Konzepts stehen im gemeinsamen Pruefer `kurzvideo_lesen.py` (byte-gleich aus vibemind-os vendort, per
 Hash gepinnt). Hier bleibt, was nur Sales betrifft: die Felder `pfad` und `name`, die Groesse, die gespeicherte Form.
@@ -7,18 +7,28 @@ Gespeichert wird ein Umschlag `{"kurzvideo": {<Konzept>, "pfad", "name", "marke"
 `video_uebergabe.konzept` wie das lange Konzept. Er ist daran erkennbar, dass `kurzvideo` sein EINZIGER Schluessel ist
 (`ist_umschlag`): ein langes Konzept hat immer weitere. Das Objekt darin geht so in den Auftrag; die Werkbank laesst
 `pfad`, `name` und `marke` vor ihrer Pruefung weg.
+
+Umgebung (an `sales-ui` UND `auftrag-bote`, der Bote holt offene Uebergaben nach): `KURZVIDEO_BESTELLEN=an` schaltet die
+einfache Kurzvideo-Uebergabe ein (Vorgabe aus). Strich- und Song-Reels haben eigene Schalter, dieser gilt dort nicht.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 
 import kurzvideo_lesen
 from konzept_lesen import js_trim, utf16_laenge
 
+AN_ENV = "KURZVIDEO_BESTELLEN"
+SATZ_AUS = "Kurzvideos sind hier noch nicht eingeschaltet. Es wurde nichts bestellt."
 BLOCK_MAX = 20_000                     # UTF-16-Einheiten des kompakten JSON ohne auftrag/pfad/name/marke
 FELD_MAX = 500                         # pfad, name (wie beim langen Konzept)
 EIGENE = ("pfad", "name", "marke")     # legt Sales neben das Konzept; der gemeinsame Pruefer kennt sie nicht
+
+
+def an() -> bool:
+    return os.environ.get(AN_ENV, "").strip() == "an"
 
 
 def ist_umschlag(konzept) -> bool:
@@ -56,7 +66,9 @@ def umschlag(kurzvideo: dict, pfad, name, marke) -> dict:
 
 
 def umschlag_pruefen(konzept: dict) -> str | None:
-    """`pruefen` fuer die gespeicherte Form (bei jedem Ja neu, auch beim Nachholen)."""
+    """`pruefen` fuer die gespeicherte Form (bei jedem Ja neu, auch beim Nachholen), dazu der Schalter."""
+    if not an():
+        return SATZ_AUS
     kurzvideo = konzept["kurzvideo"]
     return pruefen(_nur_konzept(kurzvideo), kurzvideo.get("pfad"), kurzvideo.get("name"))
 

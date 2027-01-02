@@ -2,6 +2,7 @@
 
 Rekorder und Fixtures kommen aus test_auftraege_api.py; hier bestellt `bestaetigen` immer wie das echte Ja
 (`video_uebergabe._bestellung`), damit die Angaben des Auftrags mitgeprueft werden. Der Laden heisst `markea`."""
+import contextlib
 import copy
 import json
 from pathlib import Path
@@ -14,6 +15,8 @@ from test_auftraege_api import (AID, ANZEIGE, FREMD, KOPF, UID, URL as URL_VIDEO
 import kurzvideo_konzept
 import kurzvideo_lesen
 import server
+import song_konzept
+import strich_konzept
 import video_uebergabe as vu
 
 URL = "/api/auftraege/kurzvideo"
@@ -27,6 +30,9 @@ def laden(buch, monkeypatch):  # noqa: F811
     monkeypatch.setenv("MARKETING_MANDANT", "markea")
     monkeypatch.setenv("MARKETING_MANDANTEN_ERLAUBT", "markeb")
     monkeypatch.setenv("LADEN_PRAEFIX", "ladena")
+    monkeypatch.setenv(kurzvideo_konzept.AN_ENV, "an")
+    for form in (strich_konzept, song_konzept):                  # die Schalter haengen nicht zusammen
+        monkeypatch.delenv(form.AN_ENV, raising=False)
     buch.bestellen = True
 
 
@@ -73,6 +79,33 @@ def test_ganze_zahlen_werden_int(client, buch):  # noqa: F811
     for wert in (eingabe["sekunden"], eingabe["kurzvideo"]["sekunden"], eingabe["kurzvideo"]["version"]):
         assert type(wert) is int
     assert senden(client).status_code == 409                       # 30 und 30.0 sind dasselbe Konzept
+
+
+@pytest.mark.parametrize("wert", [None, "", "1", "AN", "aus"])
+def test_ausgeschaltet_ist_die_vorgabe(client, buch, monkeypatch, wert):  # noqa: F811
+    for form in (strich_konzept, song_konzept):                  # deren Schalter zaehlen hier nicht
+        monkeypatch.setenv(form.AN_ENV, "an")
+    if wert is None:
+        monkeypatch.delenv(kurzvideo_konzept.AN_ENV)
+    else:
+        monkeypatch.setenv(kurzvideo_konzept.AN_ENV, wert)
+    for r in (senden(client), client.post(URL, json={}, headers=KOPF)):      # vor jeder Pruefung des Konzepts
+        assert r.status_code == 409 and r.json() == {"fehler": kurzvideo_konzept.SATZ_AUS}
+    assert client.post(URL, json=rumpf()).status_code == 401                 # der Schluessel kommt zuerst
+    assert buch.anlegen == [] and buch.bestaetigungen == [] and buch.buch_aufrufe == []
+
+
+def test_leerraum_um_den_wert_zaehlt_nicht(client, buch, monkeypatch):  # noqa: F811
+    for form in (kurzvideo_konzept, strich_konzept, song_konzept):
+        monkeypatch.setenv(form.AN_ENV, " an ")
+        assert form.an()
+    assert senden(client).status_code == 200
+
+
+def test_langes_video_braucht_keinen_schalter(client, buch, monkeypatch):  # noqa: F811
+    monkeypatch.delenv(kurzvideo_konzept.AN_ENV)
+    r = client.post(URL_VIDEO, json=video_rumpf(videokonzept(firma="markea")), headers=KOPF)
+    assert r.status_code == 200 and len(buch.anlegen) == 1
 
 
 @pytest.mark.parametrize("kopf", [{}, {"Authorization": "Bearer falsch"}, {"Authorization": "Bearer " + FREMD}])
@@ -200,6 +233,58 @@ def test_bestellung_aus_der_gespeicherten_zeile_prueft_neu(client, buch, monkeyp
     assert vu._bestellung(UID, zeile) == (None, "Dieser Laden ist für die Marke markeb nicht freigegeben.")
     zeile["kurzvideo"]["sekunden"] = 5
     assert vu._bestellung(UID, zeile)[0] is None
+    monkeypatch.delenv(kurzvideo_konzept.AN_ENV)
+    assert vu._bestellung(UID, zeile) == (None, kurzvideo_konzept.SATZ_AUS)
+    assert kurzvideo_konzept.SATZ_AUS in vu.SAETZE_LADEN             # die Uebergabe wird dafuer nie verworfen
+
+
+class Zeile:
+    """Steht fuer Verbindung und Cursor: EINE offene Uebergabe, nur so viel SQL, wie das Nachholen braucht."""
+
+    def __init__(self, konzept, sha):
+        self.z = {"id": UID, "konzept": konzept, "konzept_sha": sha, "status": "offen", "erstellt_am": None}
+        self.aenderungen = []
+        self.antwort = []
+
+    def execute(self, sql, params=()):
+        self.antwort = [self.z] if "returning id, konzept" in sql else []
+        if sql.startswith("update"):
+            self.aenderungen.append((sql, params))
+        return self
+
+    def fetchone(self):
+        return self.antwort[0] if self.antwort else None
+
+    def fetchall(self):
+        return self.antwort
+
+    def transaction(self):
+        return contextlib.nullcontext()
+
+    def connection(self):
+        return contextlib.nullcontext(self)
+
+
+def test_bote_legt_ausgeschaltet_nichts_an_und_verwirft_nicht(client, buch, monkeypatch):  # noqa: F811
+    assert senden(client).status_code == 200
+    (konzept, sha), = buch.anlegen
+    bestellt_ = []
+    monkeypatch.setattr(vu.auftrag_buch, "anlegen", lambda *a: bestellt_.append(a) or AID)
+    for schalter in (None, "an"):
+        if schalter:
+            monkeypatch.setenv(kurzvideo_konzept.AN_ENV, schalter)
+        else:
+            monkeypatch.delenv(kurzvideo_konzept.AN_ENV)
+        zeile = Zeile(json.loads(json.dumps(konzept)), sha)
+        monkeypatch.setattr(server, "pool", zeile)
+        monkeypatch.setattr(server, "_q", lambda sql, params=(), z=zeile: [z.z])
+        (e,) = vu.nachholen()
+        sql, params = zeile.aenderungen[-1]
+        if schalter:
+            assert e["ergebnis"] == "ok" and len(bestellt_) == 1 and "'bestaetigt'" in sql
+        else:
+            assert (e["ergebnis"], e["satz"]) == ("abgelehnt", kurzvideo_konzept.SATZ_AUS) and bestellt_ == []
+            assert "status = 'offen'" in sql and params == (kurzvideo_konzept.SATZ_AUS, UID)
 
 
 def test_langes_konzept_wird_nie_als_kurzvideo_gelesen(client, buch):  # noqa: F811
@@ -215,3 +300,10 @@ def test_eingaenge_nehmen_nur_ihre_form(client, buch):  # noqa: F811
     assert client.post(URL, json=video_rumpf(), headers=KOPF).status_code == 400
     assert client.post(URL_VIDEO, json=rumpf(), headers=KOPF).status_code == 400
     assert buch.anlegen == []
+
+
+def test_schalter_steht_an_annahme_und_bote():
+    compose = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text(encoding="utf-8")
+    for name in ("sales-ui", "auftrag-bote"):
+        teil = compose.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+        assert "KURZVIDEO_BESTELLEN=${KURZVIDEO_BESTELLEN:-}" in teil, name

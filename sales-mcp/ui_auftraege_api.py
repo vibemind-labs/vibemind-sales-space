@@ -1,6 +1,7 @@
 """Annahme `POST /api/auftraege/video`: Rowboat uebergibt ein Videokonzept an die Video-Werkbank in Marketing.
 Dazu `POST /api/auftraege/kurzvideo` fuer Kurzvideo-Konzepte (Reel, Stufe 4) mit dem Rumpf
-{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?} und `POST /api/auftraege/strich` fuer Strich-Reels mit
+{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?} (Schalter `KURZVIDEO_BESTELLEN`, aus heisst 409) und
+`POST /api/auftraege/strich` fuer Strich-Reels mit
 {thema, strich, pfad, name, marke?} (Schalter `STRICH_REEL_BESTELLEN`, aus heisst 409), ebenso
 `POST /api/auftraege/song` fuer Song-Reels mit {thema, song, pfad, name, marke?} (Schalter `SONG_REEL_BESTELLEN`); ab der
 Pruefung ist der Weg derselbe (`_uebergeben`).
@@ -212,6 +213,8 @@ def routen(ui) -> list[Route]:
         daten, fehler = await eingang(request)
         if fehler:
             return fehler
+        if not kurzvideo_konzept.an():
+            return _fehler(409, kurzvideo_konzept.SATZ_AUS)
         thema, zielgruppe, konzept = daten.get("thema"), daten.get("zielgruppe"), daten.get("kurzvideo")
         if not isinstance(thema, str) or not (zielgruppe is None or isinstance(zielgruppe, str)):
             return _fehler(400, "Thema und Zielgruppe müssen Text sein.")
